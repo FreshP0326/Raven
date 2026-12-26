@@ -2439,8 +2439,8 @@ export function registerVaultHttpServer(
           if (leased.mime === "image/svg+xml") {
             reply.header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
           }
+          const filename = leased.ext ? `${leased.name}.${leased.ext}` : leased.name;
           if (forceDownload) {
-            const filename = leased.ext ? `${leased.name}.${leased.ext}` : leased.name;
             reply.header("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
             reply.header("Content-Length", String(leased.size));
             return reply.send(leased.stream);
@@ -2451,6 +2451,9 @@ export function registerVaultHttpServer(
             reply.header("Content-Range", `bytes ${leased.rangeStart}-${leased.rangeEnd}/${leased.totalSize}`);
             reply.header("Content-Length", String(leased.size));
             return reply.send(leased.stream);
+          }
+          if (kind === "original" && leased.rangeStart === undefined) {
+            reply.header("Content-Disposition", `inline; filename*=UTF-8''${encodeURIComponent(filename)}`);
           }
           reply.header("Content-Length", String(leased.size));
           return reply.send(leased.stream);

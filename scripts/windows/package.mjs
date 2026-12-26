@@ -250,7 +250,7 @@ async function makeIcon() {
 
 try {
   const electron = require("electron");
-  const scriptNames = ["raven-maintenance.mjs", "raven-clipboard.mjs", "raven-open-original.mjs", "raven-desktop.mjs", "raven-desktop-preload.cjs", "raven-service.mjs", "needs-build.mjs", "splash", "windows/main.mjs", "windows/verify-user.ps1", "windows/settings.mjs"];
+  const scriptNames = ["raven-maintenance.mjs", "raven-clipboard.mjs", "raven-open-original.mjs", "raven-desktop-links.mjs", "raven-desktop.mjs", "raven-desktop-preload.cjs", "raven-service.mjs", "needs-build.mjs", "splash", "windows/main.mjs", "windows/verify-user.ps1", "windows/settings.mjs"];
 
   process.env.VITE_NATIVE_NOTICES = process.env.RAVEN_NATIVE_BUNDLE ? "1" : "0";
   // Phase A: run independent downloads, asset copies, builds, and prod dependency staging in parallel.
@@ -306,7 +306,7 @@ try {
   await cp("scripts/verify-entry-modes.mjs", verify);
   run(join(resources, "node.exe"), [verify], app);
   rmSync(verify);
-  for (const path of ["dist-client/index.html", "dist-client/font-licenses.txt", "scripts/windows/main.mjs", "dist-server/index.js"]) {
+  for (const path of ["dist-client/index.html", "dist-client/font-licenses.txt", "scripts/windows/main.mjs", "scripts/raven-desktop-links.mjs", "dist-server/index.js"]) {
     if (!existsSync(join(app, path))) throw new Error("安装包缺少 " + path);
   }
   const name = "Raven-" + version + "-win-x64-Setup";

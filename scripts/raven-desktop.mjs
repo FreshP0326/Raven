@@ -1,5 +1,6 @@
 // @ts-check
 import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } from "electron";
+import { classifyDesktopWindowOpen, classifyMediaWindowNavigation } from "./raven-desktop-links.mjs";
 import { registerMaintenance } from "./raven-maintenance.mjs";
 import { needsBuild } from "./needs-build.mjs";
 import { execFile } from "node:child_process";
@@ -11,6 +12,8 @@ import { fileURLToPath } from "node:url";
 
 /** @type {InstanceType<typeof BrowserWindow> | null} */
 let mainWindow = null;
+/** @type {Set<InstanceType<typeof BrowserWindow>>} */
+const mediaWindows = new Set();
 /** @type {InstanceType<typeof Tray> | null} */
 let tray = null;
 /** @type {ReturnType<typeof import("./raven-service.mjs").getServiceConfig> | null} */
@@ -133,16 +136,93 @@ function openWebLink(url) {
   void shell.openExternal(url).catch(() => dialog.showErrorBox("无法打开默认浏览器", url));
 }
 
+/** @param {string} url @param {Electron.Session} session */
+function openMediaWindow(url, session) {
+  const viewer = new BrowserWindow({
+    width: 1120,
+    height: 820,
+    minWidth: 420,
+    minHeight: 320,
+    title: "Raven",
+    icon: fileURLToPath(new URL("./splash/raven.png", import.meta.url)),
+    show: false,
+    backgroundColor: "#111111",
+    autoHideMenuBar: true,
+    webPreferences: {
+      session,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  if (process.platform !== "darwin") viewer.setMenuBarVisibility(false);
+  mediaWindows.add(viewer);
+  viewer.on("closed", () => { mediaWindows.delete(viewer); });
+
+  const contents = viewer.webContents;
+  contents.setWindowOpenHandler(({ url: childUrl }) => {
+    const nav = classifyMediaWindowNavigation(childUrl, url, serviceConfig?.localUrl);
+    if (nav.action === "external") openWebLink(nav.url);
+    return { action: "deny" };
+  });
+  /** @param {Electron.Event<{url: string; isMainFrame: boolean}>} event */
+  function guardNavigation(event) {
+    if (!event.isMainFrame) return;
+    const nav = classifyMediaWindowNavigation(event.url, url, serviceConfig?.localUrl);
+    if (nav.action === "allow") return;
+    event.preventDefault();
+    if (nav.action === "external") openWebLink(nav.url);
+  }
+  contents.on("will-navigate", guardNavigation);
+  contents.on("will-redirect", guardNavigation);
+  contents.on("before-input-event", (event, input) => {
+    const closeModifier = process.platform === "darwin"
+      ? input.meta && !input.control
+      : input.control && !input.meta;
+    if (
+      input.type === "keyDown" &&
+      closeModifier &&
+      !input.alt &&
+      !input.shift &&
+      (input.key.toLowerCase() === "w" || input.code === "KeyW")
+    ) {
+      event.preventDefault();
+      viewer.close();
+    }
+  });
+
+  const showViewer = () => {
+    if (!viewer.isDestroyed() && !viewer.isVisible()) viewer.show();
+  };
+  let finished = false;
+  contents.once("did-finish-load", () => {
+    finished = true;
+    showViewer();
+  });
+  viewer.once("ready-to-show", showViewer);
+  void viewer.loadURL(url).catch((error) => {
+    if (viewer.isDestroyed()) return;
+    mediaWindows.delete(viewer);
+    viewer.destroy();
+    if (!finished && error && typeof error === "object" && "code" in error && error.code === "ERR_ABORTED") {
+      return;
+    }
+    dialog.showErrorBox("无法打开素材", error instanceof Error ? error.message : String(error));
+  });
+}
+
 /** @param {Electron.WebContents} contents */
 function routeWebLinks(contents) {
   contents.setWindowOpenHandler(({ url }) => {
-    const target = URL.parse(url);
-    if (target && serviceConfig && target.origin === new URL(serviceConfig.localUrl).origin &&
-        /^\/media\/[^/]+\/download$/.test(target.pathname)) {
+    const decision = classifyDesktopWindowOpen(url, serviceConfig?.localUrl);
+    if (decision.action === "download") {
       // Keep authenticated downloads in the desktop session.
-      contents.downloadURL(url);
-    } else {
-      openWebLink(url);
+      contents.downloadURL(decision.url);
+    } else if (decision.action === "media-window") {
+      // Keep authenticated original/preview windows inside the desktop session without preload access.
+      openMediaWindow(decision.url, contents.session);
+    } else if (decision.action === "external") {
+      openWebLink(decision.url);
     }
     return { action: "deny" };
   });

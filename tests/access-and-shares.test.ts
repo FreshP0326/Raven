@@ -196,6 +196,11 @@ describe("unified access settings, guest scoping and Vault shares", () => {
         const cookie = (reopened.headers["set-cookie"] as string).split(";")[0]!;
         const allowed = targetKind === "file" ? assetA : assetB;
         expect((await app.inject({ url: `/media/${allowed}/download`, headers: { cookie } })).statusCode).toBe(200);
+        const orig = await app.inject({ url: `/media/${allowed}/original`, headers: { cookie } });
+        expect(orig.statusCode).toBe(200);
+        expect(orig.headers["content-disposition"]).toBe(
+          `inline; filename*=UTF-8''${encodeURIComponent(targetKind === "file" ? "ItemA.png" : "ItemB.png")}`,
+        );
       }
 
       const fileShare = (await app.inject({

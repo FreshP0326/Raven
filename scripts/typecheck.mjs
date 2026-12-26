@@ -16,6 +16,7 @@ const scriptTargets = [
   "scripts/raven-service.mjs",
   "scripts/raven-cli.mjs",
   "scripts/raven-desktop-launcher.mjs",
+  "scripts/raven-desktop-links.mjs",
   "scripts/raven-desktop.mjs",
   "scripts/raven-desktop-preload.cjs",
   "scripts/verify-entry-modes.mjs",

@@ -56,6 +56,7 @@ const scriptNames = [
   "raven-maintenance.mjs",
   "raven-clipboard.mjs",
   "raven-open-original.mjs",
+  "raven-desktop-links.mjs",
   "raven-desktop.mjs",
   "raven-desktop-preload.cjs",
   "raven-service.mjs",
@@ -305,7 +306,7 @@ exec "$APP_DIR/raven-bin" "$@"
   run(bundledNode, [verify], appDir);
   rmSync(verify);
 
-  for (const rel of ["dist-client/index.html", "dist-client/font-licenses.txt", "scripts/unix/main.mjs", "dist-server/index.js"]) {
+  for (const rel of ["dist-client/index.html", "dist-client/font-licenses.txt", "scripts/unix/main.mjs", "scripts/raven-desktop-links.mjs", "dist-server/index.js"]) {
     if (!existsSync(join(appDir, rel))) throw new Error("安装包缺少 " + rel);
   }
 
