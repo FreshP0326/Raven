@@ -64,7 +64,6 @@ import {
   FolderUp,
   RotateCcw,
   Settings as SettingsIcon,
-  SlidersHorizontal,
   Trash2,
   X,
   Images,
@@ -111,6 +110,7 @@ import type { ChromeHideMode } from "./chrome-layout";
 import { FolderTree } from "./components/FolderTree";
 import type { LibraryAction } from "./components/LibraryTransferDialog";
 import { DesktopWindowFrame } from "./components/DesktopWindowFrame";
+import { SelectionIsland } from "./components/SelectionIsland";
 import { Gallery } from "./components/Gallery";
 import { SimilarityMonitor } from "./components/SimilarityMonitor";
 import { collectFromDrop, dragHasExternalFiles } from "./import/collector";
@@ -3098,6 +3098,10 @@ export default function App() {
     setSelectedIds(new Set());
     setSelectionMode(false);
   }
+  function clearSelection() {
+    clearList();
+    closeInspector();
+  }
   async function selectList() {
     if (loading || pageAbort.current || !items.length) return;
     selectRequest.current?.abort();
@@ -3280,6 +3284,8 @@ export default function App() {
     if ((e.ctrlKey || e.metaKey) && window.getSelection()?.toString()) return;
     if (e.ctrlKey && k === "a") void selectList();
     else if (e.ctrlKey && k === "d") clearList();
+    else if (e.key === "Escape" && selectionMode && !contextMenu && !onlineGalleryOpen && !internalDrag &&
+      !settingsModalOpen && !tagManagerOpen && !trashDialogOpen && !classifyIds && !moveDialog) clearSelection();
     else if (e.key === "F5") handleRefreshView();
     else if (e.shiftKey && k === "n" && library?.role === "admin" && !creatorMode) void createFolder(folderId);
     else if (e.key === "F2" && folderId && library?.role === "admin") renameInline(folderId);
@@ -3292,7 +3298,7 @@ export default function App() {
       library?.role === "admin" &&
       (id || selectedIds.size)
     )
-      trashSelected(id && !selectedIds.has(id) ? [id] : [...selectedIds]);
+      trashSelected(id && !selectedIds.has(id) && (menuItem || !selectedIds.size) ? [id] : [...selectedIds]);
     else if (e.key === " " && menuItem) setSelectedIndex(items.indexOf(menuItem));
     else return;
     setContextMenu(null);
@@ -4236,6 +4242,32 @@ export default function App() {
               onItemDragEnd={endInternalDrag}
             />
           )}
+          {!subfolderView && (
+            <SelectionIsland
+              count={selectionMode && !compareAnchor ? selectedIds.size : 0}
+              allLoaded={items.length > 0 && selectedIds.size >= items.length && items.every(item => selectedIds.has(item.id))}
+              selectLoaded={() => {
+                selectRequest.current?.abort();
+                setSelectedIds(new Set(items.map(item => item.id)));
+              }}
+              clear={clearSelection}
+              compare={() => beginComparison(items.filter(item => selectedIds.has(item.id) && isImageVisualItem(item)))}
+              recognizing={artistLookupBusy}
+              grouping={workBusy}
+              convert={canBrowseCreators && !trashView ? () => setCenter("convert") : undefined}
+              group={canBrowseCreators && !trashView && !activeWork ? () => changeWork("createWork") : undefined}
+              {...(library?.role === "admin" && (trashView ? {
+                restore: () => restoreSelected(),
+                remove: () => permanentlyDeleteSelected(),
+              } : {
+                edit: () => openInspector([...selectedIds]),
+                classify: () => openClassify([...selectedIds]),
+                recognize: recognizeSelectedArtist,
+                addToLibrary: () => setLibraryAction({ kind: "items", ids: [...selectedIds] }),
+                remove: () => trashSelected(),
+              }))}
+            />
+          )}
           <StatusBar
             profileId={library?.profileId}
             mediaAccess={mediaAccess}
@@ -4316,108 +4348,6 @@ export default function App() {
               <span title={compareAnchor.name}>图 1 · {compareAnchor.name}</span>
               <strong>请选择图 2</strong>
               <button type="button" onClick={() => setCompareAnchor(null)}>取消 <kbd>Esc</kbd></button>
-            </div>
-          )}
-          {selectionMode && !compareAnchor && (
-            <div className="bulk-selection-bar">
-              <span>已选择 {selectedIds.size} 项</span>
-              {canBrowseCreators && !trashView && (
-                <button disabled={!selectedIds.size} onClick={() => setCenter("convert")}>
-                  图片转换
-                </button>
-              )}
-              {library?.role === "admin" && !trashView && selectedIds.size === 1 && (
-                <button type="button" disabled={artistLookupBusy} onClick={() => void recognizeSelectedArtist()}>
-                  {artistLookupBusy ? "识别中…" : "识别画师"}
-                </button>
-              )}
-              {creatorMode && !activeWork && (
-                <button
-                  type="button"
-                  disabled={workBusy || selectedIds.size < 2 || selectedIds.size > 500}
-                  title="按选择顺序组合，第一张作为封面"
-                  onClick={() => void changeWork("createWork")}
-                >
-                  组为作品
-                </button>
-              )}
-              <button type="button" onClick={() => setSelectedIds(new Set(items.map((item) => item.id)))}>
-                全选已加载
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedIds(new Set());
-                  closeInspector();
-                }}
-              >
-                清除
-              </button>
-              <button
-                type="button"
-                disabled={!selectedIds.size}
-                title="将所选图片加入对比队列"
-                onClick={() => beginComparison(items.filter(item => selectedIds.has(item.id) && isImageVisualItem(item)))}
-              >
-                <Columns2 size={14} />
-                并排对比{selectedIds.size >= 2 ? ` (${selectedIds.size})` : ""}
-              </button>
-              {library?.role === "admin" && !trashView && (
-                <button
-                  type="button"
-                  disabled={!selectedIds.size}
-                  onClick={() => setLibraryAction({ kind: "items", ids: [...selectedIds] })}
-                >
-                  添加到其他库…
-                </button>
-              )}
-              {library?.role === "admin" && !trashView && (
-                <button type="button" disabled={!selectedIds.size} onClick={() => openClassify([...selectedIds])}>
-                  快速分类
-                </button>
-              )}
-              {library?.role === "admin" && !trashView && (
-                <button
-                  type="button"
-                  disabled={selectedIds.size === 0}
-                  onClick={() => openInspector([...selectedIds])}
-                >
-                  <SlidersHorizontal size={14} />
-                  编辑标签/星级
-                </button>
-              )}
-              {library?.role === "admin" &&
-                (trashView ? (
-                  <>
-                    <button
-                      type="button"
-                      className="bulk-restore-button"
-                      disabled={selectedIds.size === 0}
-                      onClick={() => restoreSelected()}
-                    >
-                      <RotateCcw size={13} />
-                      还原所选
-                    </button>
-                    <button
-                      type="button"
-                      className="bulk-trash-button is-danger"
-                      disabled={selectedIds.size === 0 || selectedIds.size > 500}
-                      onClick={() => permanentlyDeleteSelected()}
-                    >
-                      <Trash2 size={13} />
-                      永久删除所选
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="bulk-trash-button"
-                    disabled={selectedIds.size === 0}
-                    onClick={() => void trashSelected()}
-                  >
-                    移入回收站
-                  </button>
-                ))}
             </div>
           )}
           {shareDialog && library?.role === "admin" && (

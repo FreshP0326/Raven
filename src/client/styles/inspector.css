@@ -142,4 +142,3 @@
   cursor: pointer;
 }
 .inspector-mode-toggle button.is-active { background: var(--accent-dim); color: var(--accent); font-weight: 600; }
-.bulk-selection-bar button { display: inline-flex; align-items: center; gap: 5px; }

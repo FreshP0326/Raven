@@ -1,0 +1,140 @@
+/* The anchor shares the gallery width and sits exactly at the status bar's top edge. */
+.selection-anchor {
+  position: relative;
+  z-index: 45;
+  flex: 0 0 0;
+  height: 0;
+  container: selection / inline-size;
+}
+
+.gallery-stage:has(+ .selection-anchor:not([inert])) .gallery-scroll::after {
+  content: "";
+  display: block;
+  height: 72px;
+}
+
+.bulk-selection-bar,
+.selection-menu {
+  display: flex;
+  padding: 6px;
+  gap: 2px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--surface-raised) 90%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-pop), var(--glass-highlight);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.bulk-selection-bar {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 14px;
+  margin-inline: auto;
+  width: max-content;
+  max-width: 92%;
+  align-items: center;
+  border-radius: 9999px;
+  transition: opacity 190ms cubic-bezier(.2,.8,.2,1), transform 190ms cubic-bezier(.2,.8,.2,1);
+}
+
+.selection-anchor[inert] .bulk-selection-bar {
+  opacity: 0;
+  transform: translateY(10px) scale(.97);
+  pointer-events: none;
+}
+
+@starting-style {
+  .selection-anchor:not([inert]) .bulk-selection-bar {
+    opacity: 0;
+    transform: translateY(10px) scale(.97);
+  }
+}
+
+.bulk-selection-bar * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.bulk-selection-bar strong {
+  margin-inline: 3px;
+  padding: 5px 10px;
+  border-radius: 9999px;
+  font-variant-numeric: tabular-nums;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.bulk-selection-bar i {
+  width: 1px;
+  height: 19px;
+  margin-inline: 4px;
+  background: var(--line-strong);
+}
+
+.bulk-selection-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  min-width: 32px;
+  gap: 5px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.bulk-selection-bar button:is(:hover, [aria-expanded=true]):enabled { background: var(--surface-hover); }
+.bulk-selection-bar button:disabled { color: var(--text-tertiary); cursor: not-allowed; }
+.bulk-selection-bar .selection-danger { color: var(--danger); }
+.bulk-selection-bar .selection-danger:hover:enabled { background: var(--danger-dim); }
+.selection-more { position: relative; }
+.selection-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  flex-direction: column;
+  width: max-content;
+  min-width: min(148px, 85cqw);
+  max-height: min(60dvh, 360px);
+  overflow-y: auto;
+  border-radius: var(--radius-lg);
+}
+.selection-menu button { justify-content: flex-start; border-radius: var(--radius-md); }
+.selection-menu [class], .selection-all svg, .selection-more.overflow-only { display: none; }
+
+@container selection (width < 710px) {
+  .bulk-selection-bar > .compare { display: none; }
+  .selection-menu .compare { display: flex; }
+  .selection-more.overflow-only { display: block; }
+}
+@container selection (width < 610px) {
+  .bulk-selection-bar > .classify { display: none; }
+  .selection-menu .classify { display: flex; }
+}
+@container selection (width < 510px) {
+  .bulk-selection-bar button span { display: none; }
+  .selection-all svg { display: block; }
+}
+@container selection (width < 370px) {
+  .bulk-selection-bar strong span { display: none; }
+  .bulk-selection-bar > .edit { display: none; }
+  .selection-menu .edit { display: flex; }
+}
+@container selection (width < 280px) {
+  .bulk-selection-bar > :is(.selection-all, .selection-clear, i:first-of-type) { display: none; }
+  .selection-menu :is(.select, .clear) { display: flex; }
+  .selection-more { position: static; }
+  .selection-menu { right: 50%; transform: translateX(50%); bottom: calc(100% + 1px); }
+}
+@container selection (width < 210px) {
+  .bulk-selection-bar { padding-inline: 3px; gap: 0; }
+  .bulk-selection-bar strong { padding-inline: 5px; margin-inline: 0; }
+  .bulk-selection-bar i { margin-inline: 1px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bulk-selection-bar { transition: none; }
+}
