@@ -2231,15 +2231,15 @@ export function registerVaultHttpServer(
     }
   });
 
-  app.get<{ Querystring: { profileId?: string; creatorId?: string } }>(
+  app.get<{ Querystring: { profileId?: string; creatorId?: string; view?: string } }>(
     "/api/admin/creators",
     async (request, reply) => {
       if (!(await requireAdmin(request, reply))) return;
       if (!request.query.profileId) return reply.code(400).send({ error: "缺少图库 ID" });
       const vault = await requireRunningVault(reply, request.query.profileId);
       if (!vault) return;
-      const { creatorId } = request.query;
-      if (creatorId === undefined) return vault.listCreators();
+      const { creatorId, view } = request.query;
+      if (creatorId === undefined) return view === "sidebar" ? vault.listCreatorsSummary() : vault.listCreators();
       if (typeof creatorId !== "string" || !creatorId) return reply.code(400).send({ error: "缺少创作者 ID" });
       return vault.creatorDetail(creatorId);
     },
@@ -2253,6 +2253,12 @@ export function registerVaultHttpServer(
     const vault = await requireRunningVault(reply, input.profileId);
     if (!vault) return;
     try {
+      if (input.action === "previews") {
+        if (!Array.isArray(input.ids) || !input.ids.every((item): item is string => typeof item === "string")) {
+          throw new CreatorInputError("缺少创作者列表");
+        }
+        return { previews: await vault.creatorPreviews(input.ids) };
+      }
       if (input.action === "syncSettings") return await vault.creatorSettings(input.patch);
       if (input.action === "avatarStatus") {
         return creatorAvatars.status(vault, typeof input.cursor === "number" ? input.cursor : undefined);

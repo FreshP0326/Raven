@@ -12,7 +12,7 @@ import { initLibrarySchema } from "../../src/server/vault/internal/schema.js";
 import { maintain,maintenanceView,remoteTargets,saveFindings,scanFolders } from "../../src/server/vault/internal/creator-maintenance.js";
 import { readSyncBinding } from "../../src/server/vault/internal/creator-sync.js";
 import { inspectCreators, decideCandidate, saveCandidates } from "../../src/server/vault/internal/creator-discovery.js";
-import { creatorDetail, listCreators, mutateCreator } from "../../src/server/vault/internal/creators.js";
+import { computeCreatorUsage, creatorDetail, creatorPreviews, listCreators, listCreatorsSummary, mutateCreator } from "../../src/server/vault/internal/creators.js";
 import { checkRemote } from "../../src/server/creator-lookup.js";
 
 let db:Database.Database;
@@ -57,7 +57,11 @@ it("keeps creator notes and statistics scoped to the selected artist and live as
   db.prepare("INSERT INTO asset_creators VALUES (1,?),(2,?),(3,?)").run(id,id,id);
   db.prepare("INSERT INTO creator_extra_sources VALUES (?,'pixiv','123','2026-01-01')").run(id);
   expect(listCreators(db).creators[0]).toMatchObject({
-    updated: 44, previews: [{id:"recent",modificationTime:44},{id:"live",modificationTime:42}],
+    count: 2, updated: 44,
+  });
+  expect(creatorPreviews(db, [id, other])).toEqual({
+    [id]: [{ id: "recent", modificationTime: 44 }, { id: "live", modificationTime: 42 }],
+    [other]: [],
   });
   expect(creatorDetail(db,id)).toMatchObject({
     note: "光影参考", bytes: 20, unread: 1, lastSync: "2026-01-01",
@@ -410,4 +414,144 @@ it("migrates legacy gallery X sources into first-class x provider idempotently",
   const binding = readSyncBinding(db, id, false);
   expect(binding.policy.order).toEqual(["x"]);
   expect(binding.sources).toMatchObject([{ provider: "x", tag: "https://x.com/socialuser", after: "2026-01-01T00:00:00Z" }]);
+});
+
+it("keeps creator_usage accurate via triggers and filters creatorPreviews to live images/animations", () => {
+  const a = mutateCreator(db, { action: "create", name: "Alice" });
+  const b = mutateCreator(db, { action: "create", name: "Bob" });
+  db.exec(`
+    INSERT INTO blobs(content_hash,size,created_seq,created_at) VALUES (lower(hex(randomblob(32))),10,1,1);
+    INSERT INTO assets(uid,blob_id,name,name_norm,ext,media_type,size,btime,mtime,modification_time,random_key,is_deleted,created_at)
+      VALUES
+        ('img1',1,'I1','i1','png','image',10,1,1,100,1,0,1),
+        ('img2',1,'I2','i2','gif','animation',10,1,1,200,2,0,1),
+        ('vid1',1,'V1','v1','mp4','video',10,1,1,300,3,0,1),
+        ('del1',1,'D1','d1','png','image',10,1,1,400,4,1,1);
+  `);
+  db.prepare("INSERT INTO asset_creators VALUES (1,?),(2,?),(3,?),(4,?)").run(a, a, a, a);
+  expect(listCreators(db).creators.find(c => c.id === a)).toMatchObject({ count: 3, updated: 300 });
+  expect(creatorPreviews(db, [a, b])).toEqual({
+    [a]: [{ id: "img2", modificationTime: 200 }, { id: "img1", modificationTime: 100 }],
+    [b]: [],
+  });
+
+  // Update modification_time upward on live asset.
+  db.exec("UPDATE assets SET modification_time=350 WHERE uid='img1'");
+  expect(listCreators(db).creators.find(c => c.id === a)).toMatchObject({ count: 3, updated: 350 });
+
+  // Trash and restore.
+  db.exec("UPDATE assets SET is_deleted=1 WHERE uid='img1'");
+  expect(listCreators(db).creators.find(c => c.id === a)?.count).toBe(2);
+  db.exec("UPDATE assets SET is_deleted=0 WHERE uid='img1'");
+  expect(listCreators(db).creators.find(c => c.id === a)).toMatchObject({ count: 3, updated: 350 });
+
+  // Unlink one live asset.
+  db.prepare("DELETE FROM asset_creators WHERE asset_id=2 AND creator_id=?").run(a);
+  expect(listCreators(db).creators.find(c => c.id === a)?.count).toBe(2);
+
+  // Merge creator a into b and confirm triggers track transferred links.
+  mutateCreator(db, { action: "mergeCreator", id: a, target: b });
+  expect(listCreators(db).creators.find(c => c.id === b)).toMatchObject({ count: 2, updated: 350 });
+
+  // Purge assets directly (cascade delete).
+  db.exec("DELETE FROM assets WHERE uid IN ('img1','vid1')");
+  expect(listCreators(db).creators.find(c => c.id === b)).toMatchObject({ count: 0, updated: 0 });
+
+  // Delete creator removes creator_usage row cleanly via FK cascade.
+  mutateCreator(db, { action: "deleteCreator", id: b });
+  expect(db.prepare("SELECT count(*) FROM creator_usage").pluck().get()).toBe(0);
+});
+
+it("uses creator_feed sort indexes without temp B-tree even without ANALYZE", () => {
+  const explain = (sql: string) =>
+    (db.prepare("EXPLAIN QUERY PLAN " + sql).all() as Array<{ detail: string }>).map(r => r.detail).join("\n");
+
+  const feedDesc = explain(
+    `SELECT a.rowid_pk, feed.received
+     FROM creator_feed feed CROSS JOIN assets a ON a.rowid_pk = feed.asset_id JOIN blobs b ON b.id = a.blob_id
+     WHERE a.is_deleted = 0
+     ORDER BY feed.received DESC, feed.asset_id DESC LIMIT 61`,
+  );
+  expect(feedDesc).toContain("creator_feed_received");
+  expect(feedDesc).not.toContain("TEMP B-TREE");
+
+  const feedAsc = explain(
+    `SELECT a.rowid_pk, feed.received
+     FROM creator_feed feed CROSS JOIN assets a ON a.rowid_pk = feed.asset_id JOIN blobs b ON b.id = a.blob_id
+     WHERE a.is_deleted = 0 AND (feed.received > 100 OR (feed.received = 100 AND feed.asset_id > 5))
+     ORDER BY feed.received ASC, feed.asset_id ASC LIMIT 61`,
+  );
+  expect(feedAsc).toContain("creator_feed_received");
+  expect(feedAsc).not.toContain("TEMP B-TREE");
+
+  const unreadDesc = explain(
+    `SELECT a.rowid_pk, feed.received
+     FROM creator_feed feed CROSS JOIN assets a ON a.rowid_pk = feed.asset_id JOIN blobs b ON b.id = a.blob_id
+     WHERE a.is_deleted = 0 AND feed.unread = 1
+       AND (feed.received < 100 OR (feed.received = 100 AND feed.asset_id < 5))
+     ORDER BY feed.received DESC, feed.asset_id DESC LIMIT 61`,
+  );
+  expect(unreadDesc).toContain("creator_feed_unread_received");
+  expect(unreadDesc).not.toContain("TEMP B-TREE");
+
+  const unreadAsc = explain(
+    `SELECT a.rowid_pk, feed.received
+     FROM creator_feed feed CROSS JOIN assets a ON a.rowid_pk = feed.asset_id JOIN blobs b ON b.id = a.blob_id
+     WHERE a.is_deleted = 0 AND feed.unread = 1
+     ORDER BY feed.received ASC, feed.asset_id ASC LIMIT 61`,
+  );
+  expect(unreadAsc).toContain("creator_feed_unread_received");
+  expect(unreadAsc).not.toContain("TEMP B-TREE");
+});
+
+it("returns slim sidebar creator summary quickly and counts unread via covering indexes", () => {
+  const alice = mutateCreator(db, { action: "create", name: "Alice" });
+  mutateCreator(db, { action: "update", id: alice, favorite: true });
+  db.prepare("UPDATE creators SET aliases=? WHERE id=?").run(JSON.stringify(["ali"]), alice);
+  const group = mutateCreator(db, { action: "createGroup", name: "Main", tone: 2, memberId: alice });
+  mutateCreator(db, { action: "setSource", id: alice, provider: "pixiv", tag: "12345" });
+  db.exec(`
+    INSERT INTO blobs(content_hash,size,created_seq,created_at) VALUES (lower(hex(randomblob(32))),10,1,1);
+    INSERT INTO assets(uid,blob_id,name,name_norm,ext,media_type,size,btime,mtime,modification_time,random_key,is_deleted,created_at)
+      VALUES
+        ('live1',1,'L1','l1','png','image',10,1,1,100,1,0,1),
+        ('del1',1,'D1','d1','png','image',10,1,1,200,2,1,1);
+    INSERT INTO creator_feed VALUES (1,100,1),(2,200,1);
+  `);
+  db.prepare("INSERT INTO asset_creators VALUES (1,?),(2,?)").run(alice, alice);
+
+  const summary = listCreatorsSummary(db);
+  expect(summary).toMatchObject({
+    countsReady: true,
+    partial: true,
+    unread: 1,
+    groups: [{ id: group, name: "Main", tone: 2 }],
+  });
+  expect(summary.creators[0]).toMatchObject({
+    id: alice,
+    name: "Alice",
+    topic: false,
+    favorite: true,
+    subscribed: false,
+    aliases: ["ali"],
+    count: 1,
+    updated: 100,
+    groups: [group],
+    provider: null,
+    sourceTag: null,
+    accounts: [],
+    extras: {},
+    folderIds: [],
+  });
+
+  expect(computeCreatorUsage(db)).toEqual([{ id: alice, count: 1, updated: 100 }]);
+
+  const unreadPlan = (
+    db.prepare(
+      "EXPLAIN QUERY PLAN SELECT count(*) FROM creator_feed WHERE unread = 1 AND asset_id NOT IN (SELECT rowid_pk FROM assets WHERE is_deleted = 1)",
+    ).all() as Array<{ detail: string }>
+  ).map(r => r.detail).join("\n");
+  expect(unreadPlan).toContain("creator_feed_unread");
+  expect(unreadPlan).toContain("COVERING INDEX");
+  expect(unreadPlan).not.toContain("SEARCH assets USING INTEGER PRIMARY KEY");
 });

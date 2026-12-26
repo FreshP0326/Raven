@@ -293,7 +293,11 @@ export default function App() {
   const [creatorTitle, setCreatorTitle] = useState("全部作品");
   const canBrowseCreators = library?.engine === "vault-v1" && library.role === "admin";
   const creatorMode = canBrowseCreators && creatorProfile === library.profileId;
-  const creators = useCreatorDirectory(creatorMode ? library.profileId : null, library?.contentRevision);
+  const creators = useCreatorDirectory(canBrowseCreators ? library.profileId : null, creatorMode, library?.contentRevision);
+  const preloadCreatorTree = useCallback(() => {
+    void import("./components/CreatorTree");
+    creators.prefetch();
+  }, [creators]);
   const selectedCreator =
     creatorMode && creatorSelection.kind === "people" && creatorSelection.ids.length === 1
       ? creators.directory?.creators.find((person) => person.id === creatorSelection.ids[0])
@@ -2335,6 +2339,8 @@ export default function App() {
             type="button"
             className={creatorMode ? "is-active" : ""}
             aria-pressed={creatorMode}
+            onPointerEnter={preloadCreatorTree}
+            onFocus={preloadCreatorTree}
             onClick={() => {
               setTrashView(false);
               setCreatorProfile(library.profileId);

@@ -8,7 +8,9 @@ import { parseSocialAvatarUrl } from "../../avatar-sites.js";
 import type { RgbTuple } from "../color-core.js";
 import type { ColorScanEngine } from "./color-scan-worker.js";
 import {
+  computeCreatorUsage,
   creatorDetail,
+  creatorPreviews,
   listCreators,
   readCreatorAvatarBlobFromDb,
   resolveCreatorAvatarFromDb,
@@ -335,6 +337,8 @@ export class VaultReadPool {
         releaseQueryIndex,
         folderSql,
         listCreators,
+        computeCreatorUsage,
+        creatorPreviews,
         creatorDetail,
         readCreatorAvatarBlobFromDb,
         resolveCreatorAvatarFromDb,
@@ -539,7 +543,7 @@ export class VaultReadPool {
     }
     // Start a second reader only when a request would otherwise wait.
     const background = ["getFolderTree", "statsBaseline", "listTags", "refreshIndex", "getShapeCounts",
-      "scanAnchor", "listPendingPhashItems", "getCachedPhashes", "listCatalogPage"].includes(op);
+      "scanAnchor", "listPendingPhashItems", "getCachedPhashes", "listCatalogPage", "computeCreatorUsage"].includes(op);
     const readers = this.opts?.indexPath ? this.slots.slice(0, -1) : this.slots;
     const candidates = target ? [target] : op === "refreshIndex" ? this.slots.slice(-1)
       : readers;
@@ -687,8 +691,16 @@ export class VaultReadPool {
     return this.dispatch<ReturnType<typeof import("./creators.js").creatorDetail>>("creatorDetail", { creatorId }, 60_000);
   }
 
-  listCreators() {
-    return this.dispatch<ReturnType<typeof import("./creators.js").listCreators>>("listCreators", {}, 60_000);
+  listCreators(timeoutMs = 30_000) {
+    return this.dispatch<ReturnType<typeof import("./creators.js").listCreators>>("listCreators", {}, timeoutMs);
+  }
+
+  computeCreatorUsage(timeoutMs = 180_000) {
+    return this.dispatch<ReturnType<typeof import("./creators.js").computeCreatorUsage>>("computeCreatorUsage", {}, timeoutMs);
+  }
+
+  creatorPreviews(creatorIds: string[]) {
+    return this.dispatch<Record<string, import("./creators.js").CreatorPreview[]>>("creatorPreviews", { creatorIds }, 30_000);
   }
 
   readCreatorAvatarBlob(hash: string) {

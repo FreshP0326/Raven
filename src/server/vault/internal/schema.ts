@@ -210,6 +210,8 @@ CREATE TABLE IF NOT EXISTS library_stats (
 );
 INSERT OR IGNORE INTO library_stats(id, ready, tags_ready)
   SELECT 1, NOT EXISTS(SELECT 1 FROM assets) AND NOT EXISTS(SELECT 1 FROM blobs), NOT EXISTS(SELECT 1 FROM tags);
+INSERT OR IGNORE INTO meta(key, value)
+  SELECT 'creator_usage_ready', CASE WHEN NOT EXISTS(SELECT 1 FROM creators) AND NOT EXISTS(SELECT 1 FROM asset_creators) THEN '1' ELSE '0' END;
 CREATE TRIGGER IF NOT EXISTS stats_asset_insert AFTER INSERT ON assets BEGIN
   UPDATE library_stats SET total=total+1-NEW.is_deleted, trash=trash+NEW.is_deleted;
 END;

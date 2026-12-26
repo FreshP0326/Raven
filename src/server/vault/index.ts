@@ -80,7 +80,7 @@ export {
 export { readVaultTransfer } from "./transfer-reader.js";
 
 // Creator API contracts and validation. Database operations stay behind VaultApplicationService.
-export { CreatorInputError, NoDownloadSite, isRecord, validateGalleryUrl } from "./internal/creators.js";
+export { CreatorInputError, NoDownloadSite, isRecord, validateGalleryUrl, type CreatorPreview } from "./internal/creators.js";
 export { conversionOptions, type CreatorTask, type TaskState } from "./internal/creator-tasks.js";
 export { parseFollowing, type Candidate } from "./internal/creator-discovery.js";
 export { syncSummary, type SyncPlan, type ZeroUpdateSyncItem } from "./internal/creator-sync.js";

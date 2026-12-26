@@ -2,8 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, 
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, ChevronDown, LayoutGrid, List, ListChecks, Minus, Pencil, Plus, Search, Trash2, X } from "lucide-react";
-import type { CreatorDirectory } from "../../server/vault/index";
+import type { CreatorDirectory, CreatorPreview } from "../../server/vault/index";
 import type { MediaAccess } from "../types";
+import { api } from "../api";
 import { creatorAction } from "../menu-actions";
 import { creatorInitial, pastelIndex } from "../creator-initial";
 import { creatorAvatarUrl, mediaUrl } from "../media";
@@ -80,8 +81,8 @@ function WorkbenchPopup({ popup, close, children }: { popup: Popup; close: () =>
   return <div ref={ref} className="cg-panel gw-popup" role="dialog" aria-label="分组选项">{children}</div>;
 }
 
-function ArtistCard({ person, groups, access, selected, compact, pick, startDrag, endDrag, edit, remove }: {
-  person: Person; groups: Map<string, Group>; access: MediaAccess | null; selected: boolean; compact: boolean;
+function ArtistCard({ person, previews, groups, access, selected, compact, pick, startDrag, endDrag, edit, remove }: {
+  person: Person; previews?: CreatorPreview[]; groups: Map<string, Group>; access: MediaAccess | null; selected: boolean; compact: boolean;
   pick: (shift: boolean) => void; startDrag: (e: DragEvent) => void; endDrag: () => void;
   edit: (event: MouseEvent<HTMLButtonElement>) => void; remove: (id: string) => void;
 }) {
@@ -90,7 +91,7 @@ function ArtistCard({ person, groups, access, selected, compact, pick, startDrag
     onDragStart={startDrag} onDragEnd={endDrag} onClick={e => pick(e.shiftKey)}>
     {!compact && <div className="gw-art">
       {[0,1,2].map(i => {
-        const art = person.previews[i];
+        const art = previews?.[i];
         return <div key={art?.id ?? i}>{art && <img alt="" loading="lazy" draggable={false}
           src={mediaUrl(art.id, art.modificationTime, "thumbnail", access, Date.now(), "compact")}
           onError={e => { e.currentTarget.hidden = true; }}/>}</div>;
@@ -137,6 +138,14 @@ export function GroupWorkbench({ people, groups, profileId, mediaAccess, refresh
   const [toast, setToast] = useState<Toast>();
   const undo = toast?.undo;
   const [error, setError] = useState("");
+  const [previewsById, setPreviewsById] = useState<Record<string, CreatorPreview[]>>({});
+  const resolvedPreviewIdsRef = useRef<Set<string>>(new Set());
+  const inFlightPreviewIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    setPreviewsById({});
+    resolvedPreviewIdsRef.current.clear();
+    inFlightPreviewIdsRef.current.clear();
+  }, [profileId]);
   useLayoutEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
@@ -165,6 +174,53 @@ export function GroupWorkbench({ people, groups, profileId, mediaAccess, refresh
   const rowHeight = compact ? 58 : Math.ceil(((width - 12 * (columns - 1)) / columns - 34) / 3) + 106;
   const rows = useVirtualizer({ count: Math.ceil(visible.length / columns), getScrollElement: () => scroll.current,
     estimateSize: () => rowHeight, overscan: 2 });
+  const virtualRows = rows.getVirtualItems();
+  const visiblePreviewIdsKey = compact
+    ? ""
+    : virtualRows
+        .flatMap(row => visible.slice(row.index * columns, (row.index + 1) * columns))
+        .filter(person => person.count > 0)
+        .map(person => person.id)
+        .join(",");
+  useEffect(() => {
+    if (compact || !visiblePreviewIdsKey) return;
+    const resolved = resolvedPreviewIdsRef.current;
+    const inFlight = inFlightPreviewIdsRef.current;
+    const missing = visiblePreviewIdsKey
+      .split(",")
+      .filter(id => id && !resolved.has(id) && !inFlight.has(id))
+      .slice(0, 60);
+    if (!missing.length) return;
+    let started: string[] = [];
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      started = missing.filter(id => !resolved.has(id) && !inFlight.has(id));
+      if (!started.length) return;
+      for (const id of started) inFlight.add(id);
+      void api<{ previews: Record<string, CreatorPreview[]> }>("/api/admin/creators", {
+        method: "POST",
+        headers: { "x-raven-admin": "1" },
+        signal: controller.signal,
+        body: JSON.stringify({ profileId, action: "previews", ids: started }),
+      })
+        .then(res => {
+          if (controller.signal.aborted) return;
+          for (const id of started) {
+            inFlight.delete(id);
+            resolved.add(id);
+          }
+          setPreviewsById(prev => ({ ...prev, ...res.previews }));
+        })
+        .catch(() => {
+          for (const id of started) inFlight.delete(id);
+        });
+    }, 40);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      for (const id of started) inFlight.delete(id);
+    };
+  }, [profileId, compact, visiblePreviewIdsKey]);
   useLayoutEffect(() => { rows.measure(); }, [rows, rowHeight]);
   useLayoutEffect(() => { scroll.current?.scrollTo(0,0); last.current = null; }, [scope, query, sort, compact]);
   const current = popup?.personId ? visible.find(p => p.id === popup.personId) : undefined;
@@ -242,7 +298,7 @@ export function GroupWorkbench({ people, groups, profileId, mediaAccess, refresh
     });
   }
   function bulk(mode: "loaded" | "invert" | "ungrouped") {
-    const loaded = rows.getVirtualItems().flatMap(row => visible.slice(row.index * columns, (row.index + 1) * columns));
+    const loaded = virtualRows.flatMap(row => visible.slice(row.index * columns, (row.index + 1) * columns));
     const targets = mode === "loaded" ? loaded : visible.filter(p => mode === "invert" ? !selected.has(p.id) : !p.groups.length);
     setSelected(new Set(targets.map(p => p.id)));
     last.current = null;
@@ -309,10 +365,10 @@ export function GroupWorkbench({ people, groups, profileId, mediaAccess, refresh
         <div className="gw-scroll" ref={scroll} data-compact={compact} onScroll={() => { if (popup?.kind === "person") setPopup(undefined); }}>
           {!visible.length && <p>{query ? "未找到匹配的创作者" : "暂无创作者"}</p>}
           <div style={{height:rows.getTotalSize() + (chosen.length ? 80 : 0), position:"relative"}}>
-            {rows.getVirtualItems().map(row => <div className="gw-row" key={row.index}
+            {virtualRows.map(row => <div className="gw-row" key={row.index}
               style={{top:row.start, height:rowHeight-12, gridTemplateColumns:"repeat(" + columns + ", minmax(0, 1fr))"}}>
               {visible.slice(row.index*columns,(row.index+1)*columns).map((p,i) =>
-                <ArtistCard key={p.id} person={p} groups={index} access={mediaAccess} compact={compact} selected={selected.has(p.id)}
+                <ArtistCard key={p.id} person={p} previews={previewsById[p.id]} groups={index} access={mediaAccess} compact={compact} selected={selected.has(p.id)}
                   pick={shift => pick(p,row.index*columns+i,shift)} startDrag={e => startDrag(e,p)} endDrag={endDrag}
                   edit={e => show(e,"person",p)} remove={id => apply([p],[id],false,false)}/>)}
             </div>)}

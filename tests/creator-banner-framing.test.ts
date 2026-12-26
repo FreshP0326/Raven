@@ -68,7 +68,6 @@ function makePerson(overrides: Partial<CreatorDirectory["creators"][number]> = {
     aliases: [],
     folderIds: [],
     updated: 0,
-    previews: [],
     groups: [],
     avatar: null,
     ...overrides,

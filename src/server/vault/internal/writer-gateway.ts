@@ -85,6 +85,7 @@ export class VaultWriterGateway {
   private commitsSinceWalCheck = 0;
   private walTimer: NodeJS.Timeout | null = null;
   private walState: WalBackpressureState = "NORMAL";
+  private writeSeq = 0;
   private consecutiveNormalSamples = 0;
   private lastUncheckpointedBytes = 0;
   private lastWalFileBytes = 0;
@@ -148,6 +149,14 @@ export class VaultWriterGateway {
       uncheckpointedBytes: this.lastUncheckpointedBytes,
       walFileBytes: this.lastWalFileBytes,
     };
+  }
+
+  getWriteSeq(): number {
+    return this.writeSeq;
+  }
+
+  isCreatorUsageReady(): boolean {
+    return this.db?.prepare<[], string>("SELECT value FROM meta WHERE key = 'creator_usage_ready'").pluck().get() === "1";
   }
 
   getTagCount(): number | undefined {
@@ -252,6 +261,7 @@ export class VaultWriterGateway {
           const prevContentRev = this.getCommittedContentRev();
           const tx = this.db.transaction(() => next.fn(this.db!));
           const result = tx.immediate();
+          this.writeSeq += 1;
           this.folderRevision = undefined;
           const newColorRev = this.getCommittedColorRev();
           if (newColorRev !== prevColorRev && this.onCommittedColorRev) {

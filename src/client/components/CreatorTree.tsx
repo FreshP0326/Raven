@@ -147,7 +147,7 @@ export const CreatorTree = memo(function CreatorTree({ target,onContextCreator,p
             )}
             <span className={c.topic ? "creator-row-name" : "creator-row-name artist-name"} title={c.name}>{c.name}</span>
             {c.favorite && <Star size={12}/>}
-            {counts && <small className="folder-count">{c.count}</small>}</button>;
+            {counts && directory?.countsReady !== false && <small className="folder-count">{c.count}</small>}</button>;
         })}
       </div>
     </div>

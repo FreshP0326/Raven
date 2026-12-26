@@ -13,6 +13,8 @@ export interface ReadWorkerDeps {
   releaseQueryIndex: typeof import("./query-index.js").releaseQueryIndex;
   folderSql: typeof import("./query-index.js").folderSql;
   listCreators: typeof import("./creators.js").listCreators;
+  computeCreatorUsage: typeof import("./creators.js").computeCreatorUsage;
+  creatorPreviews: typeof import("./creators.js").creatorPreviews;
   creatorDetail: typeof import("./creators.js").creatorDetail;
   readCreatorAvatarBlobFromDb: typeof import("./creators.js").readCreatorAvatarBlobFromDb;
   resolveCreatorAvatarFromDb: typeof import("./creators.js").resolveCreatorAvatarFromDb;
@@ -167,7 +169,7 @@ const shapeConditions = {
   "16:9": "abs(1.0*a.width/a.height-16.0/9)<=0.04", "9:16": "abs(1.0*a.width/a.height-9.0/16)<=0.04",
 };
 
-function appendAssetScope(whereClauses: string[], params: unknown[], payload: SearchPayload) {
+function appendAssetScope(whereClauses: string[], params: unknown[], payload: SearchPayload, skipFeedFilter = false) {
   // Check ancestry in the same snapshot as the page or shape counts, including after folder moves.
   if (payload.folderRootUid) {
     whereClauses.push(`EXISTS (
@@ -182,7 +184,7 @@ function appendAssetScope(whereClauses: string[], params: unknown[], payload: Se
     whereClauses.push("a.uid = ?");
     params.push(payload.assetUid);
   }
-  if (payload.creatorScope === "feed" || payload.creatorScope === "unread") {
+  if (!skipFeedFilter && (payload.creatorScope === "feed" || payload.creatorScope === "unread")) {
     whereClauses.push("a.rowid_pk IN (SELECT asset_id FROM creator_feed" + (payload.creatorScope === "unread" ? " WHERE unread=1)" : ")"));
   }
   if (payload.creatorScope === "unassigned") {
@@ -228,8 +230,9 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
 
     const whereClauses: string[] = ["a.is_deleted = ?"];
     const params: unknown[] = [isDeleted];
+    const feedOrder = !payload.workId && sort === "updated" && (payload.creatorScope === "feed" || payload.creatorScope === "unread");
 
-    appendAssetScope(whereClauses, params, payload);
+    appendAssetScope(whereClauses, params, payload, feedOrder);
     if (payload.shapes?.length) {
       const shapes: string[] = [];
       for (const key of new Set(payload.shapes)) {
@@ -325,18 +328,23 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
 
     // Choose a matching page before applying the outer sort cursor. Ungrouped assets pass through.
     if (payload.grouped) {
-      const matching = whereClauses.join(" AND ");
+      const feedMatch = feedOrder
+        ? ` AND a.rowid_pk IN (SELECT asset_id FROM creator_feed${payload.creatorScope === "unread" ? " WHERE unread=1" : ""})`
+        : "";
+      const matching = whereClauses.join(" AND ") + feedMatch;
       whereClauses.push(`NOT EXISTS (
         SELECT 1 FROM work_pages prev JOIN assets a ON a.rowid_pk=prev.asset_id
         WHERE prev.work_id=wp.work_id AND prev.page<wp.page AND ${matching}
       )`);
       params.push(...params);
     }
+    if (feedOrder && payload.creatorScope === "unread") {
+      whereClauses.push("feed.unread = 1");
+    }
     if (payload.workId) {
       whereClauses.push("wp.work_id=?");
       params.push(payload.workId);
     }
-    const feedOrder=sort==="updated" && (payload.creatorScope==="feed" || payload.creatorScope==="unread");
     const timestamp=feedOrder?"feed.received":"a.modification_time";
     const defaultDirection = sort === "name" || sort === "ext" ? "ASC" : "DESC";
     const direction = payload.sortOrder === "asc" ? "ASC" : payload.sortOrder === "desc" ? "DESC" : defaultDirection;
@@ -348,7 +356,8 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
     else if (sort === "rating") sortColumn = "a.star";
     else if (sort === "ext") sortColumn = "a.ext COLLATE NOCASE";
 
-    let orderBySql = `${sortColumn} ${direction}, a.rowid_pk ${direction}`;
+    const rowidColumn = feedOrder ? "feed.asset_id" : "a.rowid_pk";
+    let orderBySql = `${sortColumn} ${direction}, ${rowidColumn} ${direction}`;
     // SQLite advances its sorted cursor until LIMIT matching rows, including across random wrap.
     if (payload.colorFilter?.wideHit && !payload.grouped) {
       wideHitSet = new Set(payload.colorFilter.matchedBlobIds);
@@ -362,7 +371,7 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
         params.push(Number(payload.cursor.sortValue));
       }
     } else if (sort !== "random" && payload.cursor) {
-      whereClauses.push(`(${sortColumn} ${comparator} ? OR (${sortColumn} = ? AND a.rowid_pk ${comparator} ?))`);
+      whereClauses.push(`(${sortColumn} ${comparator} ? OR (${sortColumn} = ? AND ${rowidColumn} ${comparator} ?))`);
       const cursorVal = sort === "name" || sort === "ext"
         ? String(payload.cursor.sortValue)
         : Number(payload.cursor.sortValue);
@@ -370,6 +379,9 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
     }
 
     // Keep random pagination in index order. Sorting joined rows for a large subtree can take tens of seconds.
+    const fromClause = feedOrder
+      ? `FROM creator_feed feed CROSS JOIN assets a ON a.rowid_pk = feed.asset_id JOIN blobs b ON b.id = a.blob_id`
+      : `FROM assets a ${broadFolder && sort === "random" ? "INDEXED BY idx_assets_random" : ""} JOIN blobs b ON b.id = a.blob_id`;
     const baseSelect = `
       SELECT a.rowid_pk, a.uid, a.blob_id, b.content_hash, a.name, a.ext, a.media_type,
              a.size, a.width, a.height, a.has_thumbnail, a.star, a.modification_time,
@@ -377,9 +389,7 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
              ${feedOrder ? ", feed.received" : ""}
              ${payload.grouped ? ", wp.work_id" : ""}
              ${payload.workId ? ", wp.page AS work_page" : ""}
-      FROM assets a ${broadFolder && sort === "random" ? "INDEXED BY idx_assets_random" : ""}
-      JOIN blobs b ON b.id = a.blob_id
-      ${feedOrder ? "JOIN creator_feed feed ON feed.asset_id=a.rowid_pk" : ""}
+      ${fromClause}
       ${payload.grouped || payload.workId ? "LEFT JOIN work_pages wp ON wp.asset_id=a.rowid_pk" : ""}
     `;
 
@@ -493,6 +503,8 @@ export function createReadWorkerHandler(
     releaseQueryIndex,
     folderSql,
     listCreators,
+    computeCreatorUsage,
+    creatorPreviews,
     creatorDetail,
     readCreatorAvatarBlobFromDb,
     resolveCreatorAvatarFromDb,
@@ -527,6 +539,15 @@ export function createReadWorkerHandler(
 
     if (msg.op === "listCreators") {
       return db.transaction(() => listCreators(db))();
+    }
+
+    if (msg.op === "computeCreatorUsage") {
+      return db.transaction(() => computeCreatorUsage(db))();
+    }
+
+    if (msg.op === "creatorPreviews") {
+      const { creatorIds } = msg.payload as { creatorIds: string[] };
+      return db.transaction(() => creatorPreviews(db, creatorIds))();
     }
 
     if (msg.op === "readCreatorAvatarBlob") {

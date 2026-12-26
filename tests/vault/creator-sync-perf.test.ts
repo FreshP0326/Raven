@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buffer as streamToBuffer } from "node:stream/consumers";
+import Database from "better-sqlite3";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { convertAsset } from "../../src/server/creator-conversion.js";
@@ -1008,6 +1009,77 @@ describe("creator sync performance & durability", () => {
         expect(ids).toEqual([creator1, creator2]);
         expect(await vault.getCreatorSync(creator1)).toBeNull();
         expect(await vault.getCreatorSync(creator2)).toBeNull();
+      },
+    );
+  }, 20_000);
+
+  it("backfills unseeded creator_usage on listCreators and returns batched creatorPreviews", async () => {
+    await withVault(
+      {
+        async enumerate() { return []; },
+        async download() { throw new Error("unused"); },
+      },
+      async (vault, _sync, root) => {
+        const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: "#44aa88" } })
+          .png({ compressionLevel: 0 })
+          .toBuffer();
+        const src = join(root, "preview.png");
+        writeFileSync(src, png);
+        const asset = await vault.importFile({ sourcePath: src, name: "Preview1", ext: "png" });
+        const creatorId = await vault.changeCreator({ action: "create", name: "BackfillArtist" });
+        await vault.changeCreator({ action: "assign", id: creatorId, assetUids: [asset.assetUid] });
+
+        const dbPath = join(vault.getCanonicalVaultRoot(), "library.db");
+        const direct = new Database(dbPath);
+        try {
+          direct.transaction(() => {
+            direct.exec("DELETE FROM creator_usage");
+            direct.prepare("UPDATE meta SET value='0' WHERE key='creator_usage_ready'").run();
+          })();
+        } finally {
+          direct.close();
+        }
+
+        const summary0 = await vault.listCreatorsSummary();
+        expect(summary0.countsReady).toBe(false);
+        expect(summary0.partial).toBe(true);
+        expect(summary0.creators.some((c) => c.id === creatorId)).toBe(true);
+
+        const dir0 = await vault.listCreators();
+        expect(dir0.countsReady).toBe(false);
+        expect(dir0.partial).toBe(false);
+        expect(dir0.creators.some((c) => c.id === creatorId)).toBe(true);
+
+        await vi.waitFor(() => {
+          const check = new Database(dbPath, { readonly: true });
+          try {
+            const ready = check.prepare("SELECT value FROM meta WHERE key='creator_usage_ready'").pluck().get();
+            const row = check.prepare("SELECT n, updated FROM creator_usage WHERE creator_id=?").get(creatorId) as { n: number; updated: number } | undefined;
+            expect(ready).toBe("1");
+            expect(row?.n).toBe(1);
+            expect(row?.updated).toBeGreaterThan(0);
+          } finally {
+            check.close();
+          }
+        }, { timeout: 5_000 });
+
+        const summary1 = await vault.listCreatorsSummary();
+        expect(summary1.countsReady).toBe(true);
+        expect(summary1.partial).toBe(true);
+        const summaryEntry = summary1.creators.find((c) => c.id === creatorId);
+        expect(summaryEntry).toMatchObject({ id: creatorId, count: 1 });
+        expect(summaryEntry!.updated).toBeGreaterThan(0);
+
+        const dir1 = await vault.listCreators();
+        const entry1 = dir1.creators.find((c) => c.id === creatorId);
+        expect(dir1.countsReady).toBe(true);
+        expect(dir1.partial).toBe(false);
+        expect(entry1).toMatchObject({ id: creatorId, count: 1, updated: summaryEntry!.updated });
+
+        const previews = await vault.creatorPreviews([creatorId, "missing-id"]);
+        expect(previews[creatorId]).toHaveLength(1);
+        expect(previews[creatorId][0].id).toBe(asset.assetUid);
+        expect(previews["missing-id"]).toBeUndefined();
       },
     );
   }, 20_000);
