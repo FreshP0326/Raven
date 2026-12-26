@@ -6,6 +6,7 @@ import { mediaUrl } from "../media";
 import { creatorAvatarUrl } from "../media";
 import type { ItemPage, MediaAccess } from "../types";
 import type { CreatorDetail } from "../../server/vault/index";
+import { computeCoverMetrics, coverAvatarOverlayLayout, type CoverMetrics } from "./creator-cover-metrics";
 
 type Artwork = NonNullable<CreatorDetail["banner"]>;
 export type ImageSlot = "banner" | "avatar";
@@ -16,10 +17,12 @@ type Props = {
   detail: CreatorDetail;
   access: MediaAccess | null;
   busy: boolean;
+  coverMetrics?: CoverMetrics;
+  onPreviewChange?: (draft: { banner: Artwork | null; position: number }) => void;
   onSave: (assetUid: string | null, position: number) => void;
 };
 
-export function CreatorArtworkPicker({ creatorId, slot, detail, access, busy, onSave }: Props) {
+export function CreatorArtworkPicker({ creatorId, slot, detail, access, busy, coverMetrics, onPreviewChange, onSave }: Props) {
   const isCover = slot === "banner";
   const [choice, setChoice] = useState<Artwork | null>(() => {
     const current = detail[slot];
@@ -47,20 +50,37 @@ export function CreatorArtworkPicker({ creatorId, slot, detail, access, busy, on
 
   const images = page?.items.filter(item => item.mediaType === "image" || item.mediaType === "animation");
   const mediaAccess = page?.mediaAccess ?? access;
+  const metrics = coverMetrics ?? computeCoverMetrics(0, 0, false);
+  const avatarLayout = coverAvatarOverlayLayout(metrics);
+
+  function selectChoice(next: Artwork) {
+    setChoice(next);
+    if (isCover) onPreviewChange?.({ banner: next, position });
+  }
+
+  function updatePosition(next: number) {
+    const clamped = Math.max(0, Math.min(100, Math.round(next)));
+    setPosition(clamped);
+    if (isCover) onPreviewChange?.({ banner: choice, position: clamped });
+  }
+
   return <div className="creator-picker">
     {choice && <>
       <div className={isCover ? "cover-preview-wrap" : "avatar-preview-wrap"}
+        style={isCover && detail.avatar ? { marginBottom: avatarLayout.marginBottom } : undefined}
         onPointerDown={isCover ? event => { drag.current = { y: event.clientY, position }; event.currentTarget.setPointerCapture(event.pointerId); } : undefined}
-        onPointerMove={isCover ? event => { if (drag.current) setPosition(Math.max(0, Math.min(100, Math.round(drag.current.position + (event.clientY - drag.current.y) / Math.max(1, event.currentTarget.clientHeight) * 100)))); } : undefined}
-        onPointerUp={isCover ? () => { drag.current = null; } : undefined}>
-      <img className={isCover ? "cover-sample" : "avatar-sample"} alt=""
+        onPointerMove={isCover ? event => { if (drag.current) { const dragSpan = Math.max(120, event.currentTarget.clientHeight); updatePosition(drag.current.position + (event.clientY - drag.current.y) / dragSpan * 100); } } : undefined}
+        onPointerUp={isCover ? () => { drag.current = null; } : undefined}
+        onPointerCancel={isCover ? () => { drag.current = null; } : undefined}>
+      <img className={isCover ? "cover-sample" : "avatar-sample"} alt="" draggable={false}
         src={mediaUrl(choice.id, choice.modificationTime, "preview", mediaAccess)}
-        style={{ objectPosition: "center " + (isCover ? position : 50) + "%" }}/>
-      {isCover && detail.avatar && <img className="cover-avatar-overlay" alt="" src={creatorAvatarUrl(detail.avatar, mediaAccess)}/>}
+        style={isCover ? { aspectRatio: String(metrics.aspectRatio), objectPosition: "center " + position + "%" } : { objectPosition: "center 50%" }}/>
+      {isCover && detail.avatar && <img className="cover-avatar-overlay" alt="" draggable={false} src={creatorAvatarUrl(detail.avatar, mediaAccess)}
+        style={{ left: avatarLayout.left, top: avatarLayout.top, width: avatarLayout.width }}/>}
       {isCover && <span className="cover-drag-hint">↕ 上下拖拽取景 · {position}%</span>}
       </div>
       {isCover && <label>上下取景
-        <Range min={0} max={100} value={position} onChange={e => setPosition(e.target.valueAsNumber)}/>
+        <Range min={0} max={100} value={position} onChange={e => updatePosition(e.target.valueAsNumber)}/>
         <output>{position}%</output>
       </label>}
     </>}
@@ -75,7 +95,7 @@ export function CreatorArtworkPicker({ creatorId, slot, detail, access, busy, on
     {error ? <p role="alert">{error} <button onClick={() => setRetry(n => n + 1)}>重试</button></p>
       : !page ? <p>正在读取作品…</p> : !images?.length ? <p>本页没有可用的图片</p>
       : <div className="creator-image-grid">{images.map(item =>
-        <button key={item.id} aria-label="选择这张作品" aria-pressed={choice?.id === item.id} onClick={() => setChoice(item)}>
+        <button key={item.id} aria-label="选择这张作品" aria-pressed={choice?.id === item.id} onClick={() => selectChoice(item)}>
           <img alt={item.name} loading="lazy" src={mediaUrl(item.id, item.modificationTime, "thumbnail", mediaAccess)}/>
         </button>)}</div>}
     <div className="creator-drawer-row">

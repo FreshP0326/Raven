@@ -9,6 +9,7 @@ import { creatorAvatarKey, creatorAvatarUrl, mediaUrl } from "../media";
 import type { CreatorWorkFilter } from "../creator-selection";
 import { CreatorArtworkPicker } from "./CreatorArtworkPicker";
 import { CreatorAvatarPicker } from "./CreatorAvatarPicker";
+import { computeCoverMetrics, type CoverMetrics } from "./creator-cover-metrics";
 import type { MediaAccess } from "../types";
 import { useCreatorSyncControls } from "./CreatorSyncControls";
 import { ReadFeedButton } from "./ReadFeedButton";
@@ -104,14 +105,19 @@ export function CreatorProfile({ profileId, person, groups, refreshGroups, loade
   const [sourceProvider, setSourceProvider] = useState<Provider>(person.provider ?? "gelbooru");
   const [sourceTagInput, setSourceTagInput] = useState<string>(person.sourceTag ?? "");
   const drawer = useRef<HTMLDialogElement>(null);
+  const coverRef = useRef<HTMLDivElement>(null);
+  const [coverMetrics, setCoverMetrics] = useState<CoverMetrics>(() => computeCoverMetrics(0, 0, false));
+  const [bannerDraft, setBannerDraft] = useState<{ banner: NonNullable<CreatorDetail["banner"]> | null; position: number } | null>(null);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     setSourceProvider(person.provider ?? "gelbooru");
     setSourceTagInput(person.sourceTag ?? "");
   }, [person.id, person.provider, person.sourceTag]);
+  const isBannerPickerOpen = panel !== null && drawerTab === "appearance" && appearanceView === "banner";
 
   function open(next: Panel | null) {
     setMessage("");
+    if (next !== "banner") setBannerDraft(null);
     if (next === "banner" || next === "avatar") { setDrawerTab("appearance"); setAppearanceView(next); }
     else if (next === "settings" || next === "subscribe") setDrawerTab("sync");
     else if (next === "more" || next === "note") setDrawerTab("info");
@@ -119,6 +125,7 @@ export function CreatorProfile({ profileId, person, groups, refreshGroups, loade
   }
 
   function selectDrawerTab(next: "appearance" | "sync" | "info") {
+    if (next !== "appearance" || appearanceView !== "banner") setBannerDraft(null);
     setDrawerTab(next);
     setPanel(next === "appearance" ? appearanceView : next === "sync" ? (configured ? "settings" : "subscribe") : "note");
   }
@@ -130,6 +137,28 @@ export function CreatorProfile({ profileId, person, groups, refreshGroups, loade
     element.showModal();
     return () => element.close();
   }, [isDrawerOpen]);
+  useEffect(() => {
+    if (!isBannerPickerOpen) return;
+    const element = coverRef.current;
+    if (!element) return;
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      const hasImg = Boolean(element.querySelector("img"));
+      const next = computeCoverMetrics(rect.width, rect.height, hasImg);
+      setCoverMetrics(current =>
+        Math.abs(current.width - next.width) < 0.5 &&
+        Math.abs(current.height - next.height) < 0.5 &&
+        current.portraitSize === next.portraitSize
+          ? current
+          : next,
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [isBannerPickerOpen, bannerDraft?.banner?.id, detail?.banner?.id]);
   const configured = Boolean(person.provider);
   const initialPolicy = detail?.subscription ?? detail?.globalSubscription ?? defaultSubscription;
   const policyChanged = useMemo(
@@ -163,6 +192,17 @@ export function CreatorProfile({ profileId, person, groups, refreshGroups, loade
         open(null);
       }
       if (action === "profileImage" || action === "selectAvatar") {
+        if (
+          action === "profileImage" &&
+          payload.slot === "banner" &&
+          typeof payload.assetUid === "string" &&
+          typeof payload.position === "number" &&
+          bannerDraft?.banner?.id === payload.assetUid
+        ) {
+          const nextBanner = bannerDraft.banner;
+          const nextPosition = payload.position;
+          setDetail(current => current && { ...current, banner: nextBanner, bannerPosition: nextPosition, customBanner: true });
+        }
         setRevision(n => n + 1);
         onChanged();
         open(null);
@@ -186,6 +226,8 @@ export function CreatorProfile({ profileId, person, groups, refreshGroups, loade
   }
 
   const banner = detail?.banner;
+  const displayedBanner = isBannerPickerOpen && bannerDraft ? bannerDraft.banner : banner;
+  const displayedBannerPosition = isBannerPickerOpen && bannerDraft ? bannerDraft.position : (detail?.bannerPosition ?? 35);
   const avatar = detail?.avatar;
   const syncDate = detail?.lastSync ? new Date(detail.lastSync) : null;
   const links = useMemo(() => sourceLinks(person, detail), [detail, person]);
@@ -202,8 +244,8 @@ export function CreatorProfile({ profileId, person, groups, refreshGroups, loade
       unreadOnly={filter === "unread"} onChanged={onChanged} />}
     <section className="creator-profile" aria-label="创作者详情">
     <div className="creator-hero">
-      <div className="creator-cover" title={banner?.name} style={{objectPosition: "center " + (detail?.bannerPosition ?? 35) + "%"}}>
-        {banner && <CreatorBanner key={banner.id + ":" + banner.modificationTime} image={banner} access={mediaAccess}/>}
+      <div ref={coverRef} className="creator-cover" title={displayedBanner?.name} style={{objectPosition: "center " + displayedBannerPosition + "%"}}>
+        {displayedBanner && <CreatorBanner key={displayedBanner.id + ":" + displayedBanner.modificationTime} image={displayedBanner} access={mediaAccess}/>}
         {detail && <button className="creator-cover-edit" onClick={() => open("banner")} aria-label="调整封面">
           <Image size={15}/><span>调整封面</span>
         </button>}
@@ -266,7 +308,7 @@ export function CreatorProfile({ profileId, person, groups, refreshGroups, loade
         {label} <small data-unread-count={key === "unread" || undefined}>{count?.toLocaleString()}</small>
       </button>)}
     </div>
-    {panel && <dialog ref={drawer} className="creator-drawer" aria-label="画师管理抽屉"
+    {panel && <dialog ref={drawer} className={"creator-drawer" + (isBannerPickerOpen ? " is-banner-picker" : "")} aria-label="画师管理抽屉"
       onCancel={() => open(null)} onKeyDown={e => e.stopPropagation()}
       onClick={e => { if (e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left) open(null); }}>
       <header className="creator-inspector-head">
@@ -283,8 +325,8 @@ export function CreatorProfile({ profileId, person, groups, refreshGroups, loade
       <div className="creator-inspector-content">
       {message && <p role="status">{message}</p>}
       {drawerTab === "appearance" && <>
-        <div className="inspector-subtabs"><button aria-pressed={appearanceView === "banner"} onClick={() => {setAppearanceView("banner");setPanel("banner");}}>封面</button><button aria-pressed={appearanceView === "avatar"} onClick={() => {setAppearanceView("avatar");setPanel("avatar");}}>头像</button></div>
-        {appearanceView === "banner" && detail && <CreatorArtworkPicker key="banner" creatorId={person.id} detail={detail} slot="banner" access={mediaAccess} busy={busy} onSave={(assetUid,position) => void submit("profileImage",{slot:"banner",assetUid,position})}/>}
+        <div className="inspector-subtabs"><button aria-pressed={appearanceView === "banner"} onClick={() => {setAppearanceView("banner");setPanel("banner");}}>封面</button><button aria-pressed={appearanceView === "avatar"} onClick={() => {setBannerDraft(null);setAppearanceView("avatar");setPanel("avatar");}}>头像</button></div>
+        {appearanceView === "banner" && detail && <CreatorArtworkPicker key="banner" creatorId={person.id} detail={detail} slot="banner" access={mediaAccess} busy={busy} coverMetrics={coverMetrics} onPreviewChange={setBannerDraft} onSave={(assetUid,position) => void submit("profileImage",{slot:"banner",assetUid,position})}/>}
         {appearanceView === "avatar" && detail && <CreatorAvatarPicker key={"avatar:"+person.id} profileId={profileId} creatorId={person.id} detail={detail} access={mediaAccess} busy={busy} onDetailChange={(next) => { rememberCreator(profileId, person.id, next); setDetail(next); }} onSave={(payload) => void submit("selectAvatar", payload)} onOpenSettings={() => open("settings")}/>}
       </>}
       {drawerTab === "info" && detail && <>
