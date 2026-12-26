@@ -1,5 +1,5 @@
 import { rememberCreator } from "./creator-summary";
-import { defaultSubscription, sites, type Subscription } from "../../server/subscription";
+import { defaultSubscription, parseCreatorHomepageUrl, PRIMARY_SYNC_PROVIDERS, sites, type Provider, type Subscription } from "../../server/subscription";
 import { SubscriptionPolicy } from "./SubscriptionPolicy";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Check, Ellipsis, Image, PencilLine, Rss, Search, SlidersHorizontal, Star, UserRound, X } from "lucide-react";
@@ -46,18 +46,31 @@ export function sourceLinks(person: Person, detail?: CreatorDetail) {
     if (provider === "pixiv" && /^\d+$/.test(tag)) links.set("Pixiv", "https://www.pixiv.net/users/" + tag);
     if (provider === "gelbooru") links.set("Gelbooru", "https://gelbooru.com/index.php?page=post&s=list&tags=" + encodeURIComponent(tag));
     if (provider === "danbooru") links.set("Danbooru", "https://danbooru.donmai.us/posts?tags=" + encodeURIComponent(tag));
-    if ((provider === "gallery" || provider === "pixiv") && URL.canParse(tag)) {
+    if (["gallery", "pixiv", "x", "misskey", "mastodon", "bluesky", "bilibili"].includes(provider) && URL.canParse(tag)) {
       const url = new URL(tag);
       if (url.protocol !== "https:" || url.username || url.password) continue;
       const host = url.hostname.replace(/^www\./, "");
-      links.set(host === "pixiv.net" ? "Pixiv" : ["x.com", "twitter.com"].includes(host) ? "X (Twitter)" : host, url.href);
+      const label = provider === "x" || ["x.com", "twitter.com"].includes(host)
+        ? "X"
+        : provider === "misskey"
+          ? "Misskey"
+          : provider === "mastodon"
+            ? "Mastodon"
+            : provider === "bluesky"
+              ? "Bluesky"
+              : provider === "bilibili"
+                ? "Bilibili"
+                : host === "pixiv.net"
+                  ? "Pixiv"
+                  : host;
+      links.set(label, url.href);
     }
   }
   for (const {provider,tag} of person.accounts) {
     const url=provider==="pixiv" && /^\d+$/.test(tag) ? "https://www.pixiv.net/users/"+tag : tag;
     if (!url.startsWith("https://") || !URL.canParse(url) || [...links.values()].includes(url)) continue;
     const parsed=new URL(url);
-    if (!parsed.username && !parsed.password) links.set(provider==="pixiv" ? "Pixiv "+tag : parsed.pathname.slice(1) || parsed.hostname,url);
+    if (!parsed.username && !parsed.password) links.set(provider==="pixiv" ? "Pixiv "+tag : (sites[provider] ?? parsed.hostname) + " " + (parsed.pathname.slice(1) || parsed.hostname),url);
   }
   return links;
 }
@@ -86,8 +99,14 @@ export function CreatorProfile({ profileId, person, groups, loaded, grouped, sel
   const [drawerTab, setDrawerTab] = useState<"appearance" | "sync" | "info">("appearance");
   const [appearanceView, setAppearanceView] = useState<"banner" | "avatar">("banner");
   const [editedPolicy, setEditedPolicy] = useState<Subscription | null>(null);
+  const [sourceProvider, setSourceProvider] = useState<Provider>(person.provider ?? "gelbooru");
+  const [sourceTagInput, setSourceTagInput] = useState<string>(person.sourceTag ?? "");
   const drawer = useRef<HTMLDialogElement>(null);
   const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    setSourceProvider(person.provider ?? "gelbooru");
+    setSourceTagInput(person.sourceTag ?? "");
+  }, [person.id, person.provider, person.sourceTag]);
 
   function open(next: Panel | null) {
     setMessage("");
@@ -278,6 +297,7 @@ export function CreatorProfile({ profileId, person, groups, loaded, grouped, sel
         <section className="inspector-card"><div className="inspector-card-title"><strong>同步周期与记录</strong>{configured && <button className="inspector-text-action" onClick={() => {open(null);onOpenTasks();}}>查看同步记录 ›</button>}</div>
           <div className="inspector-setting-row"><span>同步周期</span>{person.subscribed && configured ? <select aria-label="定时同步" disabled={busy} value={person.hours ?? 0} onChange={event => {const hours=Number(event.target.value);if(!hours || window.confirm("服务运行时将自动检查并下载这位创作者的作品，首次检查可能补全历史。确定启用？")) void submit("schedule",{hours});}}><option value={0}>仅手动同步</option><option value={-1}>跟随默认周期</option>{[1,6,12,24,72,168].map(hours=><option key={hours} value={hours}>每 {hours} 小时同步</option>)}</select> : <span>跟随默认周期</span>}</div>
           <div className="inspector-setting-row"><span>新作品处理</span><span>{detail?.subscription?.review ?? detail?.globalSubscription?.review ? "先审核再入库" : "自动入库"}</span></div>
+          {sync.history && <div className="inspector-setting-row">{sync.history}</div>}
         </section>
         {panel === "subscribe" && <p>按默认周期自动同步，首次同步可能补全历史。</p>}
         {person.syncError && <p role="alert">{person.syncError}</p>}
@@ -285,15 +305,33 @@ export function CreatorProfile({ profileId, person, groups, loaded, grouped, sel
         <details open={!configured} className="creator-source" key={"source:" + person.id}>
           <summary>{person.provider ? sites[person.provider] + " · " + person.sourceTag : "账号绑定与同步来源"}</summary>
           {person.accounts.map(({provider,tag})=><div key={provider+tag} className="creator-actions">{sites[provider]} · {tag || "已停用"}<button disabled={busy} onClick={()=>void submit("setSource",{provider,tag,remove:true})}>移除覆盖</button></div>)}
-          {person.provider && <small>绑定账号不会自动启用下载站。替换会覆盖该站已有账号。</small>}
-          <form onSubmit={event => {event.preventDefault();const form=new FormData(event.currentTarget);void submit("setSource",{provider:form.get("provider"),tag:form.get("tag"),append:form.has("append"),autoSubscribe:panel === "subscribe"});}}>
-            <select name="provider" aria-label="来源站点" defaultValue={person.provider ?? "gelbooru"}><option value="gelbooru">Gelbooru</option><option value="danbooru">Danbooru</option><option value="pixiv">Pixiv</option><option value="gallery">gallery-dl 网址</option></select>
+          {person.provider && <small>绑定账号不会自动启用下载站。替换会覆盖该站已有账号。Instagram、Pinterest、ArtStation、Behance 暂不支持作为同步源。</small>}
+          <form onSubmit={event => {event.preventDefault();const form=new FormData(event.currentTarget);void submit("setSource",{provider:sourceProvider,tag:sourceTagInput.trim(),append:form.has("append"),autoSubscribe:panel === "subscribe"});}}>
+            <select name="provider" aria-label="来源站点" value={sourceProvider} onChange={event => setSourceProvider(event.currentTarget.value as Provider)}>
+              {(person.provider === "gallery" ? [...PRIMARY_SYNC_PROVIDERS, "gallery" as const] : PRIMARY_SYNC_PROVIDERS).map(key =>
+                <option key={key} value={key}>{sites[key]}</option>)}
+            </select>
             {configured && <label><input type="checkbox" name="append" defaultChecked/> 同站追加，保留原账号</label>}
-            <div className="folder-search"><input name="tag" aria-label="来源标签或网址" placeholder="标签、Pixiv ID 或网址" maxLength={200} required defaultValue={person.sourceTag ?? ""}/><button disabled={busy}>{panel === "subscribe" ? "保存并订阅" : "保存来源"}</button></div>
+            <div className="folder-search"><input name="tag" aria-label="来源标签或创作者主页网址" placeholder={({
+              gelbooru: "Gelbooru 画师标签或列表网址",
+              danbooru: "Danbooru 画师标签或列表网址",
+              pixiv: "Pixiv 用户 ID 或主页网址",
+              x: "https://x.com/用户名 或 @用户名",
+              misskey: "https://misskey.io/@用户名",
+              mastodon: "https://mastodon.social/@用户名",
+              bluesky: "https://bsky.app/profile/handle",
+              bilibili: "https://space.bilibili.com/UID",
+              gallery: "允许域名内的 HTTPS 网址",
+            } as Record<Provider, string>)[sourceProvider]} maxLength={200} required value={sourceTagInput} onChange={event => {
+              const nextVal = event.currentTarget.value;
+              setSourceTagInput(nextVal);
+              const detected = parseCreatorHomepageUrl(nextVal);
+              if (detected) setSourceProvider(detected.provider);
+            }}/><button disabled={busy}>{panel === "subscribe" ? "保存并订阅" : "保存来源"}</button></div>
           </form>
         </details>
-        {configured && <details className="creator-source" key={"rules:"+person.id}><summary>同步规则与自动转换</summary><form className="creator-rules" onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);const tags=(field:string)=>String(data.get(field) ?? "").split(/[,，]/).map(t=>t.trim()).filter(Boolean);void submit("preferences",{ratings:tags("ratings"),includeTags:tags("includeTags"),excludeTags:tags("excludeTags"),initialAfter:data.get("initialAfter"),maxItems:Number(data.get("maxItems")),convert:data.get("convert")});}}>
-            <label>包含全部标签<input name="includeTags" placeholder="逗号分隔" defaultValue={person.rules.includeTags?.join(", ")}/></label><label>排除任一标签<input name="excludeTags" placeholder="逗号分隔" defaultValue={person.rules.excludeTags?.join(", ")}/></label><label>允许分级<input name="ratings" placeholder="g, s, q, e" defaultValue={person.rules.ratings?.join(", ")}/></label><label>起始日期<input type="date" name="initialAfter" defaultValue={person.rules.initialAfter?.slice(0,10)}/></label><label>每批上限<input name="maxItems" type="number" min={0} max={500} defaultValue={person.rules.maxItems ?? 500}/></label><select name="convert" aria-label="导入后转换" defaultValue={person.rules.convert ?? "inherit"}><option value="inherit">跟随图库设置</option><option value="">不转换</option><option value="avif">追加 AVIF 副本</option><option value="webp">追加 WebP 副本</option></select><small>仅处理静态图片。是否替换原图由「导入与转换」设置决定。</small><button disabled={busy}>保存规则</button>
+        {configured && <details className="creator-source" key={"rules:"+person.id}><summary>同步规则与自动转换</summary><form className="creator-rules" onSubmit={e=>{e.preventDefault();const data=new FormData(e.currentTarget);const tags=(field:string)=>String(data.get(field) ?? "").split(/[,，]/).map(t=>t.trim()).filter(Boolean);const videoSetting=String(data.get("includeVideos") ?? "inherit");void submit("preferences",{ratings:tags("ratings"),includeTags:tags("includeTags"),excludeTags:tags("excludeTags"),initialAfter:data.get("initialAfter"),maxItems:Number(data.get("maxItems")),convert:data.get("convert"),...(videoSetting === "inherit" ? {} : {includeVideos: videoSetting === "true"})});}}>
+            <label>包含全部标签<input name="includeTags" placeholder="逗号分隔" defaultValue={person.rules.includeTags?.join(", ")}/></label><label>排除任一标签<input name="excludeTags" placeholder="逗号分隔" defaultValue={person.rules.excludeTags?.join(", ")}/></label><label>允许分级<input name="ratings" placeholder="g, s, q, e" defaultValue={person.rules.ratings?.join(", ")}/></label><label>起始日期<input type="date" name="initialAfter" defaultValue={person.rules.initialAfter?.slice(0,10)}/></label><label>每批上限<input name="maxItems" type="number" min={0} max={500} defaultValue={person.rules.maxItems ?? 500}/></label><select name="includeVideos" aria-label="社交平台视频同步" defaultValue={person.rules.includeVideos === undefined ? "inherit" : String(person.rules.includeVideos)}><option value="inherit">视频：跟随图库设置</option><option value="false">视频：仅下载图片</option><option value="true">视频：同时下载视频</option></select><select name="convert" aria-label="导入后转换" defaultValue={person.rules.convert ?? "inherit"}><option value="inherit">跟随图库设置</option><option value="">不转换</option><option value="avif">追加 AVIF 副本</option><option value="webp">追加 WebP 副本</option></select><small>仅处理静态图片。是否替换原图由「导入与转换」设置决定。</small><button disabled={busy}>保存规则</button>
           </form></details>}
       </>}
       </>}

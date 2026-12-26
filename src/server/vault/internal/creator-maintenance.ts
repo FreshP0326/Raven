@@ -1,3 +1,4 @@
+import { extractScrapedAccounts, sites, type PrimarySyncProvider, type Provider } from "../../subscription.js";
 import type Database from "better-sqlite3";
 import { CreatorInputError, isRecord } from "./creators.js";
 import { saveSubscription } from "./sync-settings.js";
@@ -31,17 +32,7 @@ export function remoteTargets(db:Db, ids:unknown, opts?:{onlyStaleMs?:number}) {
 }
 
 function accounts(urls: string[]) {
-  const sites = new Map<string,Set<string>>();
-  for (const url of urls) {
-    const pixiv = url.match(/^https?:\/\/(?:www\.)?pixiv\.net\/(?:en\/)?users\/(\d+)\/?$/i);
-    const x = url.match(/^https?:\/\/(?:www\.)?(?:twitter|x)\.com\/([a-z0-9_]{1,15})\/?$/i);
-    if (!pixiv && !x) continue;
-    const provider = pixiv ? "pixiv" : "gallery";
-    const tags = sites.get(provider) ?? new Set<string>();
-    tags.add(pixiv ? pixiv[1] : "https://x.com/"+x![1].toLowerCase());
-    sites.set(provider,tags);
-  }
-  return sites;
+  return extractScrapedAccounts(urls);
 }
 
 function boundAccounts(db:Db,id:string,provider:string,urls:string[]) {
@@ -54,7 +45,7 @@ function boundAccounts(db:Db,id:string,provider:string,urls:string[]) {
     const ids=db.prepare("SELECT external_id FROM creator_identities WHERE creator_id=? AND provider='pixiv'").pluck().all(id) as string[];
     if (ids.length) return ids;
   }
-  const known=accounts(urls).get(provider);
+  const known=accounts(urls).get(provider as PrimarySyncProvider);
   return known?.size===1 ? [...known] : [];
 }
 
@@ -72,7 +63,7 @@ export function accountChoices(db:Db,id:string,urls:string[]) {
   const after=accounts(urls);
   return [...new Set([...accounts(probe.urls).keys(),...after.keys()])].flatMap(provider=>{
     const current=boundAccounts(db,id,provider,probe.urls);
-    const tags=[...new Set([...current,...(after.get(provider) ?? [])])];
+    const tags=[...new Set([...current,...(after.get(provider as PrimarySyncProvider) ?? [])])];
     if (!tags.length) return [];
     return [{provider,options:tags.map(tag=>({tag,current:current.includes(tag),
       proposed:!!after.get(provider)?.has(tag),owner:conflict(db,id,provider,tag)}))}];
@@ -140,7 +131,7 @@ export function saveFindings(db:Db,probe:Probe,findings:Finding[]) {
       if ([...tags].every(t=>old.has(t)) && [...old].every(t=>tags.has(t)) &&
           tags.size===bound.length && bound.every(t=>tags.has(t))) continue;
       if (extra === "") continue;
-      changes.push((provider==="pixiv"?"Pixiv":"X")+" · "+([...old].join("、")||"未绑定")+" → "+([...tags].join("、")||"已失效"));
+      changes.push((sites[provider as Provider] ?? provider)+" · "+([...old].join("、")||"未绑定")+" → "+([...tags].join("、")||"已失效"));
     }
     const message=changes.join(" / ");
     if (message && !ignored.includes(message)) pending.push({kind:"urls",message,value:urls});

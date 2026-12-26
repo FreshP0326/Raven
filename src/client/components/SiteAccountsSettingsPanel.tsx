@@ -7,7 +7,7 @@ import { SiteCatalog, type Instance } from "./SiteCatalog";
 import { SiteLogo } from "./SiteLogo";
 import { SITE_REGISTRY } from "../site-registry";
 
-type CapabilityState = "ready" | "needs-account" | "needs-tool" | "limited";
+type CapabilityState = "ready" | "needs-account" | "needs-tool" | "limited" | "unsupported";
 
 export interface SiteSummary {
   site: string;
@@ -90,6 +90,7 @@ const CAP_LABELS: Record<CapabilityState, string> = {
   "needs-account": "需账号",
   "needs-tool": "缺组件",
   limited: "受限",
+  unsupported: "暂不支持",
 };
 
 

@@ -7,7 +7,7 @@ import type { NetworkSettings, ProxyMode } from "../../server/network-settings";
 type CheckStatus = "ok" | "failed" | "unchecked" | "unconfigured";
 type SiteCheck = { source: "pixiv" | "danbooru" | "gelbooru"; api: CheckStatus; media: CheckStatus; checkedAt: string };
 type CheckResponse = { sites: SiteCheck[]; checkedAt: string };
-const DEFAULTS: NetworkSettings = { proxyMode: "direct", proxyUrl: "", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2 };
+const DEFAULTS: NetworkSettings = { proxyMode: "system", proxyUrl: "", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2 };
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
 const labels = { pixiv: "Pixiv", danbooru: "Danbooru", gelbooru: "Gelbooru" } as const;

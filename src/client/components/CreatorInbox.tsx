@@ -6,7 +6,7 @@ import type { MediaAccess } from "../types";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { CreatorDirectory, CreatorReviews } from "../../server/vault/index";
 import { ConfirmedSources } from "./SourceDiagnostics";
-import { sites, type Provider } from "../../server/subscription";
+import { PRIMARY_SYNC_PROVIDERS, sites, type Provider } from "../../server/subscription";
 
 type Plan = CreatorReviews["works"][number];
 type Props = {
@@ -208,7 +208,14 @@ function ReviewChange({change,changeKey,name,busy,run,profileId,mediaAccess,sele
   setSelected:(update:(current:AccountSelection)=>AccountSelection)=>void;
 }) {
   const {id,kind,message,accounts}=change;
-  const label=(provider:string)=>provider==="pixiv" ? "Pixiv" : "X";
+  const label=(provider:string)=>sites[provider as Provider] ?? provider;
+  const formatAccount=(provider:string,tag:string)=>{
+    if(provider==="pixiv") return tag.replace(/^https?:\/\/(?:www\.)?pixiv\.net\/(?:[a-z]+\/)?users\//, "");
+    if(provider==="x") return tag.replace(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\//, "@");
+    if(provider==="bluesky") return tag.replace(/^https?:\/\/(?:www\.)?bsky\.app\/profile\//, "@");
+    if(provider==="bilibili") return tag.replace(/^https?:\/\/space\.bilibili\.com\//, "UID ");
+    return tag.replace(/^https?:\/\//, "");
+  };
   const summaries=accounts.map(({provider,options})=>{
     const tags=selected[provider] ?? [];
     const changed=options.some(o=>Boolean(o.current)!==tags.includes(o.tag));
@@ -241,7 +248,7 @@ function ReviewChange({change,changeKey,name,busy,run,profileId,mediaAccess,sele
               const currentTags=previous[provider] ?? [];
               return {...previous,[provider]:currentTags.includes(tag) ? currentTags.filter(t=>t!==tag) : [...currentTags,tag]};
             })}>
-            {on && <Check size={14}/>}{tag.replace("https://x.com/","@")}{current && <small>当前</small>}
+            {on && <Check size={14}/>}{formatAccount(provider,tag)}{current && <small>当前</small>}
             {!proposed && <small>来源已移除</small>}
           </button>
           {owner && <span className="review-owner" tabIndex={0} title={"已关联画师："+owner} aria-label={"已关联画师："+owner}>
@@ -251,7 +258,7 @@ function ReviewChange({change,changeKey,name,busy,run,profileId,mediaAccess,sele
     </div>)}
     {!!accounts.length && <div className="review-site" role="group" aria-label="此画师的下载站">
       <strong>下载站</strong>
-      {[...order,...(Object.keys(sites) as Provider[]).filter(key=>!order.includes(key))].map(key=>
+      {[...order,...(order.includes("gallery") ? [...PRIMARY_SYNC_PROVIDERS, "gallery" as const] : PRIMARY_SYNC_PROVIDERS).filter(key=>!order.includes(key))].map(key=>
         <label key={key}><input type="checkbox" checked={order.includes(key)} disabled={busy}
           onChange={()=>setOrder(order.includes(key) ? order.filter(p=>p!==key) : [...order,key])}/> {sites[key]}</label>)}
       <small>{!order.length ? "请至少选择一个下载站" : change.policy.mode==="all" ? "下载所有勾选站点" : "按勾选顺序回退"}</small>
@@ -321,12 +328,19 @@ function AccountConfirmation({ updates, names, busy, close, apply }: {
           render={update => {
             const { id, provider, tag, enabled } = update;
             const name = names.get(id) ?? id;
-            const pixiv = provider === "pixiv";
-            const account = pixiv ? tag.replace(/^https?:\/\/(?:www\.)?pixiv\.net\/(?:[a-z]+\/)?users\//, "")
-              : tag.replace(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\//, "@");
+            const providerLabel = sites[provider as Provider] ?? provider;
+            const account = provider === "pixiv"
+              ? tag.replace(/^https?:\/\/(?:www\.)?pixiv\.net\/(?:[a-z]+\/)?users\//, "")
+              : provider === "x"
+                ? tag.replace(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\//, "@")
+                : provider === "bluesky"
+                  ? tag.replace(/^https?:\/\/(?:www\.)?bsky\.app\/profile\//, "@")
+                  : provider === "bilibili"
+                    ? tag.replace(/^https?:\/\/space\.bilibili\.com\//, "UID ")
+                    : tag.replace(/^https?:\/\//, "");
             return <div className="review-update" key={accountUpdateKey(update)}>
               <span title={name}>{name}</span>
-              <span title={tag}><span>{pixiv ? "Pixiv" : "X"} · </span>{account}</span>
+              <span title={tag}><span>{providerLabel} · </span>{account}</span>
               <span className={enabled ? "review-add" : "review-remove"}>{enabled ? "＋ 绑定" : "× 解除"}</span>
             </div>;
           }}/>

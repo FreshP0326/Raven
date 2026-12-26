@@ -14,6 +14,7 @@ import {
   summarizeSiteAccounts,
 } from "../src/server/site-accounts.js";
 import { classifyDownloadError, writeGalleryDlTempConfig } from "../src/server/creator-gallery.js";
+import { saveNetworkSettings } from "../src/server/network-settings.js";
 import { registerOnlineGalleryRoutes } from "../src/server/online-gallery.js";
 
 const dirs: string[] = [];
@@ -67,12 +68,14 @@ describe("unified site accounts", () => {
     const summaries = summarizeSiteAccounts(loaded, false);
     const pixivSummary = summaries.find((s) => s.site === "pixiv");
     expect(pixivSummary?.capabilities.favorites).toBe("ready");
-    expect(pixivSummary?.capabilities.sync).toBe("needs-tool");
+    expect(pixivSummary?.capabilities.sync).toBe("ready");
     expect(JSON.stringify(summaries)).not.toContain("super-secret-api-key-123");
 
     await clearSiteAccount(dataDir, "pixiv", "phpsessid");
     expect((await readSiteAccounts(dataDir)).pixiv?.phpsessid).toBeUndefined();
     expect((await readSiteAccounts(dataDir)).pixiv?.refreshToken).toBe("refresh_token_0123456789abcdef");
+    const refreshOnly = summarizeSiteAccounts(await readSiteAccounts(dataDir), false).find((s) => s.site === "pixiv");
+    expect(refreshOnly?.capabilities.sync).toBe("needs-tool");
   });
 
   it("writes temporary gallery-dl config and Netscape cookie file without exposing secrets on argv", async () => {
@@ -227,5 +230,116 @@ describe("unified site accounts", () => {
     await expect(getSiteAccountStorageProtection(dirFallback)).resolves.toBe("local-keyfile");
     await saveSiteAccount(dirFallback, "danbooru", { login: "u", apiKey: "k-fallback" });
     await expect(getSiteAccountStorageProtection(dirFallback)).resolves.toBe("local-keyfile");
+  });
+
+  it("classifies Gelbooru HTTP 401 verify failures as auth-failed", async () => {
+    const dataDir = await makeDataDir();
+    await saveSiteAccount(dataDir, "gelbooru", { login: "123456", apiKey: "bad-key" });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 401 })));
+
+    const app = Fastify();
+    registerOnlineGalleryRoutes(app, async () => true, dataDir);
+    try {
+      const res = await app.inject({ method: "POST", url: "/api/admin/site-accounts/gelbooru/verify" });
+      expect(res.statusCode).toBe(502);
+      expect(res.json().error).toBe("站点拒绝访问或登录凭据已失效");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("includes direct-mode proxy guidance on Gelbooru verify timeout", async () => {
+    const dataDir = await makeDataDir();
+    await saveSiteAccount(dataDir, "gelbooru", { login: "123456", apiKey: "secret-key" });
+    await saveNetworkSettings(dataDir, {
+      proxyMode: "direct",
+      proxyUrl: "",
+      maxFileSizeBytes: 1024 ** 3,
+      downloads: 3,
+      requestsPerSecond: 2,
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("Connect Timeout Error (timeout: 10000ms)"), {
+          name: "ConnectTimeoutError",
+          code: "UND_ERR_CONNECT_TIMEOUT",
+        }),
+      });
+    }));
+
+    const app = Fastify();
+    registerOnlineGalleryRoutes(app, async () => true, dataDir);
+    try {
+      const res = await app.inject({ method: "POST", url: "/api/admin/site-accounts/gelbooru/verify" });
+      expect(res.statusCode).toBe(502);
+      expect(res.json().error).toContain("直连模式");
+      expect(res.json().error).toContain("系统代理");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("marks behance, artstation, instagram, and pinterest as unsupported across summary and routes", async () => {
+    const dataDir = await makeDataDir();
+    const summaries = summarizeSiteAccounts({ version: 1 }, false);
+    for (const site of ["behance", "artstation", "instagram", "pinterest"] as const) {
+      expect(summaries.find((s) => s.site === site)?.capabilities).toEqual({
+        browse: "unsupported",
+        favorites: "unsupported",
+        original: "unsupported",
+        sync: "unsupported",
+      });
+    }
+    const app = Fastify();
+    registerOnlineGalleryRoutes(app, async () => true, dataDir);
+    try {
+      for (const site of ["behance", "artstation", "instagram", "pinterest"]) {
+        const putRes = await app.inject({ method: "PUT", url: `/api/admin/site-accounts/${site}`, payload: { credential: "abc" } });
+        expect(putRes.statusCode).toBe(400);
+        expect(putRes.json().error).toBe("该站点暂不支持");
+        const verifyRes = await app.inject({ method: "POST", url: `/api/admin/site-accounts/${site}/verify` });
+        expect(verifyRes.statusCode).toBe(400);
+        const dlRes = await app.inject({ method: "POST", url: "/api/admin/site-accounts/verify-site-download", payload: { site, url: `https://www.${site}.com/test` } });
+        expect(dlRes.statusCode).toBe(400);
+        const delRes = await app.inject({ method: "DELETE", url: `/api/admin/site-accounts/${site}` });
+        expect(delRes.statusCode).toBe(200);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("probes live media CDN hosts for gelbooru and danbooru network checks", async () => {
+    const dataDir = await makeDataDir();
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: URL | string) => {
+      urls.push(String(input));
+      return new Response(null, { status: 200 });
+    }));
+
+    const app = Fastify();
+    registerOnlineGalleryRoutes(app, async () => true, dataDir);
+    try {
+      const gelbooru = await app.inject({
+        method: "POST",
+        url: "/api/admin/network-settings/check",
+        payload: { source: "gelbooru" },
+      });
+      expect(gelbooru.statusCode).toBe(200);
+      expect(urls).toContain("https://gelbooru.com/");
+      expect(urls).toContain("https://img4.gelbooru.com/");
+
+      urls.length = 0;
+      const danbooru = await app.inject({
+        method: "POST",
+        url: "/api/admin/network-settings/check",
+        payload: { source: "danbooru" },
+      });
+      expect(danbooru.statusCode).toBe(200);
+      expect(urls).toContain("https://danbooru.donmai.us/");
+      expect(urls).toContain("https://cdn.donmai.us/");
+    } finally {
+      await app.close();
+    }
   });
 });

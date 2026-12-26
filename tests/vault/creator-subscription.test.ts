@@ -618,4 +618,80 @@ describe("creator subscriptions",()=>{
       expect(downloads.filter(item => item === "3")).toHaveLength(1);
     });
   },20000);
+
+  it("skips soft-deleted and hard-deleted auto-synced media on auto sync, but recovers them on manual full sync", async () => {
+    const downloads: string[] = [];
+    let remoteIds = ["1", "2", "3"];
+    await exercise({
+      async enumerate({ provider }) {
+        return provider === "gelbooru"
+          ? remoteIds.map((id) => ({ provider, id, md5: "", rating: "g", tags: [] }))
+          : [];
+      },
+      async download(post, dir) {
+        downloads.push(post.id);
+        const color = post.id === "1" ? "#336699" : post.id === "2" ? "#993366" : post.id === "3" ? "#669933" : "#ccaa33";
+        const buf = await sharp({ create: { width: 80, height: 60, channels: 3, background: color } }).png().toBuffer();
+        writeFileSync(join(dir, "original"), buf);
+      },
+    }, async (vault, sync, id) => {
+      const runSync = async (full: boolean) => {
+        const { plan } = await sync.handle(vault, { action: "preview", creatorId: id, full });
+        return (await sync.handle(vault, { action: "start", creatorId: id, planId: plan!.id })).completed!;
+      };
+      await runSync(false);
+      expect([...downloads].sort()).toEqual(["1", "2", "3"]);
+      expect((await vault.listCreators()).creators[0].count).toBe(3);
+
+      const assets = (await vault.searchAssets({ limit: 20 })).items;
+      const item2 = assets.find((a) => a.name === "gelbooru_2")!;
+      const item3 = assets.find((a) => a.name === "gelbooru_3")!;
+      await vault.mutateAssets({ op: "softDelete", assetUids: [item2.uid] });
+      await vault.mutateAssets({ op: "hardDelete", assetUids: [item3.uid], onlyDeleted: false });
+      expect((await vault.listCreators()).creators[0].count).toBe(1);
+
+      // Incremental/auto sync sees deleted items plus new item 4: must ONLY download 4.
+      downloads.length = 0;
+      remoteIds = ["1", "2", "3", "4"];
+      await runSync(false);
+      expect(downloads).toEqual(["4"]);
+      expect((await vault.listCreators()).creators[0].count).toBe(2);
+
+      // Manual full sync must recover missing items 2 and 3 without re-downloading 1 or 4.
+      downloads.length = 0;
+      await runSync(true);
+      expect(downloads.sort()).toEqual(["2", "3"]);
+      expect((await vault.listCreators()).creators[0].count).toBe(4);
+
+      // Deleting recovered item 3 again must STILL be skipped on subsequent incremental sync.
+      const recovered = (await vault.searchAssets({ limit: 20 })).items.find((a) => a.name === "gelbooru_3")!;
+      await vault.mutateAssets({ op: "hardDelete", assetUids: [recovered.uid], onlyDeleted: false });
+      downloads.length = 0;
+      await runSync(false);
+      expect(downloads).toEqual([]);
+      expect((await vault.listCreators()).creators[0].count).toBe(3);
+    });
+  }, 20000);
+
+  it("propagates includeVideos toggle to enumerator and rejects unsupported site sources", async () => {
+    const seenVideoFlags: boolean[] = [];
+    await exercise({
+      async enumerate(source, _signal, settings) {
+        if (source.provider === "misskey") seenVideoFlags.push(Boolean(settings?.includeVideos));
+        return [];
+      },
+      async download() { throw new Error("unexpected download"); },
+    }, async (vault, sync, id) => {
+      await expect(vault.changeCreator({ action: "setSource", id, provider: "gallery", tag: "https://www.instagram.com/artist/" }))
+        .rejects.toThrow("暂不支持");
+      await vault.changeCreator({ action: "setSource", id, provider: "misskey", tag: "https://misskey.io/@artist" });
+      await vault.changeCreator({ action: "subscription", id, policy: { mode: "priority", order: ["misskey"], review: false } });
+      const { plan } = await sync.handle(vault, { action: "preview", creatorId: id });
+      await sync.handle(vault, { action: "start", creatorId: id, planId: plan!.id });
+      await vault.creatorSettings({ includeVideos: true });
+      const second = await sync.handle(vault, { action: "preview", creatorId: id });
+      await sync.handle(vault, { action: "start", creatorId: id, planId: second.plan!.id });
+      expect(seenVideoFlags).toEqual([false, true]);
+    });
+  }, 20000);
 });

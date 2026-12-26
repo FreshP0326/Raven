@@ -3200,7 +3200,7 @@ export default function App() {
     }
   }
   const exportItems = (input: Parameters<typeof exportZip>[0]) => exportZip(input).catch(menuError);
-  async function syncCreators(targets: string[]) {
+  async function syncCreators(targets: string[], full = false) {
     if (!library) return;
     try {
       const { request: requestSync } = await import("./components/CreatorSyncControls");
@@ -3214,6 +3214,7 @@ export default function App() {
           offset,
           total: targets.length,
           targets: targets.slice(i, i + 500),
+          ...(full ? { full: true } : {}),
         });
       offset = i + targets.slice(i, i + 500).length;
       }

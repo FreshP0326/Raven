@@ -7,7 +7,7 @@ import { api } from "../api";
 import { notifySyncActivityChanged } from "../sync-status";
 import { SyncTools } from "./SyncTools";
 
-import { sites, type Provider, type Subscription } from "../../server/subscription";
+import { PRIMARY_SYNC_PROVIDERS, sites, type Provider, type Subscription } from "../../server/subscription";
 import { Row, Segment, Slider, Toggle } from "./SettingControls";
 
 type Props = {
@@ -56,10 +56,16 @@ function RetryTasks({profileId}: {profileId:string}) {
   </>;
 }
 
-function Sources({ policy, save }: { policy: Subscription; save: (next: Subscription) => void }) {
+function Sources({ policy, includeVideos, save, saveVideos }: {
+  policy: Subscription;
+  includeVideos: boolean;
+  save: (next: Subscription) => void;
+  saveVideos: (next: boolean) => void;
+}) {
   const {order, mode, review} = policy;
   const drag = useRef<number | null>(null);
-  const providers = [...order, ...(Object.keys(sites) as Provider[]).filter(key => !order.includes(key))];
+  const visibleProviders: Provider[] = order.includes("gallery") ? [...PRIMARY_SYNC_PROVIDERS, "gallery"] : [...PRIMARY_SYNC_PROVIDERS];
+  const providers = [...order, ...visibleProviders.filter(key => !order.includes(key))];
   function move(from: number, to: number) {
     if(from === to || !order[from] || !order[to]) return;
     const next = [...order];
@@ -73,7 +79,7 @@ function Sources({ policy, save }: { policy: Subscription; save: (next: Subscrip
       <select aria-label="默认下载站" value={order.length===1 ? order[0] : ""}
         onChange={event=>save({...policy,mode:"priority",order:[event.currentTarget.value as Provider]})}>
         {order.length>1 && <option value="" disabled>自定义多站</option>}
-        {Object.entries(sites).map(([key,name])=><option key={key} value={key}>{name}</option>)}
+        {visibleProviders.map((key)=><option key={key} value={key}>{sites[key]}</option>)}
       </select>
     </Row>
     <details className="pref-details"><summary>自定义全局下载站 · {order.map(key=>sites[key]).join(" → ")}</summary>
@@ -110,6 +116,9 @@ function Sources({ policy, save }: { policy: Subscription; save: (next: Subscrip
     </details>
     <Row label="新作品处理"><Segment label="新作品处理" options={[["auto","自动入库"],["review","进入待审核"]]}
       value={review ? "review" : "auto"} onChange={v => save({...policy,review:v === "review"})}/></Row>
+    <Row label="社交平台同步视频" hint="X、Misskey、Mastodon、Bluesky、Bilibili 默认仅下载创作者发布的图片；开启后同时下载视频。">
+      <Toggle label="社交平台同步视频" value={includeVideos} onChange={saveVideos}/>
+    </Row>
   </section>;
 }
 
@@ -368,7 +377,9 @@ export function SyncSettingsPanel({onTools,profileId,conversion,onImported}: Pro
     const timed = windowDraft || s.start !== s.end;
     if(tab === "base") return <div className="pref-stack">
       <div className="pref-columns">
-      <Sources policy={s.subscription} save={subscription => void save({subscription})}/>
+      <Sources policy={s.subscription} includeVideos={Boolean(s.includeVideos)}
+        save={subscription => void save({subscription})}
+        saveVideos={includeVideos => void save({includeVideos})}/>
       <section className="settings-card">
         <h2><Clock size={16}/>定时调度</h2>
         {toggle("enabled","后台自动同步","只检查已开启定时同步的订阅，关闭后当前任务继续。")}

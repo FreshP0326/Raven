@@ -153,9 +153,11 @@ export function readSyncBinding(
   if (!sources.length && !includeInactive) throw new NoDownloadSite("已跳过，未绑定所选下载站。其他站点仅保存资料。");
   const known = new Set(skipped);
   if (includeKnown) {
-    for (const key of db.prepare("SELECT source_key FROM creator_sync_exclusions").pluck().iterate()) known.add(String(key));
+    if (!full) {
+      for (const key of db.prepare("SELECT source_key FROM creator_sync_exclusions").pluck().iterate()) known.add(String(key));
+    }
     for (const value of db.prepare(`SELECT a.source_url FROM assets a JOIN asset_creators ac ON ac.asset_id=a.rowid_pk
-      WHERE ac.creator_id=? AND a.source_url<>''`).pluck().iterate(creatorId)) {
+      WHERE ac.creator_id=? AND a.source_url<>''${full ? " AND a.is_deleted=0" : ""}`).pluck().iterate(creatorId)) {
       try {
         const url = new URL(String(value));
         if (url.hostname === "gelbooru.com" && url.searchParams.get("id")) known.add("gelbooru:" + url.searchParams.get("id"));
@@ -169,13 +171,22 @@ export function readSyncBinding(
   return { policy, folder:target as string | null, sourceVersion, known, rules, sources };
 }
 
-export function readKnownPixivArtworkIds(db: Database.Database, creatorId: string): Set<string> {
+export function readKnownPixivArtworkIds(db: Database.Database, creatorId: string, full = false): Set<string> {
   const known = new Set<string>();
-  for (const key of db.prepare(
-    `SELECT source_key FROM creator_sync_items WHERE source_key LIKE 'pixiv:%'
-     UNION SELECT source_key FROM creator_review_skip WHERE creator_id=? AND source_key LIKE 'pixiv:%'
-     UNION SELECT source_key FROM creator_sync_exclusions WHERE source_key LIKE 'pixiv:%'`,
-  ).pluck().iterate(creatorId)) {
+  const keys = full
+    ? db.prepare(
+        `SELECT s.source_key FROM creator_sync_items s
+         JOIN assets a ON a.rowid_pk=s.asset_id
+         JOIN asset_creators ac ON ac.asset_id=a.rowid_pk
+         WHERE ac.creator_id=? AND a.is_deleted=0 AND s.source_key LIKE 'pixiv:%'
+         UNION SELECT source_key FROM creator_review_skip WHERE creator_id=? AND source_key LIKE 'pixiv:%'`,
+      ).pluck().iterate(creatorId, creatorId)
+    : db.prepare(
+        `SELECT source_key FROM creator_sync_items WHERE source_key LIKE 'pixiv:%'
+         UNION SELECT source_key FROM creator_review_skip WHERE creator_id=? AND source_key LIKE 'pixiv:%'
+         UNION SELECT source_key FROM creator_sync_exclusions WHERE source_key LIKE 'pixiv:%'`,
+      ).pluck().iterate(creatorId);
+  for (const key of keys) {
     const match = /^pixiv:(\d+)/.exec(String(key));
     if (match) known.add(match[1]);
   }
@@ -242,7 +253,7 @@ export function planPosts(db:Database.Database, creatorId:string, full:boolean, 
   const hashes = new Map<string,SyncPlan["posts"][number]>();
   let limited = false;
   const scanProgress: ScanProgress = {};
-  for (const {post, sourceKey:key, existing} of scanPosts(db,creatorId,sources,scanProgress)) {
+  for (const {post, sourceKey:key, existing} of scanPosts(db,creatorId,sources,scanProgress,full)) {
     if (post.provider==="pixiv" && post.pages===1 && known.has("pixiv:"+post.id)) continue;
     const previous = post.md5 && hashes.get(post.md5);
     if (previous && !known.has(key)) {
@@ -283,9 +294,15 @@ export function planPosts(db:Database.Database, creatorId:string, full:boolean, 
 export function reuseSyncItem(db:Database.Database, plan:SyncPlan, md5:string, match?:number) {
   const post = plan.posts[plan.next];
   const key = postKey(post);
-  const existing = match ? {asset_id:match,is_deleted:0} : db.prepare(`SELECT s.asset_id,a.is_deleted FROM creator_sync_items s
-    LEFT JOIN assets a ON a.rowid_pk=s.asset_id WHERE s.source_key=? OR s.md5=?
-    ORDER BY s.source_key=? DESC LIMIT 1`).get(key,md5,key) as {asset_id:number|null;is_deleted:number|null}|undefined;
+  const existing = match ? {asset_id:match,is_deleted:0} : (plan.full
+    ? db.prepare(`SELECT s.asset_id,a.is_deleted FROM creator_sync_items s
+        JOIN assets a ON a.rowid_pk=s.asset_id
+        WHERE (s.source_key=? OR (s.md5 IS NOT NULL AND ?<>'' AND s.md5=?))
+          AND s.asset_id IS NOT NULL AND a.is_deleted=0
+        ORDER BY s.source_key=? DESC LIMIT 1`).get(key,md5,md5,key)
+    : db.prepare(`SELECT s.asset_id,a.is_deleted FROM creator_sync_items s
+        LEFT JOIN assets a ON a.rowid_pk=s.asset_id WHERE s.source_key=? OR s.md5=?
+        ORDER BY s.source_key=? DESC LIMIT 1`).get(key,md5,key)) as {asset_id:number|null;is_deleted:number|null}|undefined;
   if (!existing) return false;
   if (existing.asset_id && !existing.is_deleted) {
     db.prepare("INSERT OR IGNORE INTO asset_creators(asset_id,creator_id) VALUES (?,?)").run(existing.asset_id,plan.creatorId);
@@ -387,6 +404,7 @@ export function findKnownSyncItems(
   creatorId: string,
   keys: readonly string[],
   md5s: readonly string[],
+  full = false,
 ): { knownKeys: Set<string>; knownMd5s: Set<string> } {
   const knownKeys = new Set<string>();
   const knownMd5s = new Set<string>();
@@ -396,7 +414,12 @@ export function findKnownSyncItems(
   for (let i = 0; i < uniqueKeys.length; i += CHUNK) {
     const slice = uniqueKeys.slice(i, i + CHUNK);
     const placeholders = slice.map(() => "?").join(",");
-    for (const row of db.prepare(`SELECT source_key FROM creator_sync_items WHERE source_key IN (${placeholders})`).pluck().all(...slice)) {
+    const keySql = full
+      ? `SELECT s.source_key FROM creator_sync_items s
+         JOIN assets a ON a.rowid_pk=s.asset_id
+         WHERE s.asset_id IS NOT NULL AND a.is_deleted=0 AND s.source_key IN (${placeholders})`
+      : `SELECT source_key FROM creator_sync_items WHERE source_key IN (${placeholders})`;
+    for (const row of db.prepare(keySql).pluck().all(...slice)) {
       knownKeys.add(String(row));
     }
   }
@@ -405,7 +428,12 @@ export function findKnownSyncItems(
   for (let i = 0; i < uniqueMd5s.length; i += CHUNK) {
     const slice = uniqueMd5s.slice(i, i + CHUNK);
     const placeholders = slice.map(() => "?").join(",");
-    for (const row of db.prepare(`SELECT md5 FROM creator_sync_items WHERE md5 IN (${placeholders})`).pluck().all(...slice)) {
+    const md5Sql = full
+      ? `SELECT s.md5 FROM creator_sync_items s
+         JOIN assets a ON a.rowid_pk=s.asset_id
+         WHERE s.asset_id IS NOT NULL AND a.is_deleted=0 AND s.md5 IN (${placeholders})`
+      : `SELECT md5 FROM creator_sync_items WHERE md5 IN (${placeholders})`;
+    for (const row of db.prepare(md5Sql).pluck().all(...slice)) {
       knownMd5s.add(String(row));
     }
     for (const row of db.prepare(`SELECT s.md5 FROM creator_image_signatures s

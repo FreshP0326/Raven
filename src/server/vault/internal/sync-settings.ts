@@ -8,7 +8,7 @@ type Db = Database.Database;
 
 const defaults = {
   subscription: defaultSubscription, avatar: defaultAvatarPolicy, enabled: true, hours: 24, catchUp: true, scans: 2, downloads: 6,
-  retries: 2, rotate: true, warp: false, warpPort: 40000, autoConvert: false, replaceAfterConvert: true,
+  retries: 2, rotate: true, warp: false, warpPort: 40000, autoConvert: false, replaceAfterConvert: true, includeVideos: false,
 };
 
 export function syncPolicy(db: Db): typeof defaults {
@@ -43,7 +43,7 @@ export function updateSyncSettings(db: Db, patch: unknown) {
   for (const key of Object.keys(patch)) {
     if (!Object.hasOwn(current,key)) throw new CreatorInputError("未知的同步设置");
   }
-  for (const key of ["enabled","catchUp","rotate","warp","autoConvert","replaceAfterConvert"] as const) {
+  for (const key of ["enabled","catchUp","rotate","warp","autoConvert","replaceAfterConvert","includeVideos"] as const) {
     if (typeof next[key] !== "boolean") throw new CreatorInputError("开关值无效");
   }
   for (const [key,min,max] of [["hours",1,720],["scans",1,8],["downloads",1,12],["retries",0,5],["warpPort",1024,65535]] as const) {

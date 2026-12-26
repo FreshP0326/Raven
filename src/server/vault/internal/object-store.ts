@@ -401,16 +401,26 @@ export class ObjectStore {
                 }
               | undefined;
             if (existingReq) {
-              return {
-                assetUid: existingReq.asset_uid,
-                assetRowid: existingReq.asset_id,
-                blobId: existingReq.blob_id,
-                contentHash: existingReq.content_hash,
-                size: existingReq.size,
-                deduplicated: true,
-                idempotentReplay: true,
-                isDeleted: existingReq.is_deleted === 1,
-              };
+              const allowFullSyncRecovery =
+                existingReq.is_deleted === 1 &&
+                Boolean(input.creatorSync) &&
+                Boolean(
+                  db
+                    .prepare("SELECT 1 FROM creator_sync_jobs WHERE creator_id = ? AND json_extract(plan, '$.full') = 1")
+                    .get(input.creatorSync!.creatorId),
+                );
+              if (!allowFullSyncRecovery) {
+                return {
+                  assetUid: existingReq.asset_uid,
+                  assetRowid: existingReq.asset_id,
+                  blobId: existingReq.blob_id,
+                  contentHash: existingReq.content_hash,
+                  size: existingReq.size,
+                  deduplicated: true,
+                  idempotentReplay: true,
+                  isDeleted: existingReq.is_deleted === 1,
+                };
+              }
             }
           }
 
@@ -540,8 +550,10 @@ export class ObjectStore {
               if (!saved.changes) throw new Error("同步计划已变化");
               db.prepare("UPDATE assets SET source_url=?,source_domain=? WHERE rowid_pk=?")
                 .run(input.sourceUrl,input.sourceDomain,old.rowid_pk);
-              db.prepare("INSERT INTO creator_sync_items VALUES (?,?,?)").run(key,md5,old.rowid_pk);
-              for (const alias of aliases ?? []) db.prepare("INSERT OR IGNORE INTO creator_sync_items VALUES (?,?,?)").run(alias,md5,old.rowid_pk);
+              db.prepare(`INSERT INTO creator_sync_items(source_key,md5,asset_id) VALUES (?,?,?)
+                ON CONFLICT(source_key) DO UPDATE SET md5=COALESCE(excluded.md5,creator_sync_items.md5),asset_id=excluded.asset_id`).run(key,md5 || null,old.rowid_pk);
+              for (const alias of aliases ?? []) db.prepare(`INSERT INTO creator_sync_items(source_key,md5,asset_id) VALUES (?,?,?)
+                ON CONFLICT(source_key) DO UPDATE SET md5=COALESCE(excluded.md5,creator_sync_items.md5),asset_id=excluded.asset_id`).run(alias,md5 || null,old.rowid_pk);
               if (work) {
                 db.prepare("INSERT OR IGNORE INTO works VALUES (?,?)").run(work.id,work.id);
                 db.prepare("INSERT OR IGNORE INTO work_pages VALUES (?,?,?)").run(old.rowid_pk,work.id,work.page);
@@ -610,11 +622,13 @@ export class ObjectStore {
             if (!saved.changes) throw new Error("同步计划已变更");
             db.prepare("INSERT INTO asset_creators(asset_id,creator_id) VALUES (?,?)").run(assetRowid,creatorId);
             indexImage(db,assetRowid,blobId,md5,input.creatorSync.image);
-            for (const alias of input.creatorSync.aliases ?? []) db.prepare("INSERT OR IGNORE INTO creator_sync_items VALUES (?,?,?)").run(alias,md5,assetRowid);
+            for (const alias of input.creatorSync.aliases ?? []) db.prepare(`INSERT INTO creator_sync_items(source_key,md5,asset_id) VALUES (?,?,?)
+              ON CONFLICT(source_key) DO UPDATE SET md5=COALESCE(excluded.md5,creator_sync_items.md5),asset_id=excluded.asset_id`).run(alias,md5 || null,assetRowid);
             const work=input.creatorSync.work;
             if (work) {
               db.prepare("INSERT OR IGNORE INTO works(id,title) VALUES (?,?)").run(work.id,work.id);
-              db.prepare("INSERT INTO work_pages(asset_id,work_id,page) VALUES (?,?,?)").run(assetRowid,work.id,work.page);
+              db.prepare("DELETE FROM work_pages WHERE work_id=? AND page=? AND asset_id IN (SELECT rowid_pk FROM assets WHERE is_deleted=1)").run(work.id,work.page);
+              db.prepare("INSERT OR IGNORE INTO work_pages(asset_id,work_id,page) VALUES (?,?,?)").run(assetRowid,work.id,work.page);
             }
             db.prepare("INSERT INTO creator_feed(asset_id,received) VALUES (?,?)").run(assetRowid,now);
             const override=db.prepare("SELECT json_extract(rules,'$.convert') FROM creator_preferences WHERE creator_id=?").pluck().get(creatorId);
@@ -624,7 +638,8 @@ export class ObjectStore {
               db.prepare("INSERT INTO creator_tasks(kind,target,title,options,updated) VALUES ('convert',?,?,?,?)")
                 .run(assetUid,input.name,JSON.stringify({...conversionDefaults(db),format,replace:policy.replaceAfterConvert,hash:contentHash,creatorId,planId}),now);
             }
-            db.prepare("INSERT INTO creator_sync_items(source_key,md5,asset_id) VALUES (?,?,?)").run(key,md5 || null,assetRowid);
+            db.prepare(`INSERT INTO creator_sync_items(source_key,md5,asset_id) VALUES (?,?,?)
+              ON CONFLICT(source_key) DO UPDATE SET md5=COALESCE(excluded.md5,creator_sync_items.md5),asset_id=excluded.asset_id`).run(key,md5 || null,assetRowid);
           }
           if (rawAnnotation.length > 0) {
             db.prepare(
@@ -671,7 +686,7 @@ export class ObjectStore {
 
           if (input.requestKey) {
             db.prepare(
-              "INSERT INTO import_requests (request_key, asset_id, asset_uid, created_at) VALUES (?, ?, ?, ?)",
+              "INSERT OR REPLACE INTO import_requests (request_key, asset_id, asset_uid, created_at) VALUES (?, ?, ?, ?)",
             ).run(input.requestKey, assetRowid, assetUid, now);
           }
 
@@ -1681,13 +1696,17 @@ export class ObjectStore {
           const stmtInsertTag = db.prepare("INSERT INTO tags (name, name_norm, created_at) VALUES (?, ?, ?)");
           const stmtLinkTag = db.prepare("INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) VALUES (?, ?)");
           const stmtInsertReq = db.prepare(
-            "INSERT INTO import_requests (request_key, asset_id, asset_uid, created_at) VALUES (?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO import_requests (request_key, asset_id, asset_uid, created_at) VALUES (?, ?, ?, ?)",
           );
           const stmtInsertFeed = db.prepare("INSERT INTO creator_feed (asset_id, received) VALUES (?, ?)");
-          const stmtInsertSyncItemIgnore = db.prepare(
-            "INSERT OR IGNORE INTO creator_sync_items (source_key, md5, asset_id) VALUES (?, ?, ?)",
+          const stmtUpsertSyncItem = db.prepare(
+            `INSERT INTO creator_sync_items (source_key, md5, asset_id) VALUES (?, ?, ?)
+             ON CONFLICT(source_key) DO UPDATE SET md5 = COALESCE(excluded.md5, creator_sync_items.md5), asset_id = excluded.asset_id`,
           );
           const stmtInsertWork = db.prepare("INSERT OR IGNORE INTO works (id, title) VALUES (?, ?)");
+          const stmtClearDeletedWorkPage = db.prepare(
+            "DELETE FROM work_pages WHERE work_id = ? AND page = ? AND asset_id IN (SELECT rowid_pk FROM assets WHERE is_deleted = 1)",
+          );
           const stmtInsertWorkPage = db.prepare(
             "INSERT OR IGNORE INTO work_pages (asset_id, work_id, page) VALUES (?, ?, ?)",
           );
@@ -1780,12 +1799,13 @@ export class ObjectStore {
             if (targetFolderId !== null && stmtLinkFolder.run(assetId, targetFolderId).changes > 0) {
               folderDelta += 1;
             }
-            stmtInsertSyncItemIgnore.run(key, md5 || null, assetId);
+            stmtUpsertSyncItem.run(key, md5 || null, assetId);
             for (const alias of aliases ?? []) {
-              stmtInsertSyncItemIgnore.run(alias, md5 || null, assetId);
+              stmtUpsertSyncItem.run(alias, md5 || null, assetId);
             }
             if (work) {
               stmtInsertWork.run(work.id, work.id);
+              stmtClearDeletedWorkPage.run(work.id, work.page);
               stmtInsertWorkPage.run(assetId, work.id, work.page);
             }
             contentDirty = true;
@@ -1863,12 +1883,13 @@ export class ObjectStore {
                 entry.sourceDomain,
                 old.rowid_pk,
               );
-              stmtInsertSyncItemIgnore.run(entry.key, entry.md5 || null, old.rowid_pk);
+              stmtUpsertSyncItem.run(entry.key, entry.md5 || null, old.rowid_pk);
               for (const alias of entry.aliases ?? []) {
-                stmtInsertSyncItemIgnore.run(alias, entry.md5 || null, old.rowid_pk);
+                stmtUpsertSyncItem.run(alias, entry.md5 || null, old.rowid_pk);
               }
               if (entry.work) {
                 stmtInsertWork.run(entry.work.id, entry.work.id);
+                stmtClearDeletedWorkPage.run(entry.work.id, entry.work.page);
                 stmtInsertWorkPage.run(old.rowid_pk, entry.work.id, entry.work.page);
               }
               indexImage(db, old.rowid_pk, blobId, entry.md5, entry.image);
@@ -1893,7 +1914,7 @@ export class ObjectStore {
             // kind === "newAsset": check idempotent replay & in-tx duplicates (including earlier items in this batch!)
             const requestKey = "creator-sync:" + entry.key;
             const existingReq = stmtCheckReq.get(requestKey) as { asset_id: number; asset_uid: string; is_deleted: number } | undefined;
-            if (existingReq) {
+            if (existingReq && (!existingReq.is_deleted || !workingPlan.full)) {
               if (!existingReq.is_deleted) {
                 attachExistingAsset(existingReq.asset_id, entry.key, entry.md5, entry.aliases, entry.work);
               }
@@ -1910,7 +1931,7 @@ export class ObjectStore {
             const existingSync = sameSig !== undefined
               ? { asset_id: sameSig, is_deleted: 0 }
               : (stmtFindExistingSync.get(entry.key, entry.md5, entry.md5, entry.key) as { asset_id: number | null; is_deleted: number | null } | undefined);
-            if (existingSync) {
+            if (existingSync && ((existingSync.asset_id && !existingSync.is_deleted) || !workingPlan.full)) {
               if (existingSync.asset_id && !existingSync.is_deleted) {
                 attachExistingAsset(existingSync.asset_id, entry.key, entry.md5, entry.aliases, entry.work);
               }
@@ -1954,12 +1975,13 @@ export class ObjectStore {
             upsertFtsDocument(db, assetRowid, nameNorm, "", ftsCursor);
             stmtLinkCreator.run(assetRowid, creatorId);
             indexImage(db, assetRowid, blobId, entry.md5, entry.image);
-            stmtInsertSyncItemIgnore.run(entry.key, entry.md5 || null, assetRowid);
+            stmtUpsertSyncItem.run(entry.key, entry.md5 || null, assetRowid);
             for (const alias of entry.aliases ?? []) {
-              stmtInsertSyncItemIgnore.run(alias, entry.md5 || null, assetRowid);
+              stmtUpsertSyncItem.run(alias, entry.md5 || null, assetRowid);
             }
             if (entry.work) {
               stmtInsertWork.run(entry.work.id, entry.work.id);
+              stmtClearDeletedWorkPage.run(entry.work.id, entry.work.page);
               stmtInsertWorkPage.run(assetRowid, entry.work.id, entry.work.page);
             }
             stmtInsertFeed.run(assetRowid, now);

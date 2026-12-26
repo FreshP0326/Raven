@@ -2339,7 +2339,7 @@ export function registerVaultHttpServer(
       if (input.action === "reviewWorks") creatorSync.kick();
       if (
         (input.action === "candidate" && !input.dismiss && !input.restore && id) ||
-        (input.action === "setSource" && !input.remove && (input.provider === "pixiv" || input.provider === "gallery" || input.provider === "danbooru"))
+        (input.action === "setSource" && !input.remove && (input.provider === "pixiv" || input.provider === "x" || input.provider === "misskey" || input.provider === "mastodon" || input.provider === "bluesky" || input.provider === "gallery" || input.provider === "danbooru"))
       ) {
         await enqueueAutoAvatars(vault, [id]);
       }

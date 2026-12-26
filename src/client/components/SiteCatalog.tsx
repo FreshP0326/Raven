@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowLeft, Check, Eye, EyeOff, Search, ShieldCheck, X } from "lucide-react";
 import { api } from "../api";
-import { SITE_CATEGORIES, SITE_REGISTRY, downloads, isPublicSite, type SiteId } from "../site-registry";
+import { SITE_CATEGORIES, SITE_REGISTRY, downloads, isPublicSite, isUnsupportedSite, type SiteId } from "../site-registry";
 import type { SiteAccountsResponse, SiteSummary } from "./SiteAccountsSettingsPanel";
 import { SiteLogo } from "./SiteLogo";
 import { SiteGuide } from "./SiteGuide";
@@ -26,10 +26,11 @@ type Draft = Partial<Record<"phpsessid" | "refreshToken" | "login" | "apiKey" | 
 const dirty = (draft?: Draft) => !!draft && Object.entries(draft).some(([key, value]) => key !== "url" && key !== "domain" && value.trim());
 
 function status(id: SiteId, added: boolean, account?: SiteSummary) {
-  if (!added) return isPublicSite(id) ? "公开下载" : id === "misskey" || id === "mastodon" ? "多实例" : "未添加";
-  if (!account?.configured) return "已添加 · 未配置";
+  if (isUnsupportedSite(id)) return "暂不支持";
+  if (!added) return isPublicSite(id) ? "公开下载" : id === "misskey" || id === "mastodon" ? "多实例" : id === "bluesky" ? "免登录同步" : "未添加";
+  if (!account?.configured) return id === "bluesky" || id === "misskey" || id === "mastodon" ? "已添加 · 可公开同步" : "已添加 · 未配置";
   if (account.lastError) return "验证失败";
-  if (id === "pixiv") return account.hasWebSession && account.hasSyncCredential ? "已配置" : "部分配置";
+  if (id === "pixiv") return account.hasWebSession || account.hasSyncCredential ? (account.hasWebSession && account.hasSyncCredential ? "已配置" : "部分配置") : "未配置";
   if (id === "danbooru" || id === "gelbooru") return account.lastVerifiedAt ? "已验证" : "已配置 · 未验证";
   return "已配置";
 }
@@ -183,12 +184,13 @@ export function SiteCatalog({ data, enabled, initial, instances, onUpdate, onAdd
     }
   }
 
-  const testable = publicOnly || federated || id === "bluesky";
-  const adding = !added || (federated && !domains.includes(domain));
+  const unsupported = isUnsupportedSite(id);
+  const testable = !unsupported && (publicOnly || federated || id === "bluesky" || id === "x");
+  const adding = !unsupported && (!added || (federated && !domains.includes(domain)));
   const saveText = id === "x" ? "保存会话" : booru || (id === "pixiv" && draft.phpsessid?.trim()) ? "验证并保存" : "保存配置";
-  const primary = dirty(draft) ? "save" : adding ? "add" : testable ? "download" : "save";
-  const primaryText = primary === "add" ? (federated ? "添加实例" : "添加站点")
-    : primary === "download" ? "测试公开下载" : adding ? "保存并添加" : saveText;
+  const primary = unsupported ? "save" : dirty(draft) ? "save" : adding ? "add" : testable ? "download" : "save";
+  const primaryText = unsupported ? "暂不支持" : primary === "add" ? (federated ? "添加实例" : "添加站点")
+    : primary === "download" ? "测试同步下载" : adding ? "保存并添加" : saveText;
   const webStatus = !account?.hasWebSession ? "待配置" : account.lastError ? "验证失败" : account.lastVerifiedAt ? "已验证" : "已配置";
   const syncStatus = account?.hasSyncCredential ? "已配置" : "待配置";
 
@@ -221,7 +223,7 @@ export function SiteCatalog({ data, enabled, initial, instances, onUpdate, onAdd
     <header className="catalog-top" inert={discard}>
       <button className="catalog-back" disabled={busy} type="button" onClick={back} aria-label="返回列表"><ArrowLeft size={18} /></button>
       <h3 id="catalog-title">{initial ? "站点配置" : "添加站点"}</h3>
-      <span>已添加 {SITE_REGISTRY.filter(site => enabled.includes(site.id)).length} / {SITE_REGISTRY.length}</span>
+      <span>已添加 {SITE_REGISTRY.filter(site => !isUnsupportedSite(site.id) && enabled.includes(site.id)).length} / {SITE_REGISTRY.filter(site => !isUnsupportedSite(site.id)).length}</span>
       <label><Search size={15} /><input type="search" aria-label="搜索站点" placeholder="搜索站点名称…" value={query}
         disabled={busy} onChange={e => setQuery(e.target.value)} /></label>
       <button type="button" aria-label="关闭" onClick={close} disabled={busy}><X size={18} /></button>
@@ -246,7 +248,7 @@ export function SiteCatalog({ data, enabled, initial, instances, onUpdate, onAdd
                 }
               }}>
               <SiteLogo site={site.id} /><span><strong>{site.name}</strong><small>{site.tagline}</small></span>
-              <span className="catalog-line"><State text={state} /><span>{site.id === id && !mobile ? "配置中" : exists ? "配置" : "＋ 添加"}</span></span>
+              <span className="catalog-line"><State text={state} /><span>{isUnsupportedSite(site.id) ? "暂不支持" : site.id === id && !mobile ? "配置中" : exists ? "配置" : "＋ 添加"}</span></span>
             </button>;
           })}
         </div>
@@ -266,6 +268,9 @@ export function SiteCatalog({ data, enabled, initial, instances, onUpdate, onAdd
         </div>
         <div className="catalog-scroll">
           <SiteGuide id={id} domain={domainPattern.test(domain) ? domain : ""} />
+          {unsupported ? (
+            <p className="catalog-feedback" role="status">当前版本暂不支持将该站点作为同步源，后续版本再评估支持。</p>
+          ) : (
           <fieldset disabled={busy}>
             {id === "pixiv" && <>
               {(["phpsessid", "refreshToken"] as const).map(key => {
@@ -299,22 +304,23 @@ export function SiteCatalog({ data, enabled, initial, instances, onUpdate, onAdd
               </div>
               {field("credential", "平台访问令牌（可选）", "每个平台只保存一份令牌")}
             </>}
-            {id === "bluesky" && field("credential", "完整用户名", "name.bsky.social", false)}
-            {testable && field("url", "公开作品链接", "https://…", false)}
+            {id === "bluesky" && <p className="sync-note">Bluesky 创作者主页通过公开接口同步，无需登录凭据。默认仅下载图片，可在同步设置中允许视频。</p>}
+            {testable && field("url", "创作者主页或公开作品链接", "https://…", false)}
             {publicOnly && <details><summary>登录配置（可选）</summary>
               <p>在自己的浏览器中登录本站，使用可信的本地 Cookie 管理工具，选择「仅当前站点 → 导出 → Netscape（cookies.txt）」。用文本编辑器打开文件，粘贴本站记录，保留制表符。不要导出所有网站，也不要把文件发给他人。</p>
               <label>Cookie 文件内容<textarea autoComplete="off" value={draft.credential ?? ""} spellCheck={false}
                 onChange={e => change("credential", e.target.value)} placeholder="仅粘贴本站的 Netscape 格式记录" /></label>
             </details>}
           </fieldset>
+          )}
         </div>
-        {feedback?.site === id ? <p className="catalog-feedback" role={feedback.error ? "alert" : "status"}>{feedback.text}</p>
-          : account?.lastError && <p className="catalog-feedback" role="alert">{account.lastError}</p>}
+        {!unsupported && (feedback?.site === id ? <p className="catalog-feedback" role={feedback.error ? "alert" : "status"}>{feedback.text}</p>
+          : account?.lastError && <p className="catalog-feedback" role="alert">{account.lastError}</p>)}
         <footer>
-          {canVerify && account?.configured && <button type="button" disabled={busy} onClick={() => void run("verify")}>
+          {!unsupported && canVerify && account?.configured && <button type="button" disabled={busy} onClick={() => void run("verify")}>
             {account.lastError ? "重试验证" : id === "pixiv" ? "验证网页会话" : "仅验证连接"}</button>}
-          {testable && primary !== "download" && <button type="button" disabled={busy} onClick={() => void run("download")}>测试公开下载</button>}
-          <button type="submit" className="catalog-primary" disabled={busy || (primary === "save" && !dirty(draft))}>
+          {!unsupported && testable && primary !== "download" && <button type="button" disabled={busy} onClick={() => void run("download")}>测试同步下载</button>}
+          <button type="submit" className="catalog-primary" disabled={unsupported || busy || (primary === "save" && !dirty(draft))}>
             {busy ? "处理中…" : primaryText}
           </button>
         </footer>

@@ -1,16 +1,20 @@
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { useState } from "react";
-import { downloads, isPublicSite, type SiteId } from "../site-registry";
+import { downloads, isPublicSite, isUnsupportedSite, type SiteId } from "../site-registry";
 
 function guide(id: SiteId, domain: string) {
+  if (isUnsupportedSite(id)) return {
+    url: "", link: "",
+    steps: ["该站点当前版本暂不支持作为同步源，后续版本再评估支持。"],
+  };
   if (isPublicSite(id)) return {
     url: downloads[id][0], link: "打开站点",
-    steps: [downloads[id][1], "粘贴到「公开作品链接」，点「测试公开下载」。公开作品不需要登录凭据。"],
+    steps: [downloads[id][1], "创作者主页同步默认仅下载动态图片；在「同步设置」允许下载视频后，可通过 yt-dlp 同步投稿视频。", "可选：展开下方登录配置填入 Bilibili Cookie（Netscape 格式）以降低风控。"],
   };
   switch (id) {
     case "pixiv": return {
       url: "https://www.pixiv.net/", link: "登录 Pixiv",
-      steps: ["用 Chrome 或 Edge 登录 Pixiv，停在首页。", "按 F12，打开「应用程序（Application）→ 存储 → Cookie → https://www.pixiv.net」。", "搜索 PHPSESSID，复制「值」到下方同名框。只用浏览和收藏可跳过同步令牌。"],
+      steps: ["用 Chrome 或 Edge 登录 Pixiv，停在首页。", "按 F12，打开「应用程序（Application）→ 存储 → Cookie → https://www.pixiv.net」。", "搜索 PHPSESSID，复制「值」到下方同名框。配置 PHPSESSID 后即可浏览收藏与同步画师作品。"],
     };
     case "danbooru": return {
       url: "https://danbooru.donmai.us/api_keys", link: "打开 API Keys",
@@ -22,19 +26,23 @@ function guide(id: SiteId, domain: string) {
     };
     case "x": return {
       url: "https://x.com/home", link: "打开 X",
-      steps: ["在 Chrome 或 Edge 登录自己的 X 账号，打开 x.com 首页。", "按 F12，点「应用程序（Application）→ 存储 → Cookie → https://x.com」。", "依次搜索 auth_token 和 ct0，分别复制同一会话中两行的「值」到同名输入框。ct0 末尾是数字 0。"],
+      steps: ["在 Chrome 或 Edge 登录自己的 X 账号，打开 x.com 首页。", "按 F12，点「应用程序（Application）→ 存储 → Cookie → https://x.com」。", "依次搜索 auth_token 和 ct0，分别复制同一会话中两行的「值」到同名输入框。ct0 末尾是数字 0。", "绑定创作者主页（如 https://x.com/用户名）后仅下载创作者发布的图片，设置允许时同时下载视频。"],
     };
     case "misskey": return {
       url: domain && "https://" + domain + "/settings/api", link: "打开实例 API 设置",
-      steps: ["打开自己登录的 Misskey 实例，将地址栏中 https:// 和下一个 / 之间的域名填入「实例域名」。", "在该实例点「设置 → API → 发行访问令牌」，填写名称 Raven，只勾选所需的读取权限。", "确认生成后，复制页面显示的令牌到「平台访问令牌」。点公开帖子的时间，复制地址栏链接用于下载测试。"],
+      steps: ["公开创作者主页（如 https://misskey.io/@用户名）通常无需访问令牌即可同步。", "如需访问受限实例，在「设置 → API → 发行访问令牌」生成令牌并填入下方。", "同步时仅下载创作者本人发布的图片（不含转发/回复父帖），设置允许时同时下载视频。"],
     };
     case "mastodon": return {
       url: domain && "https://" + domain + "/settings/applications", link: "打开实例开发设置",
-      steps: ["在自己登录的实例中，复制地址栏里的域名。例如 https://mastodon.social/home 只取 mastodon.social。", "进入「偏好设置 → 开发 → 新建应用」，名称填 Raven，保留默认回调地址，仅选所需的读取权限并提交。", "重新打开刚创建的应用，把 Your access token 填入「平台访问令牌」。不要填 Client secret。点公开帖子的时间可复制作品链接。"],
+      steps: ["公开创作者主页（如 https://mastodon.social/@用户名）通常无需访问令牌即可同步。", "如需访问需登录的实例，在「偏好设置 → 开发 → 新建应用」获取 Your access token 填入下方。", "同步时仅下载创作者本人发布的图片（不含转发），设置允许时同时下载视频。"],
     };
     case "bluesky": return {
       url: "https://bsky.app/", link: "打开 Bluesky",
-      steps: ["登录后点左栏 Profile（个人资料），找到显示名下方以 @ 开头的账号标识。", "去掉开头的 @，将其余部分完整填入「完整用户名」。使用自定义域名时也照原样填写。", "打开公开帖子，点「分享 → 复制链接」，将包含 /post/ 的地址粘贴到下方测试。"],
+      steps: ["绑定创作者主页（如 https://bsky.app/profile/handle）即可通过公开接口同步，无需登录凭据。", "同步时仅下载创作者本人发布的图片（不含转帖与引用帖媒体），设置允许时同时下载视频。"],
+    };
+    default: return {
+      url: "", link: "",
+      steps: ["该站点当前版本暂不支持作为同步源。"],
     };
   }
 }

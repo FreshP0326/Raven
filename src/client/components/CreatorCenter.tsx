@@ -1,6 +1,6 @@
 import { SourceDiagnostics, checkTime, type Diagnostics, type CheckProgress } from "./SourceDiagnostics";
 import { CreatorInbox } from "./CreatorInbox";
-import { sites } from "../../server/subscription";
+import { isUnsupportedSyncUrl, parseCreatorHomepageUrl, sites, UNSUPPORTED_SYNC_MESSAGE } from "../../server/subscription";
 import type { CreatorReviews } from "../../server/vault/index";
 import "./subscriptions.css";
 import type { CreatorDirectory, CreatorTaskList, CreatorDiscovery } from "../../server/vault/index";
@@ -427,13 +427,21 @@ export function CreatorCenter({
         notifySyncActivityChanged();
         if (tab === "convert") setTab("tasks");
       } else if (action === "create") {
-        const record = await post<{ id: string }>("create", payload, "creators");
+        const record = await post<{ id: string }>("create", { name: payload.name, topic: payload.topic }, "creators");
+        if (payload.provider && payload.tag) {
+          await post("setSource", {
+            id: record.id,
+            provider: payload.provider,
+            tag: payload.tag,
+            autoSubscribe: payload.autoSubscribe === true,
+          }, "creators");
+        }
         onSelect(record.id);
         changed.current();
         setAdding(false);
         setLookup("");
         setFound(undefined);
-        setMessage(payload.topic ? "已创建独立来源" : "已创建本地档案");
+        setMessage(payload.provider ? "已绑定主页并订阅" : payload.topic ? "已创建独立来源" : "已创建本地档案");
         setRefresh((v) => v + 1);
         return;
       } else if (
@@ -851,7 +859,7 @@ export function CreatorCenter({
                         setFound(undefined);
                         setMessage("");
                       }}
-                      placeholder="粘贴 Danbooru、Pixiv、X 主页链接或输入名称"
+                      placeholder="粘贴创作者主页链接（Pixiv/X/Misskey/Mastodon/Bluesky/Bilibili/Danbooru）或输入名称"
                     />
                   </label>
                   <button className="sc-primary" disabled={busy || !lookup.trim()}>
@@ -859,6 +867,28 @@ export function CreatorCenter({
                   </button>
                 </form>
                 <div className="sc-tools">
+                  {(() => {
+                    const trimmed = lookup.trim();
+                    const unsupported = isUnsupportedSyncUrl(trimmed);
+                    const homepage = !unsupported ? parseCreatorHomepageUrl(trimmed) : null;
+                    return <>
+                      {homepage && (
+                        <button
+                          className="sc-primary"
+                          disabled={busy}
+                          onClick={() => void run("create", {
+                            name: homepage.label,
+                            provider: homepage.provider,
+                            tag: homepage.tag,
+                            autoSubscribe: true,
+                          })}
+                        >
+                          按 {sites[homepage.provider]} 主页添加并订阅
+                        </button>
+                      )}
+                      {unsupported && <small role="alert">{UNSUPPORTED_SYNC_MESSAGE}</small>}
+                    </>;
+                  })()}
                   <button
                     className="sc-link"
                     disabled={busy || !lookup.trim()}
@@ -873,7 +903,7 @@ export function CreatorCenter({
                   >
                     创建独立来源
                   </button>
-                  <small>Pixiv / X 链接将通过 Danbooru 自动匹配</small>
+                  <small>粘贴主页链接可直接添加并订阅，或通过 Danbooru 自动匹配其他站点</small>
                 </div>
                 {found && (
                   <>
@@ -894,8 +924,8 @@ export function CreatorCenter({
                 <button disabled={busy} onClick={() => sync(chosenIds, false, true)}>
                   立即同步
                 </button>
-                <button disabled={busy} onClick={() => sync(chosenIds, true)}>
-                  补全历史
+                <button disabled={busy} title="重新扫描全部作品并下载本地缺失的媒体（包括曾删除的自动同步文件）" onClick={() => sync(chosenIds, true)}>
+                  全部同步（补全缺失）
                 </button>
                 <button className="sc-link" onClick={() => setChecked([])}>
                   取消

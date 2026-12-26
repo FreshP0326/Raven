@@ -48,13 +48,19 @@ export function appendScanBatch(
 export type ScanProgress = Record<string,{page:number; offset:number}>;
 
 // A break at the batch limit leaves the first unselected item in the queue.
-export function* scanPosts(db: Database.Database, id: string, sources: Source[], progress: ScanProgress) {
+export function* scanPosts(db: Database.Database, id: string, sources: Source[], progress: ScanProgress, full = false) {
   const pages = db.prepare("SELECT page,posts FROM creator_scan_pages WHERE creator_id=? AND source=? ORDER BY page");
-  const lookup = db.prepare(`SELECT s.source_key,s.md5,s.asset_id FROM creator_sync_items s
-    LEFT JOIN assets a ON s.asset_id=a.rowid_pk
-    WHERE (s.source_key IN (SELECT value FROM json_each(?)) OR s.md5 IN (SELECT value FROM json_each(?)))
-      AND (s.asset_id IS NULL OR a.is_deleted=1 OR EXISTS
-        (SELECT 1 FROM asset_creators ac WHERE ac.asset_id=s.asset_id AND ac.creator_id=?))`);
+  const lookup = db.prepare(full
+    ? `SELECT s.source_key,s.md5,s.asset_id FROM creator_sync_items s
+       JOIN assets a ON s.asset_id=a.rowid_pk
+       WHERE (s.source_key IN (SELECT value FROM json_each(?)) OR s.md5 IN (SELECT value FROM json_each(?)))
+         AND s.asset_id IS NOT NULL AND a.is_deleted=0 AND EXISTS
+           (SELECT 1 FROM asset_creators ac WHERE ac.asset_id=s.asset_id AND ac.creator_id=?)`
+    : `SELECT s.source_key,s.md5,s.asset_id FROM creator_sync_items s
+       LEFT JOIN assets a ON s.asset_id=a.rowid_pk
+       WHERE (s.source_key IN (SELECT value FROM json_each(?)) OR s.md5 IN (SELECT value FROM json_each(?)))
+         AND (s.asset_id IS NULL OR a.is_deleted=1 OR EXISTS
+           (SELECT 1 FROM asset_creators ac WHERE ac.asset_id=s.asset_id AND ac.creator_id=?))`);
   for (const source of sources) {
     const key = scanKey(source);
     for (const row of pages.iterate(id,key) as Iterable<{page:number;posts:string}>) {

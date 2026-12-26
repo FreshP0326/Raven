@@ -7,24 +7,37 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseFollowing } from "../src/server/vault/internal/creator-discovery.js";
 import {
   buildRangeSpec,
+  clearBilibiliWbiCache,
   clearPixivAvatarCache,
   clearPixivTokenCache,
+  enumerateBilibiliNative,
+  enumerateBlueskyNative,
   enumerateDanbooruFeed,
   enumerateDanbooruNative,
   enumerateGelbooruBatch,
   enumerateGelbooruFeed,
+  enumerateMastodonNative,
+  enumerateMisskeyNative,
   enumeratePixivFollowFeed,
   enumeratePixivNative,
   galleryTransport,
   getCachedPixivAvatarUrl,
   matchesRules,
+  parseBilibiliCookieHeader,
   parseCustomPosts,
   parsePosts,
+  parseXPosts,
   postKey,
   postUrl,
   safeMediaUrl,
   writeGalleryDlTempConfig,
 } from "../src/server/creator-gallery.js";
+import {
+  extractScrapedAccounts,
+  isUnsupportedSyncUrl,
+  normalizeProviderSource,
+  parseCreatorHomepageUrl,
+} from "../src/server/subscription.js";
 import { clearSiteAccountsKeyCache, saveSiteAccount } from "../src/server/site-accounts.js";
 import { syncRateLimiter } from "../src/server/sync-rate-limiter.js";
 
@@ -40,6 +53,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   clearPixivTokenCache();
   clearPixivAvatarCache();
+  clearBilibiliWbiCache();
   clearSiteAccountsKeyCache();
   syncRateLimiter.reset();
   await Promise.all(tempDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
@@ -47,12 +61,12 @@ afterEach(async () => {
 
 describe("creator gallery transport", () => {
   it("passes a standalone Netscape cookie file to the matching extractor", async () => {
-    const credential = ".example.org\tTRUE\t/\tTRUE\t0\tpreference\tcompact";
-    const config = await writeGalleryDlTempConfig({ generic: { pinterest: { credential } } });
+    const credential = ".bilibili.com\tTRUE\t/\tTRUE\t0\tpreference\tcompact";
+    const config = await writeGalleryDlTempConfig({ generic: { bilibili: { credential }, bluesky: { credential: "user.bsky.social" } } });
     if (!config) throw new Error("Missing gallery-dl config");
     tempDirs.push(config.dir);
-    const cookies = join(config.dir, "pinterest-cookies.txt");
-    expect(JSON.parse(await readFile(config.configPath, "utf8"))).toEqual({ extractor: { pinterest: { cookies } } });
+    const cookies = join(config.dir, "bilibili-cookies.txt");
+    expect(JSON.parse(await readFile(config.configPath, "utf8"))).toEqual({ extractor: { bilibili: { cookies } } });
     expect(await readFile(cookies, "utf8")).toContain(credential);
   });
 
@@ -637,4 +651,337 @@ describe("creator gallery transport", () => {
       "/ajax/illust/700/pages",
     ]);
   }, 15_000);
+
+  it("parses supported creator homepages and rejects unsupported sites", () => {
+    expect(parseCreatorHomepageUrl("https://www.pixiv.net/en/users/12345/artworks")).toEqual({ provider: "pixiv", tag: "12345", label: "Pixiv 12345" });
+    expect(parseCreatorHomepageUrl("https://twitter.com/Artist_Name/media")).toEqual({ provider: "x", tag: "https://x.com/artist_name", label: "@artist_name" });
+    expect(parseCreatorHomepageUrl("https://misskey.io/@alice/notes")).toEqual({ provider: "misskey", tag: "https://misskey.io/@alice", label: "@alice@misskey.io" });
+    expect(parseCreatorHomepageUrl("https://pawoo.net/@bob/media")).toEqual({ provider: "mastodon", tag: "https://pawoo.net/@bob", label: "@bob@pawoo.net" });
+    expect(parseCreatorHomepageUrl("https://bsky.app/profile/Artist.bsky.social/posts")).toEqual({ provider: "bluesky", tag: "https://bsky.app/profile/artist.bsky.social", label: "@artist.bsky.social" });
+    expect(parseCreatorHomepageUrl("https://space.bilibili.com/42/dynamic")).toEqual({ provider: "bilibili", tag: "https://space.bilibili.com/42", label: "Bilibili 42" });
+
+    expect(isUnsupportedSyncUrl("https://www.instagram.com/artist/")).toBe(true);
+    expect(isUnsupportedSyncUrl("https://www.pinterest.com/artist/")).toBe(true);
+    expect(isUnsupportedSyncUrl("https://pin.it/abc123")).toBe(true);
+    expect(isUnsupportedSyncUrl("https://www.artstation.com/artist")).toBe(true);
+    expect(isUnsupportedSyncUrl("https://www.behance.net/artist")).toBe(true);
+
+    expect(() => normalizeProviderSource("gallery", "https://www.instagram.com/artist/")).toThrow("暂不支持");
+    expect(() => normalizeProviderSource("x", "https://x.com/alice/status/12345")).toThrow();
+    expect(() => normalizeProviderSource("misskey", "https://127.0.0.1/@alice")).toThrow();
+    expect(normalizeProviderSource("misskey", "https://custom.misskey.example/@alice")).toBe("https://custom.misskey.example/@alice");
+    expect(normalizeProviderSource("bluesky", "@alice.bsky.social")).toBe("https://bsky.app/profile/alice.bsky.social");
+    expect(normalizeProviderSource("bilibili", "12345")).toBe("https://space.bilibili.com/12345");
+
+    const scraped = extractScrapedAccounts([
+      "https://www.pixiv.net/users/77",
+      "https://twitter.com/alice",
+      "https://misskey.io/@alice",
+      "https://mastodon.social/@alice",
+      "https://bsky.app/profile/alice.bsky.social",
+      "https://space.bilibili.com/999",
+      "https://www.instagram.com/alice/",
+      "https://www.artstation.com/alice",
+      "https://www.behance.net/alice",
+      "https://www.pinterest.com/alice/",
+    ]);
+    expect([...scraped.keys()].sort()).toEqual(["bilibili", "bluesky", "mastodon", "misskey", "pixiv", "x"]);
+  });
+
+  it("handles Danbooru ugoira zip fallback and skips Pixiv ugoira zip works", async () => {
+    const dataDir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dataDir);
+    vi.stubEnv("RAVEN_DISABLE_DPAPI", "1");
+    await saveSiteAccount(dataDir, "pixiv", { phpsessid: "12345_session", refreshToken: "r".repeat(32) });
+
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const u = new URL(input);
+      if (u.hostname === "danbooru.donmai.us") {
+        return Response.json([
+          {
+            id: 2,
+            md5: "a".repeat(32),
+            rating: "g",
+            tag_string: "artist1",
+            file_url: "https://cdn.donmai.us/original/2.zip",
+            large_file_url: "https://cdn.donmai.us/sample/2.webm",
+          },
+          {
+            id: 1,
+            md5: "b".repeat(32),
+            rating: "g",
+            tag_string: "artist1",
+            file_url: "https://cdn.donmai.us/original/1.swf",
+          },
+        ]);
+      }
+      if (u.pathname === "/ajax/user/55/profile/all") {
+        return Response.json({ error: false, body: { illusts: { "800": null, "801": null }, manga: {} } });
+      }
+      if (u.pathname === "/ajax/user/55/profile/illusts") {
+        return Response.json({
+          error: false,
+          body: {
+            works: {
+              "800": { id: "800", pageCount: 1, xRestrict: 0, tags: [], illustType: 2 },
+              "801": { id: "801", pageCount: 1, xRestrict: 0, tags: [], illustType: 0 },
+            },
+          },
+        });
+      }
+      if (u.pathname === "/ajax/illust/801/pages") {
+        return Response.json({ error: false, body: [{ urls: { original: "https://i.pximg.net/img-original/801_p0.png" } }] });
+      }
+      throw new Error("unexpected URL " + u.href);
+    }));
+
+    const danPosts = await enumerateDanbooruNative({ provider: "danbooru", tag: "artist1" }, AbortSignal.timeout(5000));
+    expect(danPosts).toHaveLength(1);
+    expect(danPosts[0]).toMatchObject({ id: "2", md5: "", mediaUrl: "https://cdn.donmai.us/sample/2.webm" });
+
+    // Even when refreshToken exists, missing PIXIV_CLIENT_ID falls back directly to PHPSESSID Web AJAX.
+    vi.stubEnv("PIXIV_CLIENT_ID", "");
+    const pxPosts = await enumeratePixivNative({ provider: "pixiv", tag: "https://www.pixiv.net/en/users/55/artworks" }, AbortSignal.timeout(5000));
+    expect(pxPosts?.map((p) => p.id)).toEqual(["801"]);
+  });
+
+  it("filters X creator media to images by default and includes videos when enabled", () => {
+    const raw = [
+      "10\t1\t1\tphoto\tjpg\t2026-12-20T00:00:00Z\t['art']\t()\tNone\tNone\thttps://pbs.twimg.com/media/abc.jpg",
+      "11\t1\t1\tvideo\tmp4\t2026-12-20T01:00:00Z\t[]\t()\tNone\tNone\thttps://video.twimg.com/vid.mp4",
+      "12\t1\t1\tphoto\tjpg\t2026-12-20T02:00:00Z\t[]\t()\t999\tNone\thttps://pbs.twimg.com/media/rt.jpg",
+    ].join("\n");
+    const imagesOnly = parseXPosts(raw, "alice", false);
+    expect(imagesOnly.map((p) => [postKey(p), p.postUrl, p.mediaKind])).toEqual([
+      ["x:10:p0", "https://x.com/alice/status/10", "image"],
+    ]);
+    const withVideos = parseXPosts(raw, "alice", true);
+    expect(withVideos.map((p) => postKey(p))).toEqual(["x:10:p0", "x:11:p0"]);
+  });
+
+  it("syncs Misskey creator notes only, enforcing video toggle on custom instances", async () => {
+    const dataDir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dataDir);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const u = new URL(input);
+      if (u.pathname === "/api/users/show") return Response.json({ id: "u1" });
+      if (u.pathname === "/api/users/notes") {
+        return Response.json([
+          {
+            id: "n1",
+            userId: "u1",
+            createdAt: "2026-12-20T00:00:00Z",
+            tags: ["art"],
+            files: [
+              { type: "image/png", url: "https://media.nijimiss.moe/1.png", isSensitive: false },
+              { type: "video/mp4", url: "https://media.nijimiss.moe/2.mp4", isSensitive: false },
+              { type: "audio/mpeg", url: "https://media.nijimiss.moe/3.mp3" },
+            ],
+          },
+          { id: "n2", userId: "u1", renoteId: "other", files: [], renote: { files: [{ type: "image/png", url: "https://media.nijimiss.moe/rt.png" }] } },
+          { id: "n3", userId: "u2", files: [{ type: "image/png", url: "https://media.nijimiss.moe/foreign.png" }] },
+        ]);
+      }
+      throw new Error("unexpected URL " + u.href);
+    }));
+    const source = { provider: "misskey" as const, tag: "https://nijimiss.moe/@alice" };
+    const imgs = await enumerateMisskeyNative(source, AbortSignal.timeout(5000));
+    expect(imgs.map((p) => p.mediaUrl)).toEqual(["https://media.nijimiss.moe/1.png"]);
+    const all = await enumerateMisskeyNative(source, AbortSignal.timeout(5000), { includeVideos: true } as never);
+    expect(all.map((p) => p.mediaUrl)).toEqual(["https://media.nijimiss.moe/1.png", "https://media.nijimiss.moe/2.mp4"]);
+  });
+
+  it("syncs Mastodon creator statuses only, excluding reblogs and gating video/gifv", async () => {
+    const dataDir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dataDir);
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const u = new URL(input);
+      urls.push(u.href);
+      if (u.pathname === "/api/v1/accounts/lookup") return Response.json({ id: "42" });
+      if (u.pathname === "/api/v1/accounts/42/statuses") {
+        return Response.json([
+          {
+            id: "100",
+            account: { id: "42" },
+            reblog: null,
+            url: "https://pawoo.net/@alice/100",
+            created_at: "2026-12-20T00:00:00Z",
+            sensitive: false,
+            tags: [{ name: "sketch" }],
+            media_attachments: [
+              { type: "image", url: "https://img.pawoo.net/1.png" },
+              { type: "gifv", url: "https://img.pawoo.net/2.mp4" },
+              { type: "audio", url: "https://img.pawoo.net/3.mp3" },
+            ],
+          },
+          { id: "99", account: { id: "42" }, reblog: { id: "5" }, media_attachments: [{ type: "image", url: "https://img.pawoo.net/rt.png" }] },
+        ]);
+      }
+      throw new Error("unexpected URL " + u.href);
+    }));
+    const source = { provider: "mastodon" as const, tag: "https://pawoo.net/@alice" };
+    const imgs = await enumerateMastodonNative(source, AbortSignal.timeout(5000));
+    expect(urls.some((u) => u.includes("only_media=true") && u.includes("exclude_reblogs=true"))).toBe(true);
+    expect(imgs.map((p) => p.mediaUrl)).toEqual(["https://img.pawoo.net/1.png"]);
+    const all = await enumerateMastodonNative(source, AbortSignal.timeout(5000), { includeVideos: true } as never);
+    expect(all.map((p) => p.mediaUrl)).toEqual(["https://img.pawoo.net/1.png", "https://img.pawoo.net/2.mp4"]);
+  });
+
+  it("syncs Bluesky creator media only, ignoring reposts, quote media and link cards", async () => {
+    const dataDir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dataDir);
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const u = new URL(input);
+      if (u.hostname === "plc.directory") {
+        return Response.json({ service: [{ type: "AtprotoPersonalDataServer", serviceEndpoint: "https://pds.example.social" }] });
+      }
+      if (u.pathname.endsWith("getProfile")) return Response.json({ did: "did:plc:alice", handle: "alice.bsky.social" });
+      if (u.pathname.endsWith("getAuthorFeed")) {
+        return Response.json({
+          feed: [
+            {
+              post: {
+                uri: "at://did:plc:alice/app.bsky.feed.post/1",
+                author: { did: "did:plc:alice" },
+                record: {
+                  createdAt: "2026-12-20T00:00:00Z",
+                  embed: {
+                    $type: "app.bsky.embed.recordWithMedia",
+                    media: { images: [{ image: { mimeType: "image/jpeg", ref: { $link: "cid1" } } }] },
+                  },
+                },
+                embed: {
+                  $type: "app.bsky.embed.recordWithMedia#view",
+                  media: { images: [{ fullsize: "https://cdn.bsky.app/img/feed_fullsize/1.jpg" }] },
+                  record: { record: { embeds: [{ images: [{ fullsize: "https://cdn.bsky.app/img/quoted.jpg" }] }] } },
+                },
+              },
+            },
+            {
+              post: {
+                uri: "at://did:plc:alice/app.bsky.feed.post/2",
+                author: { did: "did:plc:alice" },
+                record: { createdAt: "2026-12-20T01:00:00Z", embed: { video: { ref: { $link: "cidvid" } } } },
+                embed: { $type: "app.bsky.embed.video#view", cid: "cidvid" },
+              },
+            },
+            {
+              reason: { $type: "app.bsky.feed.defs#reasonRepost" },
+              post: {
+                uri: "at://did:plc:other/app.bsky.feed.post/3",
+                author: { did: "did:plc:other" },
+                embed: { images: [{ fullsize: "https://cdn.bsky.app/img/repost.jpg" }] },
+              },
+            },
+          ],
+        });
+      }
+      throw new Error("unexpected URL " + u.href);
+    }));
+    const source = { provider: "bluesky" as const, tag: "https://bsky.app/profile/alice.bsky.social" };
+    const imgs = await enumerateBlueskyNative(source, AbortSignal.timeout(5000));
+    expect(imgs.map((p) => p.mediaUrl)).toEqual(["https://cdn.bsky.app/img/feed_fullsize/1.jpg"]);
+    const all = await enumerateBlueskyNative(source, AbortSignal.timeout(5000), { includeVideos: true } as never);
+    expect(all.map((p) => p.mediaUrl)).toEqual([
+      "https://cdn.bsky.app/img/feed_fullsize/1.jpg",
+      "https://pds.example.social/xrpc/com.atproto.sync.getBlob?did=did%3Aplc%3Aalice&cid=cidvid",
+    ]);
+  });
+
+  it("syncs Bilibili creator dynamics only, gating videos and live photos", async () => {
+    const dataDir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dataDir);
+    expect(parseBilibiliCookieHeader(".bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\tabc")).toBe("SESSDATA=abc");
+    expect(parseBilibiliCookieHeader("SESSDATA=abc; bili_jct=def")).toBe("SESSDATA=abc; bili_jct=def");
+
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const u = new URL(input);
+      if (u.pathname === "/x/frontend/finger/spi") return Response.json({ code: 0, data: { b_3: "b3", b_4: "b4" } });
+      if (u.pathname === "/x/web-interface/nav") {
+        return Response.json({
+          code: 0,
+          data: { wbi_img: { img_url: "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png", sub_url: "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png" } },
+        });
+      }
+      if (u.pathname === "/x/polymer/web-dynamic/v1/feed/space") {
+        return Response.json({
+          code: 0,
+          data: {
+            has_more: false,
+            items: [
+              {
+                id_str: "1001",
+                type: "DYNAMIC_TYPE_DRAW",
+                modules: {
+                  module_author: { mid: 42, pub_ts: 1766200000 },
+                  module_dynamic: {
+                    major: {
+                      type: "MAJOR_TYPE_OPUS",
+                      opus: { pics: [{ url: "http://i0.hdslb.com/bfs/new_dyn/1.png", live_url: "https://i0.hdslb.com/bfs/new_dyn/1.mp4" }] },
+                    },
+                  },
+                },
+              },
+              {
+                id_str: "1002",
+                type: "DYNAMIC_TYPE_AV",
+                modules: {
+                  module_author: { mid: 42, pub_ts: 1766200100 },
+                  module_dynamic: { major: { type: "MAJOR_TYPE_ARCHIVE", archive: { bvid: "BV1xx411c7mD" } } },
+                },
+              },
+              {
+                id_str: "1003",
+                type: "DYNAMIC_TYPE_FORWARD",
+                modules: { module_author: { mid: 42, pub_ts: 1766200200 }, module_dynamic: {} },
+              },
+            ],
+          },
+        });
+      }
+      throw new Error("unexpected URL " + u.href);
+    }));
+    const source = { provider: "bilibili" as const, tag: "https://space.bilibili.com/42" };
+    const imgs = await enumerateBilibiliNative(source, AbortSignal.timeout(5000));
+    expect(imgs.map((p) => [p.id, p.mediaUrl])).toEqual([["1001", "https://i0.hdslb.com/bfs/new_dyn/1.png"]]);
+    const all = await enumerateBilibiliNative(source, AbortSignal.timeout(5000), { includeVideos: true } as never);
+    expect(all.map((p) => [p.id, p.mediaKind, p.postUrl])).toEqual([
+      ["1001", "image", "https://www.bilibili.com/opus/1001"],
+      ["1001", "video", "https://www.bilibili.com/opus/1001"],
+      ["1002", "video", "https://www.bilibili.com/video/BV1xx411c7mD"],
+    ]);
+  });
+
+  it("enforces image-only downloadDirect gate on social providers when includeVideos is false", async () => {
+    const dir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dir);
+    // Minimal ftyp mp4 header recognized by file-type.
+    const mp4 = Buffer.from([
+      0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70,
+      0x6d, 0x70, 0x34, 0x32, 0x00, 0x00, 0x00, 0x00,
+      0x6d, 0x70, 0x34, 0x32, 0x69, 0x73, 0x6f, 0x6d,
+    ]);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(mp4, { status: 200 })));
+    const post = { provider: "x" as const, id: "1", md5: "", rating: "g", tags: [], mediaUrl: "https://video.twimg.com/a.mp4" };
+    await expect(galleryTransport.downloadDirect!(post, join(dir, "blocked.bin"), AbortSignal.timeout(5000), { includeVideos: false } as never))
+      .rejects.toThrow("下载内容不是支持的图片或视频");
+    const allowed = await galleryTransport.downloadDirect!(post, join(dir, "ok.bin"), AbortSignal.timeout(5000), { includeVideos: true } as never);
+    expect(allowed?.ext).toBe("mp4");
+  });
+
+  it("drops X quoted-tweet photos when quote_id is non-zero and accepts public Bluesky PDS getBlob URLs", () => {
+    const lines = [
+      "101\t1\t1\tphoto\tjpg\t2026-12-01 00:00:00\t[]\t[]\t0\t0\thttps://pbs.twimg.com/media/own.jpg",
+      "102\t1\t1\tphoto\tjpg\t2026-12-01 00:00:00\t[]\t[]\t0\t999\thttps://pbs.twimg.com/media/quoted.jpg",
+      "103\t1\t1\tphoto\tjpg\t2026-12-01 00:00:00\t[]\t[]\t888\t0\thttps://pbs.twimg.com/media/rt.jpg",
+    ].join("\n");
+    const parsed = parseXPosts(lines, "artist", false);
+    expect(parsed.map((p) => p.id)).toEqual(["101"]);
+
+    const pdsBlob = "https://pds.example.org/xrpc/com.atproto.sync.getBlob?did=did:plc:abc&cid=bafy123";
+    expect(safeMediaUrl("bluesky", pdsBlob)).toBe(pdsBlob);
+    expect(safeMediaUrl("bluesky", "https://pds.example.org/other.png")).toBeUndefined();
+    expect(safeMediaUrl("bluesky", "https://127.0.0.1/xrpc/com.atproto.sync.getBlob?did=did:plc:abc&cid=bafy123")).toBeUndefined();
+  });
 });

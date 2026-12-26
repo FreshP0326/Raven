@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { findArtistCandidates } from "./creator-lookup.js";
 import { isRecord } from "./vault/index.js";
 import sharp from "sharp";
-import { siteFetch, readNetworkSettings, readSystemProxy, resolveEffectiveProxy, stageImage, FileLimitError, saveNetworkSettings } from "./network-settings.js";
+import { siteFetch, readNetworkSettings, readSystemProxy, clearWindowsProxyCache, resolveEffectiveProxy, stageImage, FileLimitError, saveNetworkSettings } from "./network-settings.js";
 import {
   clearSiteAccount,
   getSiteAccountStorageProtection,
@@ -23,7 +23,8 @@ import {
   type SiteAccountKey,
   type StoredSiteAccounts,
 } from "./site-accounts.js";
-import { classifyDownloadError, verifyGalleryDlCapability, verifyGalleryDlDownload, verifyOgImageDownload, verifyYtDlpDownload } from "./creator-gallery.js";
+import { classifyDownloadError, verifyCreatorHomepageSync, verifyGalleryDlCapability, verifyGalleryDlDownload, verifyOgImageDownload, verifyYtDlpDownload } from "./creator-gallery.js";
+import { isUnsupportedSiteId, normalizeProviderSource, type PrimarySyncProvider } from "./subscription.js";
 import { inspectFormatTools } from "./format-tools.js";
 export type OnlineGallerySource = "pixiv" | "danbooru" | "gelbooru";
 export interface OnlineGalleryPost {
@@ -44,7 +45,7 @@ type RequireAdmin = (request: FastifyRequest, reply: FastifyReply) => Promise<bo
 const sourceHosts: Record<OnlineGallerySource, string[]> = {
   pixiv: ["i.pximg.net"],
   danbooru: ["danbooru.donmai.us", "cdn.donmai.us", "assets.donmai.us"],
-  gelbooru: ["gelbooru.com", "img1.gelbooru.com", "img2.gelbooru.com", "img3.gelbooru.com"],
+  gelbooru: ["gelbooru.com", "img1.gelbooru.com", "img2.gelbooru.com", "img3.gelbooru.com", "img4.gelbooru.com"],
 };
 const safeUrl = (value: unknown, source: OnlineGallerySource): string => {
   if (typeof value !== "string") return "";
@@ -65,7 +66,7 @@ const tagKey = (value: string): string => value.toLowerCase().replaceAll(" ", "_
 async function json(dataDir: string, url: URL, headers: Headers, timeout = 20000): Promise<unknown> {
   const r = await siteFetch(url, { headers, redirect: "error" }, dataDir, timeout);
   if (r.status === 401 && url.hostname === "gelbooru.com")
-    throw new Error("请点击右上角头像登录 Gelbooru");
+    throw new Error("请点击右上角头像登录 Gelbooru（HTTP 401）");
   if (!r.ok) throw new Error(url.hostname + " 请求失败（HTTP " + r.status + "）");
   const data: unknown = await r.json().catch(() => {
     throw new Error("来源未返回有效数据");
@@ -427,6 +428,27 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
     }
     if (!store.generic?.[site]?.credential) throw new Error(`尚未配置 ${SITE_ACCOUNT_LABELS[site]} 凭据`);
   }
+  async function formatSiteAccountError(error: unknown, passthroughPattern: RegExp): Promise<string> {
+    if (error instanceof Error && passthroughPattern.test(error.message)) {
+      return error.message;
+    }
+    const effectiveProxy = await resolveEffectiveProxy(dataDir).catch(() => ({
+      mode: "direct" as const,
+      proxyUrl: null,
+      source: "direct" as const,
+    }));
+    const classified = classifyDownloadError(error, "", {
+      channel: "direct",
+      proxyActive: Boolean(effectiveProxy.proxyUrl),
+    });
+    if (classified.code === "network-timeout" && effectiveProxy.mode === "direct") {
+      const systemProxy = await readSystemProxy().catch(() => null);
+      return systemProxy
+        ? `${classified.message}（当前为直连模式，检测到系统代理 ${systemProxy}，请在「网络与下载」切换为「系统代理」后重试）`
+        : `${classified.message}（当前为直连模式，请在「网络与下载」切换为「系统代理」或配置手动代理后重试）`;
+    }
+    return classified.message;
+  }
   async function buildSiteAccountsPayload() {
     const [store, storageProtection, effectiveProxy, galleryDl, formatTools, tagDictionary] = await Promise.all([
       readSiteAccounts(dataDir).catch(() => ({ version: 1 as const })),
@@ -543,12 +565,15 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
   });
   app.get("/api/admin/site-accounts", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
+    clearWindowsProxyCache();
     return buildSiteAccountsPayload();
   });
   app.put<{ Params: { site: string }; Body: Record<string, unknown> }>("/api/admin/site-accounts/:site", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
+    clearWindowsProxyCache();
     const site = request.params.site;
     if (!isSiteAccountKey(site)) return reply.code(400).send({ error: "不支持的站点" });
+    if (isUnsupportedSiteId(site)) return reply.code(400).send({ error: "该站点暂不支持" });
     const body = request.body ?? {};
     try {
       const nowIso = new Date().toISOString();
@@ -592,14 +617,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       }
       return buildSiteAccountsPayload();
     } catch (error) {
-      const effectiveProxy = await resolveEffectiveProxy(dataDir).catch(() => ({ proxyUrl: null }));
-      const classified = classifyDownloadError(error, "", {
-        channel: "direct",
-        proxyActive: Boolean(effectiveProxy.proxyUrl),
-      });
-      const message = error instanceof Error && /格式|至少填写|无效|验证/.test(error.message)
-        ? error.message
-        : classified.message;
+      const message = await formatSiteAccountError(error, /格式|至少填写|无效|验证/);
       const status = error instanceof Error && /格式|至少填写/.test(error.message) ? 400 : 502;
       return reply.code(status).send({ error: message });
     }
@@ -614,26 +632,24 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
   });
   app.post<{ Params: { site: string } }>("/api/admin/site-accounts/:site/verify", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
+    clearWindowsProxyCache();
     const site = request.params.site;
     if (!isSiteAccountKey(site)) return reply.code(400).send({ error: "不支持的站点" });
+    if (isUnsupportedSiteId(site)) return reply.code(400).send({ error: "该站点暂不支持" });
     const store = await readSiteAccounts(dataDir).catch(() => ({ version: 1 as const }));
     try {
       await verifySiteCredential(site, store);
       await recordSiteVerification(dataDir, site, true, null);
       return { ok: true, ...(await buildSiteAccountsPayload()) };
     } catch (error) {
-      const effectiveProxy = await resolveEffectiveProxy(dataDir).catch(() => ({ proxyUrl: null }));
-      const classified = classifyDownloadError(error, "", {
-        channel: "direct",
-        proxyActive: Boolean(effectiveProxy.proxyUrl),
-      });
-      const message = error instanceof Error && /尚未配置|校验/.test(error.message) ? error.message : classified.message;
+      const message = await formatSiteAccountError(error, /尚未配置|校验/);
       await recordSiteVerification(dataDir, site, false, message);
       return reply.code(502).send({ ok: false, error: message, ...(await buildSiteAccountsPayload()) });
     }
   });
   app.post<{ Body: { source?: string } }>("/api/admin/site-accounts/verify-download", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
+    clearWindowsProxyCache();
     const requested = request.body?.source;
     if (requested && requested !== "pixiv" && requested !== "danbooru" && requested !== "gelbooru") {
       return reply.code(400).send({ error: "不支持的检测站点" });
@@ -763,19 +779,37 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
     if (!(await requireAdmin(request, reply))) return;
     const site = typeof request.body?.site === "string" ? request.body.site.toLowerCase() : "";
     const rawUrl = typeof request.body?.url === "string" ? request.body.url.trim() : "";
-    if (!site || !rawUrl) return reply.code(400).send({ error: "请提供站点和公开作品 URL" });
+    if (!site || !rawUrl) return reply.code(400).send({ error: "请提供站点和创作者主页或公开作品 URL" });
+    if (isUnsupportedSiteId(site)) return reply.code(400).send({ error: "该站点暂不支持" });
     let parsed: URL;
     try { parsed = new URL(rawUrl); } catch { return reply.code(400).send({ error: "URL 格式无效" }); }
     if (parsed.protocol !== "https:") return reply.code(400).send({ error: "仅支持 HTTPS URL" });
     const host = parsed.hostname.toLowerCase();
     const hostGroups: Record<string, string[]> = {
-      bluesky: ["bsky.app"], bilibili: ["bilibili.com", "www.bilibili.com", "space.bilibili.com"], behance: ["behance.net", "www.behance.net"],
-      artstation: ["artstation.com", "www.artstation.com"], instagram: ["instagram.com", "www.instagram.com"], pinterest: ["pinterest.com", "www.pinterest.com"],
+      x: ["x.com", "twitter.com"],
+      bluesky: ["bsky.app"], bilibili: ["bilibili.com", "www.bilibili.com", "space.bilibili.com"],
       tumblr: ["tumblr.com"], misskey: [], mastodon: [],
     };
     const allowed = hostGroups[site];
     const privateHost = host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || /^(127\.|10\.|192\.168\.|169\.254\.)/.test(host);
     if (!allowed || privateHost || !host.includes(".") || (allowed.length && !allowed.some((item) => host === item || host.endsWith(`.${item}`)))) return reply.code(400).send({ error: "URL 与站点不匹配" });
+    if (site === "x" || site === "misskey" || site === "mastodon" || site === "bluesky" || site === "bilibili") {
+      let normalized: string | null = null;
+      try {
+        normalized = normalizeProviderSource(site as PrimarySyncProvider, parsed.href);
+      } catch {
+        normalized = null;
+      }
+      if (normalized) {
+        try {
+          const result = await verifyCreatorHomepageSync(site, normalized);
+          return { site, url: normalized, ...result, checkedAt: new Date().toISOString() };
+        } catch (error) {
+          const classified = classifyDownloadError(error, error instanceof Error ? error.message : "", { channel: "direct" });
+          return reply.code(502).send({ site, url: normalized, ok: false, code: classified.code, error: error instanceof Error ? error.message : classified.message, advice: classified.action, checkedAt: new Date().toISOString() });
+        }
+      }
+    }
     try {
       const result = await verifyGalleryDlDownload(parsed.href);
       return { site, url: parsed.href, ...result, checkedAt: new Date().toISOString() };
@@ -786,7 +820,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
           return { site, url: parsed.href, ...result, checkedAt: new Date().toISOString() };
         } catch { /* report the original gallery-dl failure */ }
       }
-      if (site === "instagram" || site === "tumblr") {
+      if (site === "tumblr") {
         try {
           const result = await verifyOgImageDownload(parsed.href, dataDir);
           return { site, url: parsed.href, ...result, mode: "og:image-fallback", checkedAt: new Date().toISOString() };
@@ -807,10 +841,11 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
   });
   app.post<{ Body: { source?: string } }>("/api/admin/network-settings/check", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
+    clearWindowsProxyCache();
     const targets = {
       pixiv: { api: "https://www.pixiv.net/", media: "https://i.pximg.net/" },
-      danbooru: { api: "https://danbooru.donmai.us/", media: "https://images.donmai.us/" },
-      gelbooru: { api: "https://gelbooru.com/", media: "https://img3.gelbooru.com/" },
+      danbooru: { api: "https://danbooru.donmai.us/", media: "https://cdn.donmai.us/" },
+      gelbooru: { api: "https://gelbooru.com/", media: "https://img4.gelbooru.com/" },
     } as const;
     const source = request.body?.source;
     if (source && !Object.hasOwn(targets, source)) return reply.code(400).send({ error: "未知站点" });

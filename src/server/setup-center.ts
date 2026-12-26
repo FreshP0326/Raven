@@ -278,7 +278,7 @@ export async function computeSetupCenter(
 
   const [network, galleryDl, formatTools, storedAccounts] = await Promise.all([
     readNetworkSettings(dataDir).catch(() => ({
-      proxyMode: "direct" as const,
+      proxyMode: "system" as const,
       proxyUrl: "",
       maxFileSizeBytes: 1024 * 1024 * 1024,
       downloads: 3,
@@ -343,10 +343,10 @@ export async function computeSetupCenter(
       network.proxyMode === "manual"
         ? `已启用手动代理（${network.proxyUrl}），并发 ${network.downloads}。`
         : network.proxyMode === "system"
-          ? `已启用系统代理模式，并发 ${network.downloads}。`
-          : hasNetworkFile
-            ? `直连模式（下载并发 ${network.downloads}，速率 ${network.requestsPerSecond}/秒）。`
-            : "当前使用默认直连模式；如需访问海外站点可切换系统或手动代理。",
+          ? hasNetworkFile
+            ? `已启用系统代理模式，并发 ${network.downloads}。`
+            : `默认跟随系统代理（无系统代理时自动直连），并发 ${network.downloads}。`
+          : `直连模式（下载并发 ${network.downloads}，速率 ${network.requestsPerSecond}/秒）。`,
       network.proxyMode !== "direct" || hasNetworkFile
         ? "ready"
         : goalSet.has("online-gallery") || goalSet.has("creator-sync")

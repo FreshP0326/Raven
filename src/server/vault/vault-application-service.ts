@@ -1649,9 +1649,9 @@ export class VaultApplicationService {
     return this.readMetadata((db) => readFeedPrefetchCandidates(db, provider, creatorIds));
   }
 
-  readKnownPixivArtworkIds(creatorId: string) {
+  readKnownPixivArtworkIds(creatorId: string, full = false) {
     this.assertRunning();
-    return this.readMetadata((db) => readKnownPixivArtworkIds(db, creatorId));
+    return this.readMetadata((db) => readKnownPixivArtworkIds(db, creatorId, full));
   }
 
   creatorSyncStatus(id: string) {
@@ -1764,10 +1764,10 @@ export class VaultApplicationService {
     if (workerError) throw workerError;
   }
 
-  findKnownCreatorSyncItems(creatorId: string, keys: readonly string[], md5s: readonly string[]) {
+  findKnownCreatorSyncItems(creatorId: string, keys: readonly string[], md5s: readonly string[], full = false) {
     this.assertRunning();
     return this.readMetadata(
-      (db) => findKnownSyncItems(db, creatorId, keys, md5s));
+      (db) => findKnownSyncItems(db, creatorId, keys, md5s, full));
   }
 
   async findCreatorPerceptualMatch(

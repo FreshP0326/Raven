@@ -24,7 +24,7 @@ type Props = {
   report: (e: unknown) => void;
   refresh: () => void;
   review: () => void;
-  sync: (ids: string[]) => void;
+  sync: (ids: string[], full?: boolean) => void;
   similar: (id: string) => void;
   removeGroup: (id: string, name: string) => void;
   remove: (kind: "creator" | "source", id: string, name: string) => void;
@@ -162,9 +162,20 @@ export function CreatorRows({
           继续同步
         </Row>
       ) : (
-        <Row icon={I.RefreshCw} disabled={!configured || !status} run={() => (resume ? control("resume") : sync([id]))}>
-          {resume ? (task?.state === "failed" ? "重试同步" : "继续同步") : topic ? "立即同步" : "立即同步作品"}
-        </Row>
+        <>
+          <Row icon={I.RefreshCw} disabled={!configured || !status} run={() => (resume ? control("resume") : sync([id]))}>
+            {resume ? (task?.state === "failed" ? "重试同步" : "继续同步") : topic ? "立即同步" : "立即同步作品"}
+          </Row>
+          {!active && !plan && !resume && (
+            <Row icon={I.Download} disabled={!configured || !status} run={() => {
+              if (window.confirm("手动全部同步将重新扫描该创作者的全部作品，并下载本地缺失的媒体（包括此前已删除的自动同步文件）。继续？")) {
+                sync([id], true);
+              }
+            }}>
+              全部同步（补全缺失）
+            </Row>
+          )}
+        </>
       )}
       {topic ? (
         <>

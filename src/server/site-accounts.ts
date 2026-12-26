@@ -3,12 +3,13 @@ import { execFile, spawn } from "node:child_process";
 import { mkdir, stat, readFile, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { isUnsupportedSiteId } from "./subscription.js";
 
 const execFileAsync = promisify(execFile);
 
 export type SiteAccountKey = "pixiv" | "danbooru" | "gelbooru" | "x" | "misskey" | "mastodon" | "bluesky" | "bilibili" | "behance" | "artstation" | "instagram" | "pinterest" | "tumblr";
 export type StorageProtection = "windows-dpapi" | "macos-keychain" | "linux-secret-service" | "local-keyfile";
-export type CapabilityState = "ready" | "needs-account" | "needs-tool" | "limited";
+export type CapabilityState = "ready" | "needs-account" | "needs-tool" | "limited" | "unsupported";
 
 export interface PixivAccountRecord {
   phpsessid?: string;
@@ -681,11 +682,11 @@ export function summarizeSiteAccounts(
         browse: "ready",
         favorites: pixivWeb ? "ready" : "needs-account",
         original: pixivWeb ? "ready" : "limited",
-        sync: !galleryDlAvailable ? "needs-tool" : pixivSync ? "ready" : "needs-account",
+        sync: pixivWeb || (galleryDlAvailable && pixivSync) ? "ready" : !galleryDlAvailable && pixivSync ? "needs-tool" : "needs-account",
       },
       lastVerifiedAt: store.pixiv?.lastVerifiedAt ?? null,
       lastError: store.pixiv?.lastError ?? null,
-      syncNote: "在线浏览和收藏使用 PHPSESSID；后台画师同步需要 gallery-dl 的 refresh-token。",
+      syncNote: "在线浏览、收藏与后台画师同步可使用 PHPSESSID；也可配置 gallery-dl refresh-token。",
     },
     {
       site: "danbooru",
@@ -740,11 +741,76 @@ export function summarizeSiteAccounts(
       },
       lastVerifiedAt: store.x?.lastVerifiedAt ?? null,
       lastError: store.x?.lastError ?? null,
-      syncNote: "仅用于画师订阅同步，保存的 Cookie 仅通过临时配置文件传给 gallery-dl。",
+      syncNote: "用于从 X 创作者主页同步图片（开启设置后可含视频），Cookie 仅通过临时配置传给 gallery-dl。",
     },
   ];
   for (const site of ["misskey", "mastodon", "bluesky", "bilibili", "behance", "artstation", "instagram", "pinterest", "tumblr"] as const) {
     const record = store.generic?.[site as Exclude<SiteAccountKey, "pixiv" | "danbooru" | "gelbooru" | "x">];
+    if (isUnsupportedSiteId(site)) {
+      summaries.push({
+        site,
+        label: SITE_ACCOUNT_LABELS[site],
+        configured: Boolean(record?.credential),
+        maskedIdentity: record?.credential ? maskToken(record.credential) : null,
+        capabilities: { browse: "unsupported", favorites: "unsupported", original: "unsupported", sync: "unsupported" },
+        lastVerifiedAt: record?.lastVerifiedAt ?? null,
+        lastError: record?.lastError ?? null,
+        syncNote: "暂不支持作为同步源，后续版本再评估支持。",
+      });
+      continue;
+    }
+    if (site === "misskey") {
+      summaries.push({
+        site,
+        label: SITE_ACCOUNT_LABELS[site],
+        configured: Boolean(record?.credential),
+        maskedIdentity: record?.credential ? maskToken(record.credential) : null,
+        capabilities: { browse: "limited", favorites: "limited", original: "ready", sync: "ready" },
+        lastVerifiedAt: record?.lastVerifiedAt ?? null,
+        lastError: record?.lastError ?? null,
+        syncNote: "支持公开创作者主页同步（默认仅图片，设置允许时含视频）；访问令牌为可选，用于受限实例。",
+      });
+      continue;
+    }
+    if (site === "mastodon") {
+      summaries.push({
+        site,
+        label: SITE_ACCOUNT_LABELS[site],
+        configured: Boolean(record?.credential),
+        maskedIdentity: record?.credential ? maskToken(record.credential) : null,
+        capabilities: { browse: "limited", favorites: "limited", original: "ready", sync: "ready" },
+        lastVerifiedAt: record?.lastVerifiedAt ?? null,
+        lastError: record?.lastError ?? null,
+        syncNote: "支持公开创作者主页同步（默认仅图片，设置允许时含视频）；访问令牌为可选，用于需登录实例。",
+      });
+      continue;
+    }
+    if (site === "bluesky") {
+      summaries.push({
+        site,
+        label: SITE_ACCOUNT_LABELS[site],
+        configured: Boolean(record?.credential),
+        maskedIdentity: record?.credential ? maskToken(record.credential) : null,
+        capabilities: { browse: "limited", favorites: "limited", original: "ready", sync: "ready" },
+        lastVerifiedAt: record?.lastVerifiedAt ?? null,
+        lastError: record?.lastError ?? null,
+        syncNote: "通过 Bluesky 公开接口同步创作者主页图片（设置允许时含视频），无需登录凭据。",
+      });
+      continue;
+    }
+    if (site === "bilibili") {
+      summaries.push({
+        site,
+        label: SITE_ACCOUNT_LABELS[site],
+        configured: Boolean(record?.credential),
+        maskedIdentity: record?.credential ? maskToken(record.credential) : null,
+        capabilities: { browse: "limited", favorites: "limited", original: "ready", sync: "ready" },
+        lastVerifiedAt: record?.lastVerifiedAt ?? null,
+        lastError: record?.lastError ?? null,
+        syncNote: "支持从 Bilibili 创作者主页同步动态图文（设置允许时可通过 yt-dlp 下载视频）；可选配置 Cookie 降低风控。",
+      });
+      continue;
+    }
     summaries.push({ site, label: SITE_ACCOUNT_LABELS[site], configured: Boolean(record?.credential), maskedIdentity: record?.credential ? maskToken(record.credential) : null, capabilities: { browse: "ready", favorites: record?.credential ? "ready" : "needs-account", original: "ready", sync: galleryDlAvailable && record?.credential ? "ready" : "limited" }, lastVerifiedAt: record?.lastVerifiedAt ?? null, lastError: record?.lastError ?? null, syncNote: "通过 gallery-dl 站点适配器访问，凭据保存在本机加密存储中。" });
   }
   return summaries;

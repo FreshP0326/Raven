@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowUp, ArrowDown } from "lucide-react";
-import { sites, type Provider, type Subscription } from "../../server/subscription";
+import { PRIMARY_SYNC_PROVIDERS, sites, type Provider, type Subscription } from "../../server/subscription";
 import { ToggleSwitch } from "./ToggleSwitch";
 import "./subscriptions.css";
 
@@ -18,7 +18,8 @@ export function SubscriptionPolicy({initial,busy,onSave,onReset,onChange,hideAct
   function update(next: Subscription) { setPolicy(next); onChange?.(next); }
   const {order,mode,review} = policy;
   const all = mode==="all";
-  const providers = [...order,...(Object.keys(sites) as Provider[]).filter(key=>!order.includes(key))];
+  const visibleProviders: Provider[] = order.includes("gallery") ? [...PRIMARY_SYNC_PROVIDERS, "gallery"] : [...PRIMARY_SYNC_PROVIDERS];
+  const providers = [...order,...visibleProviders.filter(key=>!order.includes(key))];
   function move(index:number, offset:number) {
     const next = [...order];
     next.splice(index+offset,0,...next.splice(index,1));

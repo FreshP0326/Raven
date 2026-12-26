@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { migrateCreatorBindings } from "./migrate-creator-bindings.js";
+import { parseCreatorHomepageUrl } from "../../subscription.js";
 import { CREATOR_DDL } from "./creators.js";
 import type Database from "better-sqlite3";
 import { classifyMediaType } from "../../media-types.js";
@@ -420,7 +421,7 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
       db.prepare("SELECT count(*) FROM pragma_table_info(?) WHERE pk>0").pluck().get(table) === 2);
     for (const table of legacy) db.exec(`ALTER TABLE ${table} RENAME TO ${table}_single`);
     const old = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='creator_sources'").pluck().get();
-    if (typeof old === "string" && !old.includes("'gallery'")) {
+    if (typeof old === "string" && !old.includes("'bilibili'")) {
       db.exec("ALTER TABLE creator_sources RENAME TO creator_sources_v1");
       db.exec(LIBRARY_DDL_SQL);
       db.exec("INSERT INTO creator_sources SELECT * FROM creator_sources_v1; DROP TABLE creator_sources_v1");
@@ -487,6 +488,108 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
     }
     if (!getMeta.get("native_creator_sources_v1") && migrateCreatorBindings(db)) {
       upsertMeta.run("native_creator_sources_v1", "1");
+    }
+    if (!getMeta.get("creator_social_providers_v1")) {
+      const migratedProvidersByCreator = new Map<string, Set<string>>();
+      const globalMigrated = new Set<string>();
+      const recordMigrated = (creatorId: string, provider: string) => {
+        globalMigrated.add(provider);
+        const set = migratedProvidersByCreator.get(creatorId) ?? new Set<string>();
+        set.add(provider);
+        migratedProvidersByCreator.set(creatorId, set);
+      };
+      const socialProviders = new Set(["x", "misskey", "mastodon", "bluesky", "bilibili"]);
+      const primaryRows = db.prepare("SELECT creator_id, tag, progress FROM creator_sources WHERE provider='gallery'").all() as Array<{ creator_id: string; tag: string; progress: string }>;
+      const updatePrimary = db.prepare("UPDATE creator_sources SET provider=?, tag=?, progress=? WHERE creator_id=?");
+      for (const row of primaryRows) {
+        const parsed = parseCreatorHomepageUrl(row.tag);
+        if (!parsed || !socialProviders.has(parsed.provider)) continue;
+        let nextProgress = row.progress;
+        try {
+          const obj = JSON.parse(row.progress) as Record<string, unknown>;
+          if (obj && typeof obj === "object" && obj.sourceSync && typeof obj.sourceSync === "object") {
+            const syncMap = obj.sourceSync as Record<string, unknown>;
+            if (syncMap.gallery && !syncMap[parsed.provider]) {
+              syncMap[parsed.provider] = syncMap.gallery;
+            }
+            nextProgress = JSON.stringify(obj);
+          }
+        } catch { /* keep raw progress */ }
+        updatePrimary.run(parsed.provider, parsed.tag, nextProgress, row.creator_id);
+        recordMigrated(row.creator_id, parsed.provider);
+      }
+
+      const extraRows = db.prepare("SELECT creator_id, tag, last_sync FROM creator_extra_sources WHERE provider='gallery'").all() as Array<{ creator_id: string; tag: string; last_sync: string | null }>;
+      const insertExtra = db.prepare("INSERT OR IGNORE INTO creator_extra_sources(creator_id,provider,tag,last_sync) VALUES (?,?,?,?)");
+      const deleteExtra = db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider='gallery' AND tag=?");
+      const readCursor = db.prepare("SELECT last_post_id FROM creator_extra_cursors WHERE creator_id=? AND provider='gallery' AND tag=?");
+      const insertCursor = db.prepare("INSERT OR IGNORE INTO creator_extra_cursors(creator_id,provider,tag,last_post_id) VALUES (?,?,?,?)");
+      const deleteCursor = db.prepare("DELETE FROM creator_extra_cursors WHERE creator_id=? AND provider='gallery' AND tag=?");
+      const healthRows = db.prepare("SELECT creator_id, tag, failures, state, reason, checked, elapsed, success, site FROM creator_source_health WHERE provider='gallery'").all() as Array<{
+        creator_id: string; tag: string; failures: number; state: string | null; reason: string | null; checked: number | null; elapsed: number | null; success: number | null; site: string | null;
+      }>;
+      const insertHealth = db.prepare("INSERT OR IGNORE INTO creator_source_health(creator_id,provider,tag,failures,state,reason,checked,elapsed,success,site) VALUES (?,?,?,?,?,?,?,?,?,?)");
+      const deleteHealth = db.prepare("DELETE FROM creator_source_health WHERE creator_id=? AND provider='gallery' AND tag=?");
+
+      for (const row of extraRows) {
+        const parsed = parseCreatorHomepageUrl(row.tag);
+        if (!parsed || !socialProviders.has(parsed.provider)) continue;
+        insertExtra.run(row.creator_id, parsed.provider, parsed.tag, row.last_sync);
+        deleteExtra.run(row.creator_id, row.tag);
+        const cursor = readCursor.pluck().get(row.creator_id, row.tag) as string | null | undefined;
+        if (cursor !== undefined) {
+          insertCursor.run(row.creator_id, parsed.provider, parsed.tag, cursor);
+          deleteCursor.run(row.creator_id, row.tag);
+        }
+        recordMigrated(row.creator_id, parsed.provider);
+      }
+      for (const row of healthRows) {
+        const parsed = parseCreatorHomepageUrl(row.tag);
+        if (!parsed || !socialProviders.has(parsed.provider)) continue;
+        insertHealth.run(row.creator_id, parsed.provider, parsed.tag, row.failures, row.state, row.reason, row.checked, row.elapsed, row.success, row.site);
+        deleteHealth.run(row.creator_id, row.tag);
+      }
+
+      const remainingGallery = new Set<string>(
+        db.prepare("SELECT creator_id FROM creator_sources WHERE provider='gallery' UNION SELECT creator_id FROM creator_extra_sources WHERE provider='gallery'").pluck().all() as string[],
+      );
+      const expandOrder = (order: string[], additions: readonly string[], keepGallery: boolean): string[] => {
+        if (!order.includes("gallery") || additions.length === 0) return order;
+        const next: string[] = [];
+        for (const item of order) {
+          if (item === "gallery") {
+            for (const add of additions) if (!next.includes(add)) next.push(add);
+            if (keepGallery && !next.includes("gallery")) next.push("gallery");
+          } else if (!next.includes(item)) {
+            next.push(item);
+          }
+        }
+        return next;
+      };
+      const subRows = db.prepare("SELECT creator_id, policy FROM creator_subscription").all() as Array<{ creator_id: string; policy: string }>;
+      const updateSub = db.prepare("UPDATE creator_subscription SET policy=? WHERE creator_id=?");
+      for (const row of subRows) {
+        const adds = [...(migratedProvidersByCreator.get(row.creator_id) ?? [])];
+        if (!adds.length) continue;
+        try {
+          const policy = JSON.parse(row.policy) as { order?: string[] };
+          if (Array.isArray(policy.order) && policy.order.includes("gallery")) {
+            policy.order = expandOrder(policy.order, adds, remainingGallery.has(row.creator_id));
+            updateSub.run(JSON.stringify(policy), row.creator_id);
+          }
+        } catch { /* ignore malformed policy */ }
+      }
+      const globalRaw = getMeta.get("creator_sync_policy") as { value: string } | undefined;
+      if (globalRaw && globalMigrated.size > 0) {
+        try {
+          const policy = JSON.parse(globalRaw.value) as { subscription?: { order?: string[] } };
+          if (policy.subscription && Array.isArray(policy.subscription.order) && policy.subscription.order.includes("gallery")) {
+            policy.subscription.order = expandOrder(policy.subscription.order, [...globalMigrated], remainingGallery.size > 0);
+            db.prepare("UPDATE meta SET value=? WHERE key='creator_sync_policy'").run(JSON.stringify(policy));
+          }
+        } catch { /* ignore malformed global policy */ }
+      }
+      upsertMeta.run("creator_social_providers_v1", "1");
     }
     // Existing Vaults keep their cache rows, but the metadata must announce the
     // algorithm currently used by readers so versioned derived data can refresh.

@@ -78,7 +78,7 @@ export function migrateCreatorBindings(db: Database.Database) {
     const ids = pixiv.all(id).map(String);
     if (ids.length) accounts.set("pixiv", ids);
     const social = s.externalUrls?.filter(url => /^https:\/\/(?:www\.)?(?:x|twitter)\.com\/\w{1,15}\/?$/i.test(url));
-    if (social?.length === 1) accounts.set("gallery", social);
+    if (social?.length === 1) accounts.set("x", [social[0].replace(/^https:\/\/(?:www\.)?twitter\.com\//i, "https://x.com/").toLowerCase().replace(/\/$/, "")]);
     if (s.download?.strategy === "custom" && s.download.customUrl && URL.canParse(s.download.customUrl)) {
       const url = new URL(s.download.customUrl);
       const tags = url.searchParams.get("tags");

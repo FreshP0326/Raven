@@ -3,11 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  clearNetworkSettingsCache,
+  clearWindowsProxyCache,
   networkFetch,
   parseGnomeProxySettings,
   parseKdeProxyConfig,
   parseMacOsScutilProxy,
   readNetworkSettings,
+  resolveEffectiveProxy,
   saveNetworkSettings,
   stageImage,
 } from "../src/server/network-settings.js";
@@ -23,6 +26,9 @@ async function directory() {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  clearNetworkSettingsCache();
+  clearWindowsProxyCache();
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
 
@@ -30,13 +36,56 @@ describe("network settings", () => {
   it("uses safe defaults and persists validated limits without credentials", async () => {
     const dataDir = await directory();
     expect(await readNetworkSettings(dataDir)).toEqual({
-      proxyMode: "direct", proxyUrl: "", maxFileSizeBytes: 1024 * 1024 * 1024, downloads: 3, requestsPerSecond: 2,
+      proxyMode: "system", proxyUrl: "", maxFileSizeBytes: 1024 * 1024 * 1024, downloads: 3, requestsPerSecond: 2,
     });
     const saved = await saveNetworkSettings(dataDir, {
       proxyMode: "manual", proxyUrl: "http://127.0.0.1:7890", maxFileSizeBytes: 4 * 1024 * 1024 * 1024, downloads: 4, requestsPerSecond: 3,
     });
     expect(await readNetworkSettings(dataDir)).toEqual(saved);
     expect(await readFile(join(dataDir, "network-settings.json"), "utf8")).not.toContain("password");
+  });
+
+  it("resolves effective proxy across direct, manual, and system modes", async () => {
+    const dataDir = await directory();
+    for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
+      vi.stubEnv(key, "");
+    }
+
+    vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7890");
+    await saveNetworkSettings(dataDir, {
+      proxyMode: "direct", proxyUrl: "", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2,
+    });
+    expect(await resolveEffectiveProxy(dataDir)).toEqual({ mode: "direct", proxyUrl: null, source: "direct" });
+
+    await saveNetworkSettings(dataDir, {
+      proxyMode: "manual", proxyUrl: "http://127.0.0.1:8888", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2,
+    });
+    expect(await resolveEffectiveProxy(dataDir)).toEqual({ mode: "manual", proxyUrl: "http://127.0.0.1:8888", source: "manual" });
+
+    await saveNetworkSettings(dataDir, {
+      proxyMode: "system", proxyUrl: "", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2,
+    });
+    expect(await resolveEffectiveProxy(dataDir)).toEqual({ mode: "system", proxyUrl: "http://127.0.0.1:7890", source: "env" });
+
+    vi.stubEnv("HTTPS_PROXY", "127.0.0.1:7891");
+    expect(await resolveEffectiveProxy(dataDir)).toEqual({ mode: "system", proxyUrl: "http://127.0.0.1:7891", source: "env" });
+
+    vi.stubEnv("HTTPS_PROXY", "");
+    vi.stubEnv("ALL_PROXY", "socks5://127.0.0.1:1080");
+    expect(await resolveEffectiveProxy(dataDir)).toEqual({ mode: "system", proxyUrl: "socks5://127.0.0.1:1080", source: "env" });
+  });
+
+  it("uses stubbed global fetch in system proxy mode even when HTTPS_PROXY is set", async () => {
+    const dataDir = await directory();
+    vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7890");
+    await saveNetworkSettings(dataDir, {
+      proxyMode: "system", proxyUrl: "", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 10,
+    });
+    const fetchMock = vi.fn(async () => new Response("ok", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const response = await networkFetch("https://example.test/system", {}, dataDir);
+    expect(await response.text()).toBe("ok");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it.each([

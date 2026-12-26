@@ -32,7 +32,7 @@ export type SystemProxySource = "windows-system" | "macos-system" | "linux-syste
 export type SystemProxyInfo = { url: string; source: SystemProxySource };
 
 const defaults: NetworkSettings = {
-  proxyMode: "direct",
+  proxyMode: "system",
   proxyUrl: "",
   maxFileSizeBytes: 1024 * 1024 * 1024,
   downloads: 3,
@@ -44,7 +44,7 @@ const DISPATCHER_CONNECTIONS = 64;
 const MAX_DISPATCHER_POOL = 16;
 const NETWORK_SETTINGS_TTL_MS = 2_000;
 const dispatcherPool = new Map<string, ProxyAgent | Agent>();
-let systemProxyAgent: EnvHttpProxyAgent | undefined;
+let systemProxyAgent: { key: string; agent: EnvHttpProxyAgent } | undefined;
 let directAgent: Agent | undefined;
 let activeRequests = 0;
 let nextRequestAt = 0;
@@ -281,14 +281,58 @@ export async function readWindowsSystemProxy(): Promise<string | null> {
   }
 }
 
+interface EnvProxyCandidate {
+  raw: string;
+  normalized: string | null;
+  isHttpOnlyEnv: boolean;
+  envKey: string;
+}
+
+function readEnvProxyCandidate(): EnvProxyCandidate | null {
+  const httpsEnv = (process.env.HTTPS_PROXY || process.env.https_proxy || "").trim();
+  const httpEnv = (process.env.HTTP_PROXY || process.env.http_proxy || "").trim();
+  const allEnv = (process.env.ALL_PROXY || process.env.all_proxy || "").trim();
+  const raw = httpsEnv || httpEnv || allEnv;
+  if (!raw) return null;
+  const isHttpScheme = (value: string) => /^https?:\/\//i.test(value);
+  const hasHttpOrHttps = Boolean(httpsEnv || httpEnv);
+  const isHttpOnlyEnv =
+    hasHttpOrHttps &&
+    (!httpsEnv || isHttpScheme(httpsEnv)) &&
+    (!httpEnv || isHttpScheme(httpEnv));
+  const noProxy = (process.env.NO_PROXY || process.env.no_proxy || "").trim();
+  return {
+    raw,
+    normalized: normalizeProxyCandidate(raw),
+    isHttpOnlyEnv,
+    envKey: [httpsEnv, httpEnv, noProxy].join("\0"),
+  };
+}
+
+function getEnvHttpProxyAgent(envKey: string): EnvHttpProxyAgent {
+  if (systemProxyAgent && systemProxyAgent.key === envKey) {
+    return systemProxyAgent.agent;
+  }
+  if (systemProxyAgent) {
+    void systemProxyAgent.agent.close();
+  }
+  const agent = new EnvHttpProxyAgent({
+    connections: DISPATCHER_CONNECTIONS,
+    keepAliveTimeout: 30_000,
+    keepAliveMaxTimeout: 60_000,
+    allowH2: true,
+  });
+  systemProxyAgent = { key: envKey, agent };
+  return agent;
+}
+
 export async function resolveEffectiveProxy(dataDir: string, preloaded?: NetworkSettings): Promise<EffectiveProxy> {
   const settings = preloaded ?? await readNetworkSettings(dataDir);
   if (settings.proxyMode === "direct") return { mode: "direct", proxyUrl: null, source: "direct" };
   if (settings.proxyMode === "manual") return { mode: "manual", proxyUrl: settings.proxyUrl, source: "manual" };
-  const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || process.env.ALL_PROXY || process.env.all_proxy;
-  if (envProxy?.trim()) {
-    const normalized = normalizeProxyCandidate(envProxy);
-    return { mode: "system", proxyUrl: normalized ?? envProxy.trim(), source: "env" };
+  const envCandidate = readEnvProxyCandidate();
+  if (envCandidate) {
+    return { mode: "system", proxyUrl: envCandidate.normalized ?? envCandidate.raw, source: "env" };
   }
   const systemProxy = await readSystemProxy();
   if (systemProxy) return { mode: "system", proxyUrl: systemProxy.url, source: systemProxy.source };
@@ -351,7 +395,7 @@ function validate(value: unknown): NetworkSettings {
   if (!value || typeof value !== "object") throw new Error("网络设置无效");
   const candidate = value as Partial<NetworkSettings>;
   const url = typeof candidate.proxyUrl === "string" ? candidate.proxyUrl.trim() : "";
-  const proxyMode: ProxyMode = candidate.proxyMode === undefined ? (url ? "manual" : "direct") : candidate.proxyMode as ProxyMode;
+  const proxyMode: ProxyMode = candidate.proxyMode === undefined ? (url ? "manual" : "system") : candidate.proxyMode as ProxyMode;
   if (proxyMode !== "direct" && proxyMode !== "system" && proxyMode !== "manual") throw new Error("代理模式无效");
   if (url) {
     let parsed: URL;
@@ -434,34 +478,28 @@ export async function rawProxiedFetch(
     const timeout = AbortSignal.timeout(opts.timeoutMs);
     init = { ...init, signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout };
   }
+  if (globalThis.fetch !== originalGlobalFetch) {
+    return fetch(input, init);
+  }
   if (opts?.overrideProxy) {
     return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(opts.overrideProxy) } as UndiciRequestInit) as unknown as Response;
   }
   if (settings.proxyMode === "direct") {
-    if (globalThis.fetch === originalGlobalFetch) {
-      return proxyFetch(input, { ...init, dispatcher: getDirectDispatcher() } as UndiciRequestInit) as unknown as Response;
-    }
-    return fetch(input, init);
+    return proxyFetch(input, { ...init, dispatcher: getDirectDispatcher() } as UndiciRequestInit) as unknown as Response;
   }
   if (settings.proxyMode === "system") {
-    const hasEnvProxy = Boolean(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || process.env.ALL_PROXY || process.env.all_proxy);
-    if (hasEnvProxy) {
-      systemProxyAgent ??= new EnvHttpProxyAgent({
-        connections: DISPATCHER_CONNECTIONS,
-        keepAliveTimeout: 30_000,
-        keepAliveMaxTimeout: 60_000,
-        allowH2: true,
-      });
-      return proxyFetch(input, { ...init, dispatcher: systemProxyAgent } as UndiciRequestInit) as unknown as Response;
+    const envCandidate = readEnvProxyCandidate();
+    if (envCandidate?.isHttpOnlyEnv) {
+      return proxyFetch(input, { ...init, dispatcher: getEnvHttpProxyAgent(envCandidate.envKey) } as UndiciRequestInit) as unknown as Response;
+    }
+    if (envCandidate?.normalized) {
+      return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(envCandidate.normalized) } as UndiciRequestInit) as unknown as Response;
     }
     const systemProxy = await readSystemProxy();
     if (systemProxy) {
       return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(systemProxy.url) } as UndiciRequestInit) as unknown as Response;
     }
-    if (globalThis.fetch === originalGlobalFetch) {
-      return proxyFetch(input, { ...init, dispatcher: getDirectDispatcher() } as UndiciRequestInit) as unknown as Response;
-    }
-    return fetch(input, init);
+    return proxyFetch(input, { ...init, dispatcher: getDirectDispatcher() } as UndiciRequestInit) as unknown as Response;
   }
   return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(settings.proxyUrl) } as UndiciRequestInit) as unknown as Response;
 }

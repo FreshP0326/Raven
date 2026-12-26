@@ -401,7 +401,7 @@ export class CreatorSync {
   ): Promise<ScanState & { postCount?: number }> {
     signal.throwIfAborted();
     const key = scanKey(source);
-    const signature = JSON.stringify([binding.sourceVersion, binding.policy, full, source]);
+    const signature = JSON.stringify([binding.sourceVersion, binding.policy, full, Boolean(settings.includeVideos), source]);
     const saved = await vault.creatorScan(creatorId, key);
     const state: ScanState = saved?.signature === signature ? saved
       : { signature, started, page: 0, scanned: 0, complete: false };
@@ -449,8 +449,8 @@ export class CreatorSync {
         (!state.maxId || BigInt(prefetched.maxId) > BigInt(state.maxId))) {
       state.maxId = prefetched.maxId;
     }
-    const knownPixivIds = !prefetched && source.provider === "pixiv" && !source.afterId
-      ? await vault.readKnownPixivArtworkIds(creatorId).catch(() => undefined)
+    const knownPixivIds = !full && !prefetched && source.provider === "pixiv" && !source.afterId
+      ? await vault.readKnownPixivArtworkIds(creatorId, false).catch(() => undefined)
       : undefined;
     try {
       const tail = prefetched?.posts ?? await this.gallery.enumerate(source, signal, settings,
@@ -965,6 +965,8 @@ export class CreatorSync {
         const postCounts: Record<string, number> = {};
         let lastError: unknown;
         const settings = await vault.creatorSettings();
+        const allowVideos = typeof binding.rules.includeVideos === "boolean" ? binding.rules.includeVideos : settings.includeVideos;
+        settings.includeVideos = allowVideos;
         if (internal?.recovery) {
           settings.scans = 1;
           settings.retries = 0;
@@ -1059,6 +1061,8 @@ export class CreatorSync {
       }
 
       const settings = await vault.creatorSettings();
+      const allowVideos = typeof binding.rules.includeVideos === "boolean" ? binding.rules.includeVideos : settings.includeVideos;
+      settings.includeVideos = allowVideos;
       const recovery = internal?.recovery;
       if (recovery) settings.retries = 0;
       let currentPlan: SyncPlan = saved;
@@ -1080,6 +1084,7 @@ export class CreatorSync {
             creatorId,
             remaining.map((p) => postKey(p)),
             remaining.map((p) => p.md5).filter(Boolean),
+            currentPlan.full,
           )
         : { knownKeys: new Set<string>(), knownMd5s: new Set<string>() };
 
@@ -1245,7 +1250,7 @@ export class CreatorSync {
                 key,
                 md5: post.md5,
                 aliases: post.aliases,
-                work: post.pages && post.pages > 1 ? { id: "pixiv:" + post.id, page: post.page ?? 0 } : undefined,
+                work: post.provider === "pixiv" && post.pages && post.pages > 1 ? { id: "pixiv:" + post.id, page: post.page ?? 0 } : undefined,
               };
             }
 
@@ -1267,7 +1272,7 @@ export class CreatorSync {
 
               const preDownloaded = galleryBatchFiles.get(post.id);
               if (preDownloaded) {
-                const info = await inspectDownload("", post, signal, preDownloaded);
+                const info = await inspectDownload("", post, signal, preDownloaded, settings);
                 filePath = info.path;
                 ext = info.ext;
                 md5 = info.md5;
@@ -1327,7 +1332,7 @@ export class CreatorSync {
                 } else {
                   cleanupDir = await mkdtemp(join(tmpdir(), "raven-creator-item-"));
                   await this.gallery.download(post, cleanupDir, signal, settings);
-                  const info = await inspectDownload(cleanupDir, post, signal);
+                  const info = await inspectDownload(cleanupDir, post, signal, undefined, settings);
                   filePath = info.path;
                   ext = info.ext;
                   md5 = info.md5;
@@ -1379,7 +1384,7 @@ export class CreatorSync {
                 key,
                 md5,
                 aliases: post.aliases,
-                work: post.pages && post.pages > 1 ? { id: "pixiv:" + post.id, page: post.page ?? 0 } : undefined,
+                work: post.provider === "pixiv" && post.pages && post.pages > 1 ? { id: "pixiv:" + post.id, page: post.page ?? 0 } : undefined,
                 name: key.replaceAll(":", "_"),
                 ext,
                 width: meta?.width ?? 0,

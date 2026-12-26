@@ -76,7 +76,7 @@ export function useCreatorSyncControls({ enabled, profileId, creatorId, tasksOpe
       }).catch(() => {});
     }, 1500) : undefined;
     try {
-      const options = action === "enqueue" ? { kind: "sync", targets: [creatorId] }
+      const options = action === "enqueue" ? { kind: "sync", targets: [creatorId], ...(full ? { full: true } : {}) }
         : action === "resume" ? { id: task?.id } : { planId: plan?.id, full };
       const result = await request(profileId, creatorId, action, options);
       notifySyncActivityChanged();
@@ -133,12 +133,19 @@ export function useCreatorSyncControls({ enabled, profileId, creatorId, tasksOpe
       <button onClick={() => void submit("start")}>{plan.total === plan.next ? "完成检查" : plan.next ? "继续同步" : "确认下载"}</button>
       <button onClick={() => void submit("discard")}>放弃计划</button>
     </>;
-    return <button title="在后台检查并下载作品" onClick={() => void submit("enqueue")}><RefreshCw size={14}/>立即同步</button>;
+    return <>
+      <button title="在后台检查并下载新作品（已删除的作品不会自动重新下载）" onClick={() => void submit("enqueue")}><RefreshCw size={14}/>立即同步</button>
+      <button title="手动全部同步：扫描该创作者全部作品并补全本地缺失的图片/媒体（含曾删除的自动同步文件）" onClick={() => {
+        if (window.confirm("手动全部同步将重新扫描该创作者的全部作品，并下载本地缺失的媒体（包括此前已删除的自动同步文件）。继续？")) {
+          void submit("enqueue", true);
+        }
+      }}><Download size={14}/>全部同步</button>
+    </>;
   }
 
   const history = enabled && state && !pending && !running && !plan && !task && <>
     <button title="先检查新作品，确认后下载" onClick={() => { onCloseSettings(); void submit("preview"); }}>检查更新</button>
-    <button title="检查历史作品，确认后下载" onClick={() => { onCloseSettings(); void submit("preview", true); }}><Download size={13}/>检查历史</button>
+    <button title="检查全部作品并补全缺失媒体，确认后下载" onClick={() => { onCloseSettings(); void submit("preview", true); }}><Download size={13}/>检查全部/补全缺失</button>
   </>;
   return { primary: primaryAction(), history, status };
 }

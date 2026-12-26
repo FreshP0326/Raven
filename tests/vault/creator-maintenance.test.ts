@@ -183,12 +183,12 @@ it("subscribes once, reviews social account changes, and applies renames automat
   expect(taskActivity(db,0).reviews).toBe(1);
   const initial=reviewInbox(db).changes[0];
   maintain(db,{action:"repair",entries:[{id,kind:initial.kind,message:initial.message,
-    accounts:{pixiv:["4321"],gallery:["https://x.com/wave"]}}]});
+    accounts:{pixiv:["4321"],x:["https://x.com/wave"]}}]});
   expect(maintenanceView(db).remote).toEqual([]);
   expect(taskActivity(db,0).reviews).toBe(0);
   const sources=()=>readSyncBinding(db,id,false).sources.map(s=>s.tag);
   expect(sources()).toEqual(["wave"]);
-  saveSubscription(db,id,{mode:"priority",order:["gelbooru","pixiv","gallery","danbooru"],review:false});
+  saveSubscription(db,id,{mode:"priority",order:["gelbooru","pixiv","x","danbooru"],review:false});
   expect(sources()).toEqual(["wave","4321","https://x.com/wave","wave"]);
   const migrated=[urls[0],"https://x.com/wave2"];
   saveFindings(db,probe(),[{kind:"urls",message:"migration",value:migrated},{kind:"rename",message:"rename",value:"wave2"}]);
@@ -239,21 +239,21 @@ it("reviews multiple accounts without enabling their sites and rechecks ownershi
   saveFindings(db,probe(),[{kind:"verifiedTag",message:"ok",value:"tide"},{kind:"urls",message:"init",value:urls}]);
   const initial=reviewInbox(db).changes[0];
   maintain(db,{action:"repair",entries:[{id,kind:initial.kind,message:initial.message,
-    accounts:{pixiv:["123"],gallery:["https://x.com/tide"]}}]});
+    accounts:{pixiv:["123"],x:["https://x.com/tide"]}}]});
   const value=[...urls,"https://www.pixiv.net/users/987","https://twitter.com/tide_alt"];
   saveFindings(db,probe(),[{kind:"urls",message:"change",value}]);
   const [change]=reviewInbox(db).changes;
   expect(change.accounts).toMatchObject([
     {provider:"pixiv",options:[{tag:"123",current:true},{tag:"987",current:false,owner:"Other"}]},
-    {provider:"gallery",options:[{tag:"https://x.com/tide",current:true},{tag:"https://x.com/tide_alt",current:false}]},
+    {provider:"x",options:[{tag:"https://x.com/tide",current:true},{tag:"https://x.com/tide_alt",current:false}]},
   ]);
   const repair=(pixiv:string[])=>maintain(db,{action:"repair",entries:[{...change,policy:undefined,
-    accounts:{pixiv,gallery:["https://x.com/tide","https://x.com/tide_alt"]}}]});
+    accounts:{pixiv,x:["https://x.com/tide","https://x.com/tide_alt"]}}]});
   expect(()=>repair(["123","987"])).toThrow("其他画师");
   expect(()=>repair(["999"])).toThrow("账号不可用");
   repair(["123"]);
   expect(readSyncBinding(db,id,false).sources.map(s=>s.provider)).toEqual(["gelbooru"]);
-  saveSubscription(db,id,{mode:"priority",order:["gallery"],review:false});
+  saveSubscription(db,id,{mode:"priority",order:["x"],review:false});
   expect(readSyncBinding(db,id,false).sources.map(s=>s.tag)).toEqual(["https://x.com/tide","https://x.com/tide_alt"]);
   saveFindings(db,probe(),[{kind:"urls",message:"repeat",value}]);
   expect(reviewInbox(db).changes).toHaveLength(0);
@@ -362,4 +362,16 @@ it("upgrades local legacy bindings once, preserving overrides, cursors and skipp
   initLibrarySchema(db);
   expect(listCreators(db).creators).toHaveLength(2);
   expect(readSyncBinding(db,id,false,true).sources.map(s=>s.tag)).toEqual(["alice"]);
+});
+
+it("migrates legacy gallery X sources into first-class x provider idempotently", () => {
+  const id = mutateCreator(db, { action: "create", name: "Social" });
+  db.prepare("DELETE FROM meta WHERE key='creator_social_providers_v1'").run();
+  db.prepare("INSERT INTO creator_sources VALUES (?,'gallery','https://twitter.com/SocialUser','{\"sourceSync\":{\"gallery\":{\"initialSyncCompleted\":true,\"lastSuccessfulSyncAt\":\"2026-01-01T00:00:00Z\"}}}')").run(id);
+  saveSubscription(db, id, { mode: "priority", order: ["gallery"], review: false });
+  initLibrarySchema(db);
+  initLibrarySchema(db);
+  const binding = readSyncBinding(db, id, false);
+  expect(binding.policy.order).toEqual(["x"]);
+  expect(binding.sources).toMatchObject([{ provider: "x", tag: "https://x.com/socialuser", after: "2026-01-01T00:00:00Z" }]);
 });

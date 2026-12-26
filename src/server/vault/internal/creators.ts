@@ -3,6 +3,11 @@ import type { Provider, Subscription } from "../../subscription.js";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 
+// Loaded dynamically because read-worker-process.ts runs creators.ts directly under Node 24 type stripping.
+const subSuffix = import.meta.url.endsWith(".ts") ? "ts" : "js";
+const { isUnsupportedSyncUrl, normalizeProviderSource, sites, UNSUPPORTED_SYNC_MESSAGE }: typeof import("../../subscription.js") =
+  await import(`../../subscription.${subSuffix}`);
+
 type Db = Database.Database;
 
 const AVATAR_SITE_ORDER: readonly AvatarSite[] = ["pixiv", "x", "fanbox", "bluesky", "misskey", "mastodon", "tumblr"];
@@ -247,10 +252,10 @@ export function collectCreatorAvatarAccountsFromDb(
   for (const row of db.prepare("SELECT provider, external_id FROM creator_identities WHERE creator_id=? AND provider='pixiv'").all(creatorId) as { provider: string; external_id: string }[]) {
     add(row.external_id, row.provider);
   }
-  for (const row of db.prepare("SELECT provider, tag FROM creator_sources WHERE creator_id=? AND provider IN ('pixiv','gallery')").all(creatorId) as { provider: string; tag: string }[]) {
+  for (const row of db.prepare("SELECT provider, tag FROM creator_sources WHERE creator_id=? AND provider IN ('pixiv','x','misskey','mastodon','bluesky','gallery')").all(creatorId) as { provider: string; tag: string }[]) {
     add(row.tag, row.provider);
   }
-  for (const row of db.prepare("SELECT provider, tag FROM creator_extra_sources WHERE creator_id=? AND provider IN ('pixiv','gallery') AND tag<>'' ORDER BY rowid").all(creatorId) as { provider: string; tag: string }[]) {
+  for (const row of db.prepare("SELECT provider, tag FROM creator_extra_sources WHERE creator_id=? AND provider IN ('pixiv','x','misskey','mastodon','bluesky','gallery') AND tag<>'' ORDER BY rowid").all(creatorId) as { provider: string; tag: string }[]) {
     add(row.tag, row.provider);
   }
   for (const url of parseUrlStrings(db.prepare("SELECT urls FROM creator_remote WHERE creator_id=?").pluck().get(creatorId))) add(url);
@@ -327,7 +332,7 @@ CREATE TABLE IF NOT EXISTS creator_image_signatures (
 CREATE INDEX IF NOT EXISTS creator_image_md5 ON creator_image_signatures(md5);
 CREATE TABLE IF NOT EXISTS creator_sources (
   creator_id TEXT PRIMARY KEY REFERENCES creators(id) ON DELETE CASCADE,
-  provider TEXT NOT NULL CHECK(provider IN ('gelbooru','danbooru','pixiv','gallery')),
+  provider TEXT NOT NULL CHECK(provider IN ('gelbooru','danbooru','pixiv','x','misskey','mastodon','bluesky','bilibili','gallery')),
   tag TEXT NOT NULL, progress TEXT NOT NULL DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS creator_extra_sources (
@@ -578,7 +583,7 @@ export function listCreators(db: Db) {
     LEFT JOIN folders_by_creator f ON f.creator_id=c.id
     LEFT JOIN groups_by_creator g ON g.creator_id=c.id ORDER BY c.name COLLATE NOCASE,c.id`).all() as {
       due:number|null; strategy:"priority"|"all"|null; review:number|null;
-      id:string; name:string; topic:number; accounts:string; extras:string; rules:string; hours:number|null; sync_error:string|null; provider:"gelbooru"|"danbooru"|"pixiv"|"gallery"|null; source_tag:string|null; aliases:string; favorite:number; subscribed:number; count:number; folders:string; memberships:string;
+      id:string; name:string; topic:number; accounts:string; extras:string; rules:string; hours:number|null; sync_error:string|null; provider:Provider|null; source_tag:string|null; aliases:string; favorite:number; subscribed:number; count:number; folders:string; memberships:string;
     }[];
   const avatars = resolveAllCreatorAvatarsFromDb(db);
   return {
@@ -587,7 +592,7 @@ export function listCreators(db: Db) {
     creators: rows.map(row => ({
       due:row.due, strategy:row.strategy, review:Boolean(row.review),
       id: row.id, name: row.name, topic:Boolean(row.topic), accounts:JSON.parse(row.accounts) as {provider:Provider;tag:string}[], extras:JSON.parse(row.extras) as Record<string,string>,
-      rules:JSON.parse(row.rules) as {ratings?:string[];includeTags?:string[];excludeTags?:string[];maxItems?:number;initialAfter?:string;convert?:string}, hours:row.hours, syncError:row.sync_error, provider:row.provider, sourceTag:row.source_tag, count: row.count, favorite: Boolean(row.favorite), subscribed: Boolean(row.subscribed),
+      rules:JSON.parse(row.rules) as {ratings?:string[];includeTags?:string[];excludeTags?:string[];maxItems?:number;initialAfter?:string;convert?:string;includeVideos?:boolean}, hours:row.hours, syncError:row.sync_error, provider:row.provider, sourceTag:row.source_tag, count: row.count, favorite: Boolean(row.favorite), subscribed: Boolean(row.subscribed),
       aliases: JSON.parse(row.aliases) as string[], folderIds: JSON.parse(row.folders) as string[],
       groups: JSON.parse(row.memberships) as string[],
       avatar: avatars.get(row.id) ?? null,
@@ -598,6 +603,7 @@ export function listCreators(db: Db) {
 
 /** This server runs gallery-dl with local account settings. Only the device owner can add custom hosts. */
 export function validateGalleryUrl(value:string) {
+  if (isUnsupportedSyncUrl(value)) throw new CreatorInputError(UNSUPPORTED_SYNC_MESSAGE);
   const hosts=(process.env.RAVEN_GALLERY_HOSTS ?? "").split(",").map(h=>h.trim().toLowerCase());
   let url:URL;
   try { url=new URL(value); } catch { throw new CreatorInputError("需要完整的 HTTPS 来源地址"); }
@@ -773,57 +779,66 @@ export function mutateCreator(db: Db, input: Record<string, unknown>) {
     }
     case "preferences": {
       if (db.prepare("SELECT 1 FROM creator_sync_jobs WHERE creator_id=?").get(id)) throw new CreatorInputError("请先处理当前同步计划");
-      const {ratings,includeTags,excludeTags,maxItems,initialAfter,convert}=input;
+      const {ratings,includeTags,excludeTags,maxItems,initialAfter,convert,includeVideos}=input;
       for(const list of [ratings,includeTags,excludeTags]) {
         if(!Array.isArray(list) || list.length>200 || !list.every(v=>typeof v==="string" && v.length<=200))
           throw new CreatorInputError("标签或分级无效");
       }
       if(typeof maxItems!=="number" || !Number.isInteger(maxItems) || maxItems<0 || maxItems>500 ||
         typeof initialAfter!=="string" || initialAfter && !Number.isFinite(Date.parse(initialAfter)) ||
-        typeof convert!=="string" || !["","inherit","webp","avif"].includes(convert)) throw new CreatorInputError("同步参数无效");
+        typeof convert!=="string" || !["","inherit","webp","avif"].includes(convert) ||
+        (includeVideos !== undefined && typeof includeVideos !== "boolean")) throw new CreatorInputError("同步参数无效");
       db.prepare("INSERT OR REPLACE INTO creator_preferences VALUES (?,?)")
-        .run(id,JSON.stringify({ratings,includeTags,excludeTags,maxItems,initialAfter,convert:convert==="inherit"?undefined:convert}));
+        .run(id,JSON.stringify({ratings,includeTags,excludeTags,maxItems,initialAfter,convert:convert==="inherit"?undefined:convert,includeVideos}));
       break;
     }
     case "schedule":
       setSchedule(db, id, input.hours);
       break;
     case "setSource": {
-      if (input.provider !== "gelbooru" && input.provider !== "danbooru" && input.provider !== "pixiv" && input.provider!=="gallery") throw new CreatorInputError("不支持的来源");
+      if (typeof input.provider !== "string" || !Object.hasOwn(sites, input.provider)) throw new CreatorInputError("不支持的来源");
+      const provider = input.provider as Provider;
       const primary=db.prepare("SELECT provider FROM creator_sources WHERE creator_id=?").pluck().get(id);
       if (db.prepare("SELECT 1 FROM creator_sync_jobs WHERE creator_id=?").get(id)) throw new CreatorInputError("请先完成或放弃当前计划");
       if (input.remove===true && typeof input.tag==="string") {
-        db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=? AND tag=?").run(id,input.provider,input.tag);
-        db.prepare("DELETE FROM creator_source_health WHERE creator_id=? AND provider=? AND tag=?").run(id,input.provider,input.tag);
+        db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=? AND tag=?").run(id,provider,input.tag);
+        db.prepare("DELETE FROM creator_source_health WHERE creator_id=? AND provider=? AND tag=?").run(id,provider,input.tag);
         break;
       }
-      if (!input.append) db.prepare("DELETE FROM creator_source_health WHERE creator_id=? AND provider=?").run(id,input.provider);
+      if (!input.append) db.prepare("DELETE FROM creator_source_health WHERE creator_id=? AND provider=?").run(id,provider);
       if(input.remove===true) {
-        db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=?").run(id,input.provider);
+        db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=?").run(id,provider);
         break;
       }
-      const tag = nameOf(input.tag);
-      db.prepare("DELETE FROM creator_source_health WHERE creator_id=? AND provider=? AND tag=?").run(id,input.provider,tag);
-      if(input.provider==="gallery")validateGalleryUrl(tag);
-      if (input.provider==="pixiv" && !/^\d+$/.test(tag) && !/^https:\/\/www\.pixiv\.net\/(?:user\/\d+\/series\/\d+|users\/\d+(?:\/(?:bookmarks\/artworks|artworks|illustrations|manga))?|tags\/[^?#]+\/artworks|artworks\/\d+)\/?$/.test(tag))
-        throw new CreatorInputError("请填写 Pixiv 用户 ID、作品、标签或收藏夹网址");
+      const rawTag = nameOf(input.tag);
+      let tag: string;
+      if (provider === "gallery") {
+        tag = validateGalleryUrl(rawTag);
+      } else {
+        try {
+          tag = normalizeProviderSource(provider, rawTag);
+        } catch (error) {
+          throw new CreatorInputError(error instanceof Error ? error.message : "来源标签或链接无效");
+        }
+      }
       if (/[\r\n\0]/.test(tag)) throw new CreatorInputError("标签无效");
-      if (input.append===true && primary===input.provider) {
+      db.prepare("DELETE FROM creator_source_health WHERE creator_id=? AND provider=? AND tag=?").run(id,provider,tag);
+      if (input.append===true && primary===provider) {
         db.prepare(`INSERT OR IGNORE INTO creator_extra_sources(creator_id,provider,tag,last_sync)
           SELECT creator_id,provider,tag,json_extract(progress,'$.sourceSync.'||provider||'.lastSuccessfulSyncAt')
           FROM creator_sources WHERE creator_id=? AND NOT EXISTS
-            (SELECT 1 FROM creator_extra_sources WHERE creator_id=? AND provider=?)`).run(id,id,input.provider);
+            (SELECT 1 FROM creator_extra_sources WHERE creator_id=? AND provider=?)`).run(id,id,provider);
       }
-      if(primary && (primary!==input.provider || input.append===true)) {
-        if (input.append===true) db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=? AND tag=''").run(id,input.provider);
-        else db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=? AND tag<>?").run(id,input.provider,tag);
-        db.prepare("INSERT OR IGNORE INTO creator_extra_sources(creator_id,provider,tag) VALUES (?,?,?)").run(id,input.provider,tag);
+      if(primary && (primary!==provider || input.append===true)) {
+        if (input.append===true) db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=? AND tag=''").run(id,provider);
+        else db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=? AND tag<>?").run(id,provider,tag);
+        db.prepare("INSERT OR IGNORE INTO creator_extra_sources(creator_id,provider,tag) VALUES (?,?,?)").run(id,provider,tag);
         break;
       }
-      db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=?").run(id,input.provider);
+      db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=?").run(id,provider);
       db.prepare(`INSERT INTO creator_sources(creator_id,provider,tag) VALUES (?,?,?)
         ON CONFLICT(creator_id) DO UPDATE SET provider=excluded.provider,tag=excluded.tag,progress='{}'
-        WHERE provider<>excluded.provider OR tag<>excluded.tag`).run(id,input.provider,tag);
+        WHERE provider<>excluded.provider OR tag<>excluded.tag`).run(id,provider,tag);
       break;
     }
     case "update":

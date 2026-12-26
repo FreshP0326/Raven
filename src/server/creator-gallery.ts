@@ -2,7 +2,7 @@ import { type SyncSettings, CreatorInputError, isRecord, validateGalleryUrl } fr
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { mkdtemp, readdir, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createReadStream, createWriteStream } from "node:fs";
 import { createHash } from "node:crypto";
@@ -12,7 +12,7 @@ import ipaddr from "ipaddr.js";
 import { rawProxiedFetch, readNetworkSettings, resolveEffectiveProxy, type NetworkSettings } from "./network-settings.js";
 import { getGalleryDlCredentials, readSiteAccounts, type GalleryDlCredentials } from "./site-accounts.js";
 import { bucketForUrl, syncRateLimiter } from "./sync-rate-limiter.js";
-import type { Provider } from "./subscription.js";
+import { isVideoGatedProvider, normalizeProviderSource, type Provider } from "./subscription.js";
 
 export type { Provider } from "./subscription.js";
 
@@ -162,8 +162,31 @@ export async function writeGalleryDlTempConfig(
     if (!record?.credential) continue;
     if (site === "misskey") extractor.misskey = { "access-token": record.credential };
     else if (site === "mastodon") extractor.mastodon = { "access-token": record.credential };
-    else if (site === "bluesky") extractor.bluesky = { username: record.credential };
-    else if (record.credential.includes("\t") || record.credential.includes("=")) cookieSources[site] = record.credential;
+    else if (site === "bluesky") {
+      // Never pass username without password, otherwise gallery-dl leaves public api.bsky.app and fails auth.
+      const sepIdx = record.credential.indexOf(":");
+      if (sepIdx > 0 && sepIdx < record.credential.length - 1) {
+        extractor.bluesky = {
+          username: record.credential.slice(0, sepIdx).trim(),
+          password: record.credential.slice(sepIdx + 1),
+        };
+      }
+    } else if (site === "bilibili") {
+      const trimmed = record.credential.trim();
+      if (trimmed.includes("\t")) cookieSources.bilibili = trimmed;
+      else if (trimmed.includes("=")) {
+        const expiry = Math.floor(Date.now() / 1000) + 86_400 * 30;
+        const lines = ["# Netscape HTTP Cookie File"];
+        for (const pair of trimmed.split(";")) {
+          const eq = pair.indexOf("=");
+          if (eq <= 0) continue;
+          const name = pair.slice(0, eq).trim();
+          const val = pair.slice(eq + 1).trim();
+          if (name && val) lines.push(`.bilibili.com\tTRUE\t/\tTRUE\t${expiry}\t${name}\t${val}`);
+        }
+        if (lines.length > 1) cookieSources.bilibili = lines.join("\n") + "\n";
+      }
+    } else if (record.credential.includes("\t") || record.credential.includes("=")) cookieSources[site] = record.credential;
   }
   const hasTwitter = Boolean(creds.x?.authToken && creds.x?.ct0);
   if (!Object.keys(extractor).length && !Object.keys(cookieSources).length && !hasTwitter) return null;
@@ -205,6 +228,9 @@ export type Post = {
   rating: string;
   tags: string[];
   mediaUrl?: string;
+  fallbackMediaUrl?: string;
+  mediaKind?: "image" | "video";
+  postUrl?: string;
   referer?: string;
   createdAt?: string;
 };
@@ -305,6 +331,45 @@ export function safeMediaUrl(provider: Provider, rawUrl: unknown, sourceUrl?: st
   if (provider === "pixiv") {
     return host === "i.pximg.net" || host === "s.pximg.net" || host.endsWith(".pximg.net") ? parsed.href : undefined;
   }
+  if (provider === "x") {
+    return host === "pbs.twimg.com" || host === "video.twimg.com" || host === "ton.twimg.com" || host === "abs.twimg.com" || host.endsWith(".twimg.com")
+      ? parsed.href
+      : undefined;
+  }
+  if (provider === "bilibili") {
+    return host.endsWith(".hdslb.com") || host.endsWith(".bilivideo.com") || host.endsWith(".akamaized.net")
+      ? parsed.href
+      : undefined;
+  }
+  if (provider === "bluesky") {
+    if (
+      host === "cdn.bsky.app" ||
+      host === "video.bsky.app" ||
+      host === "cdn.bsky.social" ||
+      host.endsWith(".bsky.app") ||
+      host.endsWith(".bsky.social") ||
+      host.endsWith(".bsky.network")
+    ) {
+      return parsed.href;
+    }
+    if (parsed.pathname === "/xrpc/com.atproto.sync.getBlob" && host.includes(".") && !ipaddr.isValid(host)) {
+      return parsed.href;
+    }
+    if (sourceUrl) {
+      try {
+        const sourceHost = new URL(sourceUrl).hostname.toLowerCase();
+        if (sourceHost && !isPrivateOrLocalHost(sourceHost) && !ipaddr.isValid(sourceHost) && (host === sourceHost || host.endsWith("." + sourceHost))) {
+          return parsed.href;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  }
+  if (provider === "misskey" || provider === "mastodon") {
+    return host.includes(".") && !ipaddr.isValid(host) ? parsed.href : undefined;
+  }
   if (
     GALLERY_CDN_EXACT_HOSTS.has(host) ||
     host.endsWith(".misskeyusercontent.jp") ||
@@ -367,8 +432,26 @@ export function decodeHtmlEntities(raw: string): string {
     .replaceAll("&#39;", "'");
 }
 
-export function postUrl({ provider, id, custom }: Post) {
+export function postUrl(post: Post) {
+  const { provider, id, custom } = post;
+  if (post.postUrl) {
+    let parsed: URL;
+    try { parsed = new URL(post.postUrl); } catch { throw new CreatorInputError("无效的作品地址"); }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || isPrivateOrLocalHost(parsed.hostname)) {
+      throw new CreatorInputError("无效的作品地址");
+    }
+    return parsed.href;
+  }
   if (provider === "gallery" && custom) return validateGalleryUrl(custom.url);
+  if (provider === "x") {
+    if (!/^\d+$/.test(id)) throw new CreatorInputError("无效的推文编号");
+    return "https://x.com/i/web/status/" + id;
+  }
+  if (provider === "bilibili") {
+    if (/^BV[A-Za-z0-9]+$/i.test(id)) return "https://www.bilibili.com/video/" + id;
+    if (/^\d+$/.test(id)) return "https://www.bilibili.com/opus/" + id;
+    throw new CreatorInputError("无效的 Bilibili 作品编号");
+  }
   if (!/^\d+$/.test(id)) throw new CreatorInputError("无效的作品编号");
   if (provider === "pixiv") return "https://www.pixiv.net/artworks/" + id;
   return provider === "gelbooru" ? "https://gelbooru.com/index.php?page=post&s=view&id=" + id
@@ -619,6 +702,26 @@ function normalizeDanbooruRating(raw: unknown): string {
   return val || "g";
 }
 
+function pickDanbooruMedia(row: Record<string, unknown>): { mediaUrl: string; md5: string } | undefined {
+  const fileUrl = safeMediaUrl("danbooru", row.file_url);
+  const largeUrl = safeMediaUrl("danbooru", row.large_file_url);
+  const unsupportedExt = (u: string) => {
+    try { return /\.(?:zip|swf|ugoira)$/i.test(new URL(u).pathname); } catch { return true; }
+  };
+  const supportedExt = (u: string) => {
+    try { return /\.(?:jpe?g|png|gif|webp|avif|mp4|webm)$/i.test(new URL(u).pathname); } catch { return false; }
+  };
+  const rawMd5 = typeof row.md5 === "string" && /^[a-f0-9]{32}$/i.test(row.md5) ? row.md5.toLowerCase() : "";
+  if (fileUrl && !unsupportedExt(fileUrl)) {
+    return { mediaUrl: fileUrl, md5: rawMd5 };
+  }
+  if (largeUrl && supportedExt(largeUrl)) {
+    // large_file_url for ugoira is a transcoded webm whose hash differs from the original zip md5.
+    return { mediaUrl: largeUrl, md5: fileUrl && unsupportedExt(fileUrl) ? "" : rawMd5 };
+  }
+  return undefined;
+}
+
 function parseDanbooruRows(rows: unknown[], cutoffMs: number | null, afterId: bigint | null): {
   posts: Post[];
   minId: bigint | null;
@@ -646,17 +749,16 @@ function parseDanbooruRows(rows: unknown[], cutoffMs: number | null, afterId: bi
       }
     }
     if (row.is_deleted === true) continue;
-    const mediaUrl = safeMediaUrl("danbooru", row.file_url) ?? safeMediaUrl("danbooru", row.large_file_url);
-    if (!mediaUrl) continue;
-    const rawMd5 = typeof row.md5 === "string" ? row.md5 : "";
+    const picked = pickDanbooruMedia(row);
+    if (!picked) continue;
     const tagString = typeof row.tag_string === "string" ? row.tag_string : "";
     posts.push({
       provider: "danbooru",
       id: rawId,
-      md5: /^[a-f0-9]{32}$/i.test(rawMd5) ? rawMd5.toLowerCase() : "",
+      md5: picked.md5,
       rating: normalizeDanbooruRating(row.rating),
       tags: tagString.split(/\s+/).filter(Boolean),
-      mediaUrl,
+      mediaUrl: picked.mediaUrl,
       ...(createdAt ? { createdAt } : {}),
     });
   }
@@ -897,8 +999,8 @@ export async function enumerateDanbooruFeed(
         if (page === 0 && (topId === null || idBig > topId)) topId = idBig;
         if (pageMinId === null || idBig < pageMinId) pageMinId = idBig;
         if (row.is_deleted === true) continue;
-        const mediaUrl = safeMediaUrl("danbooru", row.file_url) ?? safeMediaUrl("danbooru", row.large_file_url);
-        if (!mediaUrl) continue;
+        const picked = pickDanbooruMedia(row);
+        if (!picked) continue;
         const artistRaw = typeof row.tag_string_artist === "string" && row.tag_string_artist.trim()
           ? row.tag_string_artist
           : typeof row.tag_string === "string"
@@ -915,16 +1017,15 @@ export async function enumerateDanbooruFeed(
           }
         }
         if (matchedTargets.size === 0) continue;
-        const rawMd5 = typeof row.md5 === "string" ? row.md5 : "";
         const tagString = typeof row.tag_string === "string" ? row.tag_string : "";
         const createdAt = typeof row.created_at === "string" ? row.created_at : undefined;
         const post: Post = {
           provider: "danbooru",
           id: rawId,
-          md5: /^[a-f0-9]{32}$/i.test(rawMd5) ? rawMd5.toLowerCase() : "",
+          md5: picked.md5,
           rating: normalizeDanbooruRating(row.rating),
           tags: tagString.split(/\s+/).filter(Boolean),
-          mediaUrl,
+          mediaUrl: picked.mediaUrl,
           ...(createdAt ? { createdAt } : {}),
         };
         for (const target of matchedTargets) {
@@ -1081,8 +1182,8 @@ export async function enumerateDanbooruFeed(
             if (page === 0 && (topId === null || idBig > topId)) topId = idBig;
             if (pageMinId === null || idBig < pageMinId) pageMinId = idBig;
             if (row.is_deleted === true) continue;
-            const mediaUrl = safeMediaUrl("danbooru", row.file_url) ?? safeMediaUrl("danbooru", row.large_file_url);
-            if (!mediaUrl) continue;
+            const picked = pickDanbooruMedia(row);
+            if (!picked) continue;
             const artistRaw = typeof row.tag_string_artist === "string" && row.tag_string_artist.trim()
               ? row.tag_string_artist
               : typeof row.tag_string === "string"
@@ -1099,16 +1200,15 @@ export async function enumerateDanbooruFeed(
               }
             }
             if (matchedTargets.size === 0) continue;
-            const rawMd5 = typeof row.md5 === "string" ? row.md5 : "";
             const tagString = typeof row.tag_string === "string" ? row.tag_string : "";
             const createdAt = typeof row.created_at === "string" ? row.created_at : undefined;
             const post: Post = {
               provider: "danbooru",
               id: rawId,
-              md5: /^[a-f0-9]{32}$/i.test(rawMd5) ? rawMd5.toLowerCase() : "",
+              md5: picked.md5,
               rating: normalizeDanbooruRating(row.rating),
               tags: tagString.split(/\s+/).filter(Boolean),
-              mediaUrl,
+              mediaUrl: picked.mediaUrl,
               ...(createdAt ? { createdAt } : {}),
             };
             for (const target of matchedTargets) {
@@ -1818,10 +1918,14 @@ function expandPixivAppIllust(
     ? raw.tags.flatMap((t) => (isRecord(t) && typeof t.name === "string" && t.name ? [t.name] : []))
     : [];
   const isUgoira = raw.type === "ugoira";
+  if (isUgoira) {
+    // Pixiv ugoira downloads are zip archives, not supported image/video assets.
+    return { posts: [], reachedCutoff: false, idBig, userId };
+  }
   const posts: Post[] = [];
   if (pageCount === 1) {
     const single = isRecord(raw.meta_single_page) ? raw.meta_single_page.original_image_url : undefined;
-    const mediaUrl = isUgoira ? undefined : safeMediaUrl("pixiv", single);
+    const mediaUrl = safeMediaUrl("pixiv", single);
     posts.push({
       provider: "pixiv",
       id,
@@ -1838,7 +1942,7 @@ function expandPixivAppIllust(
     for (let p = 0; p < pageCount; p++) {
       const entry = metaPages[p];
       const urls = isRecord(entry) && isRecord(entry.image_urls) ? entry.image_urls : null;
-      const mediaUrl = isUgoira ? undefined : safeMediaUrl("pixiv", urls?.original);
+      const mediaUrl = safeMediaUrl("pixiv", urls?.original);
       posts.push({
         provider: "pixiv",
         id,
@@ -2115,16 +2219,7 @@ async function enumeratePixivWebAjax(
       const tags = Array.isArray(work.tags) ? work.tags.filter((t): t is string => typeof t === "string" && t.length > 0) : [];
       const isUgoira = work.illustType === 2;
       if (isUgoira) {
-        slotPosts[i] = [{
-          provider: "pixiv",
-          id,
-          page: 0,
-          pages: 1,
-          md5: "",
-          rating,
-          tags,
-          ...(createdAt ? { createdAt } : {}),
-        }];
+        slotPosts[i] = [];
         continue;
       }
       if (knownPixivIds?.has(id)) {
@@ -2203,13 +2298,17 @@ async function enumeratePixivWebAjax(
 
 function parsePixivUserTag(tag: string): { userId: string; type?: "illust" | "manga" } | null {
   if (/^\d+$/.test(tag)) return { userId: tag };
-  const match = tag.match(/^https:\/\/www\.pixiv\.net\/users\/(\d+)(?:\/(artworks|illustrations|manga))?\/?$/);
-  if (!match) return null;
-  const tab = match[2];
-  return {
-    userId: match[1],
-    type: tab === "manga" ? "manga" : tab === "illustrations" ? "illust" : undefined,
-  };
+  const match = tag.match(/^https:\/\/(?:www\.)?pixiv\.net\/(?:en\/)?users\/(\d+)(?:\/(artworks|illustrations|manga))?\/?$/i);
+  if (match) {
+    const tab = match[2]?.toLowerCase();
+    return {
+      userId: match[1],
+      type: tab === "manga" ? "manga" : tab === "illustrations" ? "illust" : undefined,
+    };
+  }
+  const legacy = tag.match(/^https:\/\/(?:www\.)?pixiv\.net\/member(?:_illust)?\.php\?.*\bid=(\d+)/i);
+  if (legacy) return { userId: legacy[1] };
+  return null;
 }
 
 export async function enumeratePixivNative(
@@ -2228,11 +2327,14 @@ export async function enumeratePixivNative(
     getGalleryDlCredentials(dataDir),
   ]);
   const refreshToken = creds.pixiv?.refreshToken;
-  if (!refreshToken) {
+  const hasAppApiSecrets = Boolean(process.env.PIXIV_CLIENT_ID && process.env.PIXIV_CLIENT_SECRET && process.env.PIXIV_HASH_SECRET);
+  if (!refreshToken || !hasAppApiSecrets) {
     const store = await readSiteAccounts(dataDir).catch(() => null);
     const phpsessid = store?.pixiv?.phpsessid;
-    if (!phpsessid) return null;
-    return enumeratePixivWebAjax(user, source, phpsessid, dataDir, network, signal, settings, discovered, pages, knownPixivIds);
+    if (phpsessid) {
+      return enumeratePixivWebAjax(user, source, phpsessid, dataDir, network, signal, settings, discovered, pages, knownPixivIds);
+    }
+    return null;
   }
 
   const accessToken = await getPixivAccessToken(refreshToken, dataDir, network, signal, settings);
@@ -2549,8 +2651,1119 @@ export async function verifyYtDlpDownload(url: string, signal: AbortSignal = Abo
   }
 }
 
+const IMAGE_MEDIA_EXTS = new Set(["jpg", "png", "gif", "webp", "avif"]);
 const ALLOWED_MEDIA_EXTS = new Set(["jpg", "png", "gif", "webp", "avif", "mp4", "webm"]);
 const MAGIC_SAMPLE_BYTES = 4100;
+
+function allowedExtsForPost(post: Post, settings?: SyncSettings): Set<string> {
+  if (isVideoGatedProvider(post.provider) && !settings?.includeVideos) return IMAGE_MEDIA_EXTS;
+  return ALLOWED_MEDIA_EXTS;
+}
+
+function normalizeHttpsCdnUrl(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("//")) return "https:" + trimmed;
+  if (trimmed.startsWith("http://")) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname.toLowerCase().endsWith(".hdslb.com")) {
+        parsed.protocol = "https:";
+        return parsed.href;
+      }
+    } catch { /* keep as-is */ }
+  }
+  return trimmed;
+}
+
+function safeHttpsPostUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || isPrivateOrLocalHost(parsed.hostname)) {
+      return undefined;
+    }
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseListField(raw: string | undefined): string[] {
+  if (!raw || raw === "None" || raw === "()") return [];
+  return raw
+    .replace(/^[[(]|[\])]$/g, "")
+    .split(/['"]?\s*,\s*['"]?/)
+    .map((t) => t.replace(/^['"\s]+|['"\s]+$/g, ""))
+    .filter(Boolean);
+}
+
+export function parseXPosts(
+  output: string,
+  handle: string,
+  allowVideos: boolean,
+  afterId: bigint | null = null,
+): Post[] {
+  const isNumericUser = handle.startsWith("i/user/");
+  const posts: Post[] = [];
+  const seen = new Set<string>();
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const parts = line.split("\t");
+    if (parts.length < 11) continue;
+    const [tweetId, rawNum, rawCount, rawType, rawExt, rawDate, rawTags, rawFlags, rawRetweetId, rawQuoteId, rawUrl] = parts;
+    if (!/^\d+$/.test(tweetId)) continue;
+    if (rawRetweetId && rawRetweetId !== "None" && rawRetweetId !== "0") continue;
+    // Skip quoted-tweet media rows leaked from quote expansion (quote_id is quoted_by_id_str).
+    if (rawQuoteId && rawQuoteId !== "None" && rawQuoteId !== "0") continue;
+    const type = (rawType ?? "").trim().toLowerCase();
+    const ext = (rawExt ?? "").trim().toLowerCase();
+    const isVideo = type === "video" || type === "animated_gif" || ext === "mp4" || ext === "webm";
+    if (type !== "photo" && !isVideo) continue;
+    if (isVideo && !allowVideos) continue;
+    if (afterId !== null && BigInt(tweetId) <= afterId) continue;
+    const num = /^\d+$/.test(rawNum) && Number(rawNum) >= 1 ? Number(rawNum) : 1;
+    const count = /^\d+$/.test(rawCount) && Number(rawCount) >= 1 ? Number(rawCount) : 1;
+    const page = num - 1;
+    const key = `x:${tweetId}:p${page}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const mediaUrl = safeMediaUrl("x", rawUrl);
+    const createdAt = rawDate && rawDate !== "None" && Number.isFinite(Date.parse(rawDate))
+      ? new Date(Date.parse(rawDate)).toISOString()
+      : undefined;
+    const flags = parseListField(rawFlags).map((f) => f.toLowerCase());
+    const rating = flags.some((f) => f.includes("adult") || f.includes("nudity") || f.includes("sensitive")) ? "explicit" : "general";
+    posts.push({
+      provider: "x",
+      id: tweetId,
+      page,
+      pages: count,
+      md5: "",
+      rating,
+      tags: parseListField(rawTags),
+      ...(mediaUrl ? { mediaUrl } : {}),
+      mediaKind: isVideo ? "video" : "image",
+      postUrl: `https://x.com/${isNumericUser ? "i/web" : handle}/status/${tweetId}`,
+      ...(createdAt ? { createdAt } : {}),
+    });
+  }
+  return posts;
+}
+
+export async function enumerateX(
+  source: Source,
+  signal: AbortSignal,
+  settings?: SyncSettings,
+  discovered?: (count: number) => void,
+): Promise<Post[]> {
+  const normalized = normalizeProviderSource("x", source.tag);
+  const dataDir = resolve(process.env.DATA_DIR ?? "data");
+  const creds = await getGalleryDlCredentials(dataDir);
+  if (!creds.x?.authToken || !creds.x?.ct0) {
+    throw new CreatorInputError("X 同步需要登录凭据，请在「站点与账号」中配置 auth_token 和 ct0");
+  }
+  const url = new URL(normalized);
+  const handle = url.pathname.replace(/^\//, "").replace(/\/$/, "");
+  const galleryHandle = handle.startsWith("i/user/") ? "id:" + handle.slice("i/user/".length) : handle;
+  const allowVideos = Boolean(settings?.includeVideos);
+  const afterId = source.afterId && /^\d+$/.test(source.afterId) ? BigInt(source.afterId) : null;
+  const printFmt = "{tweet_id}\t{num}\t{count}\t{type}\t{extension}\t{date}\t{hashtags}\t{sensitive_flags}\t{retweet_id}\t{quote_id}\t{_url}";
+
+  const runStream = async (filter: "photo" | "video"): Promise<Post[]> => {
+    const args = [
+      "--sleep-request", "0.5",
+      "-o", "extractor.twitter.retweets=false",
+      "-o", "extractor.twitter.quoted=false",
+      "-o", "extractor.twitter.cards=false",
+      "-o", "extractor.twitter.previews=false",
+      "-o", "extractor.twitter.articles=false",
+      "-o", "extractor.twitter.pinned=false",
+      "-o", `extractor.twitter.videos=${filter === "video" ? "true" : "false"}`,
+      "-o", "metadata-url=_url",
+      "--print", printFmt,
+      ...(source.probeOnly ? ["--range", "1"] : []),
+      ...dateArgs(source.after),
+      `https://x.com/${galleryHandle}/media?filter=${filter}`,
+    ];
+    const output = await gallery(args, signal, false, settings, discovered);
+    return parseXPosts(output, handle, filter === "video" ? allowVideos : false, afterId);
+  };
+
+  const photos = await runStream("photo");
+  if (!allowVideos || source.probeOnly) return photos;
+  const videos = await runStream("video");
+  const merged = new Map<string, Post>();
+  for (const post of [...photos, ...videos]) merged.set(postKey(post), post);
+  return [...merged.values()];
+}
+
+export async function enumerateMisskeyNative(
+  source: Source,
+  signal: AbortSignal,
+  settings?: SyncSettings,
+  discovered?: (count: number) => void,
+  pages?: ScanPages,
+): Promise<Post[]> {
+  const normalized = normalizeProviderSource("misskey", source.tag);
+  const parsed = new URL(normalized);
+  const host = parsed.hostname.toLowerCase();
+  const origin = `https://${host}`;
+  const dataDir = resolve(process.env.DATA_DIR ?? "data");
+  const [network, creds] = await Promise.all([
+    readNetworkSettings(dataDir),
+    getGalleryDlCredentials(dataDir),
+  ]);
+  const token = creds.generic?.misskey?.credential?.trim() || undefined;
+  const headers = new Headers({
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "User-Agent": "Raven/1.0",
+  });
+  const callApi = async (endpoint: string, body: Record<string, unknown>) => {
+    const payload = token ? { ...body, i: token } : body;
+    const { response, release } = await syncHttpFetch(
+      new URL(`${origin}/api${endpoint}`),
+      { method: "POST", headers, body: JSON.stringify(payload), redirect: "error", signal },
+      { dataDir, kind: "api", settings, network, timeoutMs: 20_000, allowStatuses: [400, 401, 403, 404] },
+    );
+    try {
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`Misskey 请求失败（HTTP ${response.status}）`);
+      }
+      return await response.json();
+    } finally {
+      release();
+    }
+  };
+
+  let userId = "";
+  const idMatch = parsed.pathname.match(/^\/users\/([^/?#]+)$/);
+  const userMatch = parsed.pathname.match(/^\/@([^/?#]+)$/);
+  if (idMatch) {
+    userId = decodeURIComponent(idMatch[1]);
+  } else if (userMatch) {
+    const profile = await callApi("/users/show", { username: decodeURIComponent(userMatch[1]), host: null });
+    if (!isRecord(profile) || typeof profile.id !== "string" || !profile.id) {
+      throw new Error("未找到 Misskey 创作者");
+    }
+    userId = profile.id;
+  } else {
+    throw new CreatorInputError("无效的 Misskey 创作者主页地址");
+  }
+
+  const allowVideos = Boolean(settings?.includeVideos);
+  const cutoffMs = source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const collected: Post[] = [];
+  let untilId: string | undefined = pages?.cursor;
+  let truncated = false;
+
+  for (let page = pages?.page ?? 0; page < MAX_ENUMERATE_PAGES; page++) {
+    signal.throwIfAborted();
+    const body: Record<string, unknown> = {
+      userId,
+      withRenotes: false,
+      withChannelNotes: false,
+      withFiles: true,
+      limit: 100,
+      ...(untilId ? { untilId } : {}),
+      ...(cutoffMs !== null && Number.isFinite(cutoffMs) ? { sinceDate: cutoffMs } : {}),
+    };
+    const data = await callApi("/users/notes", body);
+    if (!Array.isArray(data)) throw new Error("Misskey 返回了无效数据");
+    if (data.length === 0) break;
+
+    const pagePosts: Post[] = [];
+    let reachedCutoff = false;
+    let lastId: string | undefined;
+
+    for (const rawNote of data) {
+      if (!isRecord(rawNote)) continue;
+      const noteId = typeof rawNote.id === "string" ? rawNote.id : "";
+      if (!noteId) continue;
+      lastId = noteId;
+      // Only creator's own notes; never include renotes or reply parent files.
+      if (rawNote.userId !== userId) continue;
+      const files = Array.isArray(rawNote.files) ? rawNote.files : [];
+      if (rawNote.renoteId && files.length === 0) continue;
+      const createdAt = typeof rawNote.createdAt === "string" ? rawNote.createdAt : undefined;
+      if (cutoffMs !== null && Number.isFinite(cutoffMs) && createdAt) {
+        const ts = Date.parse(createdAt);
+        if (Number.isFinite(ts) && ts < cutoffMs) {
+          reachedCutoff = true;
+          continue;
+        }
+      }
+      const tags = Array.isArray(rawNote.tags)
+        ? rawNote.tags.filter((t): t is string => typeof t === "string" && t.length > 0)
+        : [];
+      let fileIdx = 0;
+      for (const file of files) {
+        if (!isRecord(file)) continue;
+        const mime = typeof file.type === "string" ? file.type.trim().toLowerCase() : "";
+        const isImage = /^image\/(jpeg|jpg|png|gif|webp|avif)$/.test(mime);
+        const isVideo = /^video\/(mp4|webm)$/.test(mime);
+        if (!isImage && (!isVideo || !allowVideos)) continue;
+        const mediaUrl = safeMediaUrl("misskey", file.url, normalized);
+        if (!mediaUrl) continue;
+        const idx = fileIdx++;
+        pagePosts.push({
+          provider: "misskey",
+          id: `${host}:${noteId}`,
+          page: idx,
+          md5: "",
+          rating: file.isSensitive === true || Boolean(rawNote.cw) ? "explicit" : "general",
+          tags,
+          mediaUrl,
+          mediaKind: isVideo ? "video" : "image",
+          postUrl: `${origin}/notes/${encodeURIComponent(noteId)}`,
+          ...(createdAt ? { createdAt } : {}),
+        });
+      }
+    }
+
+    if (!pages) {
+      collected.push(...pagePosts);
+      discovered?.(collected.length);
+    }
+    if (source.probeOnly || reachedCutoff || data.length < 100 || !lastId || lastId === untilId) {
+      await pages?.append(pagePosts);
+      break;
+    }
+    if (page === MAX_ENUMERATE_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    untilId = lastId;
+    await pages?.append(pagePosts, untilId);
+  }
+  if (truncated) {
+    throw new Error("Misskey 分页超出单次安全上限，请设置起始日期缩小范围");
+  }
+  return collected;
+}
+
+export async function enumerateMastodonNative(
+  source: Source,
+  signal: AbortSignal,
+  settings?: SyncSettings,
+  discovered?: (count: number) => void,
+  pages?: ScanPages,
+): Promise<Post[]> {
+  const normalized = normalizeProviderSource("mastodon", source.tag);
+  const parsed = new URL(normalized);
+  const host = parsed.hostname.toLowerCase();
+  const origin = `https://${host}`;
+  const userMatch = parsed.pathname.match(/^\/@([^/?#]+)$/);
+  if (!userMatch) throw new CreatorInputError("无效的 Mastodon 创作者主页地址");
+  const username = decodeURIComponent(userMatch[1]);
+
+  const dataDir = resolve(process.env.DATA_DIR ?? "data");
+  const [network, creds] = await Promise.all([
+    readNetworkSettings(dataDir),
+    getGalleryDlCredentials(dataDir),
+  ]);
+  const token = creds.generic?.mastodon?.credential?.trim() || undefined;
+  const headers = new Headers({
+    Accept: "application/json",
+    "User-Agent": "Raven/1.0",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  });
+
+  let accountId = "";
+  const lookupUrl = new URL(`${origin}/api/v1/accounts/lookup`);
+  lookupUrl.searchParams.set("acct", username);
+  const lookupRes = await fetchJsonWithLimiter(lookupUrl, headers, { dataDir, settings, network, signal });
+  if (lookupRes.status >= 200 && lookupRes.status < 300 && isRecord(lookupRes.data) && lookupRes.data.id !== undefined) {
+    accountId = String(lookupRes.data.id);
+  } else if (lookupRes.status === 404 || lookupRes.status === 401 || lookupRes.status === 410) {
+    const searchUrl = new URL(`${origin}/api/v2/search`);
+    searchUrl.searchParams.set("q", `@${username}@${host}`);
+    searchUrl.searchParams.set("type", "accounts");
+    searchUrl.searchParams.set("limit", "5");
+    const searchRes = await fetchJsonWithLimiter(searchUrl, headers, { dataDir, settings, network, signal });
+    if (searchRes.status >= 200 && searchRes.status < 300 && isRecord(searchRes.data) && Array.isArray(searchRes.data.accounts)) {
+      const hit = searchRes.data.accounts.find((acc) => {
+        if (!isRecord(acc)) return false;
+        const acct = typeof acc.acct === "string" ? acc.acct.toLowerCase() : "";
+        const un = typeof acc.username === "string" ? acc.username.toLowerCase() : "";
+        return un === username.toLowerCase() || acct === username.toLowerCase() || acct === `${username.toLowerCase()}@${host}`;
+      });
+      if (hit && isRecord(hit) && hit.id !== undefined) accountId = String(hit.id);
+    }
+    if (!accountId) {
+      if (lookupRes.status === 401) throw new Error("Mastodon 实例需要访问令牌（HTTP 401）");
+      throw new Error(`未找到 Mastodon 创作者（HTTP ${lookupRes.status}）`);
+    }
+  } else {
+    throw new Error(`Mastodon 请求失败（HTTP ${lookupRes.status}）`);
+  }
+
+  const allowVideos = Boolean(settings?.includeVideos);
+  const afterId = source.afterId && /^\d+$/.test(source.afterId) ? BigInt(source.afterId) : null;
+  const cutoffMs = !afterId && source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const collected: Post[] = [];
+  let maxId: string | undefined = pages?.cursor;
+  let truncated = false;
+
+  for (let page = pages?.page ?? 0; page < MAX_ENUMERATE_PAGES; page++) {
+    signal.throwIfAborted();
+    const statusesUrl = new URL(`${origin}/api/v1/accounts/${encodeURIComponent(accountId)}/statuses`);
+    statusesUrl.searchParams.set("only_media", "true");
+    statusesUrl.searchParams.set("exclude_reblogs", "true");
+    statusesUrl.searchParams.set("limit", "40");
+    if (maxId) statusesUrl.searchParams.set("max_id", maxId);
+    const res = await fetchJsonWithLimiter(statusesUrl, headers, { dataDir, settings, network, signal });
+    if (res.status === 401 || res.status === 403) throw new Error(`Mastodon 访问被拒（HTTP ${res.status}）`);
+    if (res.status < 200 || res.status >= 300 || !Array.isArray(res.data)) {
+      throw new Error(`Mastodon 请求失败（HTTP ${res.status}）`);
+    }
+    if (res.data.length === 0) break;
+
+    const pagePosts: Post[] = [];
+    let reachedCutoff = false;
+    let lastId: string | undefined;
+
+    for (const rawStatus of res.data) {
+      if (!isRecord(rawStatus)) continue;
+      const statusId = rawStatus.id !== undefined ? String(rawStatus.id) : "";
+      if (!statusId) continue;
+      lastId = statusId;
+      if (rawStatus.reblog) continue;
+      if (isRecord(rawStatus.account) && rawStatus.account.id !== undefined && String(rawStatus.account.id) !== accountId) {
+        continue;
+      }
+      const isPinned = rawStatus.pinned === true;
+      if (!isPinned && afterId !== null && /^\d+$/.test(statusId) && BigInt(statusId) <= afterId) {
+        reachedCutoff = true;
+        continue;
+      }
+      const createdAt = typeof rawStatus.created_at === "string" ? rawStatus.created_at : undefined;
+      if (!isPinned && cutoffMs !== null && Number.isFinite(cutoffMs) && createdAt) {
+        const ts = Date.parse(createdAt);
+        if (Number.isFinite(ts) && ts < cutoffMs) {
+          reachedCutoff = true;
+          continue;
+        }
+      }
+      const attachments = Array.isArray(rawStatus.media_attachments) ? rawStatus.media_attachments : [];
+      const tags = Array.isArray(rawStatus.tags)
+        ? rawStatus.tags.flatMap((t) => (isRecord(t) && typeof t.name === "string" && t.name ? [t.name] : []))
+        : [];
+      const statusPostUrl = safeHttpsPostUrl(rawStatus.url) ?? `${origin}/@${encodeURIComponent(username)}/${encodeURIComponent(statusId)}`;
+      let idx = 0;
+      for (const att of attachments) {
+        if (!isRecord(att)) continue;
+        const type = typeof att.type === "string" ? att.type.toLowerCase() : "";
+        const isImage = type === "image";
+        const isVideo = type === "video" || type === "gifv";
+        if (!isImage && (!isVideo || !allowVideos)) continue;
+        const mediaUrl = safeMediaUrl("mastodon", att.url, normalized);
+        if (!mediaUrl) continue;
+        pagePosts.push({
+          provider: "mastodon",
+          id: `${host}:${statusId}`,
+          page: idx++,
+          md5: "",
+          rating: rawStatus.sensitive === true ? "explicit" : "general",
+          tags,
+          mediaUrl,
+          mediaKind: isVideo ? "video" : "image",
+          postUrl: statusPostUrl,
+          ...(createdAt ? { createdAt } : {}),
+        });
+      }
+    }
+
+    if (!pages) {
+      collected.push(...pagePosts);
+      discovered?.(collected.length);
+    }
+    if (source.probeOnly || reachedCutoff || res.data.length < 40 || !lastId || lastId === maxId) {
+      await pages?.append(pagePosts);
+      break;
+    }
+    if (page === MAX_ENUMERATE_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    maxId = lastId;
+    await pages?.append(pagePosts, maxId);
+  }
+  if (truncated) {
+    throw new Error("Mastodon 分页超出单次安全上限，请设置起始日期缩小范围");
+  }
+  return collected;
+}
+
+export async function enumerateBlueskyNative(
+  source: Source,
+  signal: AbortSignal,
+  settings?: SyncSettings,
+  discovered?: (count: number) => void,
+  pages?: ScanPages,
+): Promise<Post[]> {
+  const normalized = normalizeProviderSource("bluesky", source.tag);
+  const parsed = new URL(normalized);
+  const actorMatch = parsed.pathname.match(/^\/profile\/([^/?#]+)$/);
+  if (!actorMatch) throw new CreatorInputError("无效的 Bluesky 创作者主页地址");
+  const actor = decodeURIComponent(actorMatch[1]);
+
+  const dataDir = resolve(process.env.DATA_DIR ?? "data");
+  const network = await readNetworkSettings(dataDir);
+  const headers = new Headers({ Accept: "application/json", "User-Agent": "Raven/1.0" });
+
+  const profileUrl = new URL("https://public.api.bsky.app/xrpc/app.bsky.actor.getProfile");
+  profileUrl.searchParams.set("actor", actor);
+  const profileRes = await fetchJsonWithLimiter(profileUrl, headers, { dataDir, settings, network, signal });
+  if (profileRes.status === 400 || profileRes.status === 404) {
+    throw new Error("Bluesky 创作者不存在");
+  }
+  if (profileRes.status < 200 || profileRes.status >= 300 || !isRecord(profileRes.data) || typeof profileRes.data.did !== "string") {
+    throw new Error(`Bluesky 请求失败（HTTP ${profileRes.status}）`);
+  }
+  const did = profileRes.data.did;
+  const handle = typeof profileRes.data.handle === "string" && profileRes.data.handle ? profileRes.data.handle : actor;
+
+  let cachedPds: string | null = null;
+  const resolvePds = async (): Promise<string> => {
+    if (cachedPds) return cachedPds;
+    try {
+      const docUrl = did.startsWith("did:web:")
+        ? new URL(`https://${did.slice("did:web:".length)}/.well-known/did.json`)
+        : new URL(`https://plc.directory/${encodeURIComponent(did)}`);
+      const docRes = await fetchJsonWithLimiter(docUrl, headers, { dataDir, settings, network, signal });
+      if (docRes.status >= 200 && docRes.status < 300 && isRecord(docRes.data) && Array.isArray(docRes.data.service)) {
+        const svc = docRes.data.service.find(
+          (entry) => isRecord(entry) && entry.type === "AtprotoPersonalDataServer" && typeof entry.serviceEndpoint === "string",
+        );
+        if (svc && isRecord(svc) && typeof svc.serviceEndpoint === "string") {
+          const ep = new URL(svc.serviceEndpoint);
+          if (ep.protocol === "https:" && !ep.port && !ep.username && !ep.password && !isPrivateOrLocalHost(ep.hostname) && !ipaddr.isValid(ep.hostname)) {
+            cachedPds = ep.origin;
+            return cachedPds;
+          }
+        }
+      }
+    } catch {
+      signal.throwIfAborted();
+    }
+    cachedPds = "https://bsky.social";
+    return cachedPds;
+  };
+
+  const allowVideos = Boolean(settings?.includeVideos);
+  const cutoffMs = source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const collected: Post[] = [];
+  let cursor: string | undefined = pages?.cursor;
+  let truncated = false;
+
+  for (let page = pages?.page ?? 0; page < MAX_ENUMERATE_PAGES; page++) {
+    signal.throwIfAborted();
+    const feedUrl = new URL("https://public.api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed");
+    feedUrl.searchParams.set("actor", did);
+    feedUrl.searchParams.set("filter", "posts_with_media");
+    feedUrl.searchParams.set("limit", "100");
+    if (cursor) feedUrl.searchParams.set("cursor", cursor);
+    const res = await fetchJsonWithLimiter(feedUrl, headers, { dataDir, settings, network, signal });
+    if (res.status < 200 || res.status >= 300 || !isRecord(res.data) || !Array.isArray(res.data.feed)) {
+      throw new Error(`Bluesky 请求失败（HTTP ${res.status}）`);
+    }
+    const feed = res.data.feed;
+    if (feed.length === 0) break;
+
+    const pagePosts: Post[] = [];
+    let reachedCutoff = false;
+    for (const item of feed) {
+      if (!isRecord(item) || !isRecord(item.post)) continue;
+      // Skip reposts; only allow pinned posts from the creator.
+      const reasonType = isRecord(item.reason) && typeof item.reason.$type === "string" ? item.reason.$type : "";
+      if (reasonType && reasonType !== "app.bsky.feed.defs#reasonPin") continue;
+      const isPinned = reasonType === "app.bsky.feed.defs#reasonPin";
+      const post = item.post;
+      if (!isRecord(post.author) || post.author.did !== did) continue;
+      const record = isRecord(post.record) ? post.record : null;
+      const createdAt = typeof record?.createdAt === "string"
+        ? record.createdAt
+        : typeof post.indexedAt === "string"
+          ? post.indexedAt
+          : undefined;
+      if (!isPinned && cutoffMs !== null && Number.isFinite(cutoffMs) && createdAt) {
+        const ts = Date.parse(createdAt);
+        if (Number.isFinite(ts) && ts < cutoffMs) {
+          reachedCutoff = true;
+          continue;
+        }
+      }
+      const uri = typeof post.uri === "string" ? post.uri : "";
+      const rkey = uri.split("/").pop() ?? "";
+      if (!rkey) continue;
+
+      const labels = Array.isArray(post.labels)
+        ? post.labels.flatMap((l) => (isRecord(l) && typeof l.val === "string" ? [l.val.toLowerCase()] : []))
+        : [];
+      const rating = labels.some((l) => l === "porn" || l === "sexual" || l === "nudity" || l === "graphic-media") ? "explicit" : "general";
+      const tags: string[] = [];
+      if (record && Array.isArray(record.facets)) {
+        for (const facet of record.facets) {
+          if (!isRecord(facet) || !Array.isArray(facet.features)) continue;
+          for (const feature of facet.features) {
+            if (isRecord(feature) && typeof feature.tag === "string" && feature.tag) tags.push(feature.tag);
+          }
+        }
+      }
+
+      // Inspect only the creator's own media embed; never quoted record or external link card.
+      const rawViewEmbed = isRecord(post.embed) ? post.embed : null;
+      const viewEmbed = rawViewEmbed && isRecord(rawViewEmbed.media) ? rawViewEmbed.media : rawViewEmbed;
+      const rawRecordEmbed = record && isRecord(record.embed) ? record.embed : null;
+      const recordEmbed = rawRecordEmbed && isRecord(rawRecordEmbed.media) ? rawRecordEmbed.media : rawRecordEmbed;
+      const postPageUrl = `https://bsky.app/profile/${encodeURIComponent(handle)}/post/${encodeURIComponent(rkey)}`;
+
+      const viewImages = viewEmbed && Array.isArray(viewEmbed.images) ? viewEmbed.images : [];
+      const recImages = recordEmbed && Array.isArray(recordEmbed.images) ? recordEmbed.images : [];
+      let idx = 0;
+      for (let i = 0; i < viewImages.length; i++) {
+        const img = viewImages[i];
+        if (!isRecord(img)) continue;
+        const fullsize = safeMediaUrl("bluesky", img.fullsize);
+        const recImg = isRecord(recImages[i]) ? recImages[i] : null;
+        const blob = recImg && isRecord(recImg.image) ? recImg.image : null;
+        const mimeType = typeof blob?.mimeType === "string" ? blob.mimeType.toLowerCase() : "";
+        const ref = blob && isRecord(blob.ref) ? blob.ref : null;
+        const cid = typeof ref?.$link === "string" ? ref.$link : "";
+        let mediaUrl = fullsize;
+        let fallbackMediaUrl: string | undefined;
+        if (cid && mimeType === "image/gif") {
+          const pds = await resolvePds();
+          const blobUrl = safeMediaUrl("bluesky", `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${encodeURIComponent(cid)}`, pds);
+          if (blobUrl) {
+            mediaUrl = blobUrl;
+            fallbackMediaUrl = fullsize;
+          }
+        } else if (cid) {
+          const pds = await resolvePds();
+          fallbackMediaUrl = safeMediaUrl("bluesky", `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${encodeURIComponent(cid)}`, pds);
+        }
+        if (!mediaUrl) continue;
+        pagePosts.push({
+          provider: "bluesky",
+          id: `${did}:${rkey}`,
+          page: idx++,
+          md5: "",
+          rating,
+          tags,
+          mediaUrl,
+          ...(fallbackMediaUrl ? { fallbackMediaUrl } : {}),
+          mediaKind: "image",
+          postUrl: postPageUrl,
+          ...(createdAt ? { createdAt } : {}),
+        });
+      }
+
+      const viewType = viewEmbed && typeof viewEmbed.$type === "string" ? viewEmbed.$type : "";
+      const hasVideo = viewType.includes("app.bsky.embed.video") || Boolean(recordEmbed && isRecord(recordEmbed.video));
+      if (hasVideo && allowVideos) {
+        const recVideo = recordEmbed && isRecord(recordEmbed.video) ? recordEmbed.video : null;
+        const ref = recVideo && isRecord(recVideo.ref) ? recVideo.ref : null;
+        const cid = typeof ref?.$link === "string"
+          ? ref.$link
+          : typeof viewEmbed?.cid === "string"
+            ? viewEmbed.cid
+            : "";
+        if (cid) {
+          const pds = await resolvePds();
+          const videoUrl = safeMediaUrl("bluesky", `${pds}/xrpc/com.atproto.sync.getBlob?did=${encodeURIComponent(did)}&cid=${encodeURIComponent(cid)}`, pds);
+          if (videoUrl) {
+            pagePosts.push({
+              provider: "bluesky",
+              id: `${did}:${rkey}`,
+              page: idx++,
+              md5: "",
+              rating,
+              tags,
+              mediaUrl: videoUrl,
+              mediaKind: "video",
+              postUrl: postPageUrl,
+              ...(createdAt ? { createdAt } : {}),
+            });
+          }
+        }
+      }
+    }
+
+    if (!pages) {
+      collected.push(...pagePosts);
+      discovered?.(collected.length);
+    }
+    const nextCursor = typeof res.data.cursor === "string" && res.data.cursor ? res.data.cursor : undefined;
+    if (source.probeOnly || reachedCutoff || !nextCursor || nextCursor === cursor) {
+      await pages?.append(pagePosts);
+      break;
+    }
+    if (page === MAX_ENUMERATE_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    cursor = nextCursor;
+    await pages?.append(pagePosts, cursor);
+  }
+  if (truncated) {
+    throw new Error("Bluesky 分页超出单次安全上限，请设置起始日期缩小范围");
+  }
+  return collected;
+}
+
+const BILIBILI_MIXIN_KEY_ENC_TAB = [
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+  27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+  37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+  22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+];
+
+let bilibiliWbiCache: { mixinKey: string; expiresAt: number } | null = null;
+let bilibiliSpiCache: { buvid3: string; buvid4: string; expiresAt: number } | null = null;
+
+export function clearBilibiliWbiCache(): void {
+  bilibiliWbiCache = null;
+  bilibiliSpiCache = null;
+}
+
+export function parseBilibiliCookieHeader(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.includes("\t")) {
+    const pairs: string[] = [];
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || (line.startsWith("#") && !line.startsWith("#HttpOnly_"))) continue;
+      const fields = line.replace(/^#HttpOnly_/, "").split("\t");
+      if (fields.length !== 7) continue;
+      const domain = fields[0].toLowerCase().replace(/^\./, "");
+      if (domain !== "bilibili.com" && !domain.endsWith(".bilibili.com")) continue;
+      const name = fields[5].trim();
+      const val = fields[6].trim();
+      if (name && val) pairs.push(`${name}=${val}`);
+    }
+    return pairs.join("; ");
+  }
+  return trimmed.replace(/[\r\n]+/g, "; ");
+}
+
+function signBilibiliWbi(params: Record<string, string>, mixinKey: string): Record<string, string> {
+  const wts = String(Math.round(Date.now() / 1000));
+  const merged: Record<string, string> = { ...params, wts };
+  const query = Object.keys(merged)
+    .sort()
+    .map((key) => {
+      const val = merged[key].replace(/[!'()*]/g, "");
+      return `${encodeURIComponent(key)}=${encodeURIComponent(val)}`;
+    })
+    .join("&");
+  const w_rid = createHash("md5").update(query + mixinKey).digest("hex");
+  return { ...merged, w_rid };
+}
+
+function buildBilibiliNetscapeCookies(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes("\t")) {
+    return trimmed.startsWith("# Netscape") ? trimmed : `# Netscape HTTP Cookie File\n${trimmed}\n`;
+  }
+  const expiry = Math.floor(Date.now() / 1000) + 86_400 * 30;
+  const lines = ["# Netscape HTTP Cookie File"];
+  for (const part of trimmed.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (name && val) lines.push(`.bilibili.com\tTRUE\t/\tTRUE\t${expiry}\t${name}\t${val}`);
+  }
+  return lines.length > 1 ? lines.join("\n") + "\n" : null;
+}
+
+export async function enumerateBilibiliNative(
+  source: Source,
+  signal: AbortSignal,
+  settings?: SyncSettings,
+  discovered?: (count: number) => void,
+  pages?: ScanPages,
+): Promise<Post[]> {
+  const normalized = normalizeProviderSource("bilibili", source.tag);
+  const midMatch = new URL(normalized).pathname.match(/^\/(\d+)$/);
+  if (!midMatch) throw new CreatorInputError("无效的 Bilibili 创作者主页地址");
+  const mid = midMatch[1];
+
+  const dataDir = resolve(process.env.DATA_DIR ?? "data");
+  const [network, creds] = await Promise.all([
+    readNetworkSettings(dataDir),
+    getGalleryDlCredentials(dataDir),
+  ]);
+  const rawCred = creds.generic?.bilibili?.credential ?? "";
+  let cookieHeader = parseBilibiliCookieHeader(rawCred);
+  const baseHeaders = new Headers({
+    Accept: "application/json",
+    Referer: `https://space.bilibili.com/${mid}/dynamic`,
+    Origin: "https://space.bilibili.com",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  });
+  if (cookieHeader) baseHeaders.set("Cookie", cookieHeader);
+
+  if (!/buvid3=/i.test(cookieHeader)) {
+    if (!bilibiliSpiCache || bilibiliSpiCache.expiresAt <= Date.now()) {
+      try {
+        const spiRes = await fetchJsonWithLimiter(
+          new URL("https://api.bilibili.com/x/frontend/finger/spi"),
+          baseHeaders,
+          { dataDir, settings, network, signal },
+        );
+        if (spiRes.status >= 200 && spiRes.status < 300 && isRecord(spiRes.data) && isRecord(spiRes.data.data)) {
+          const b3 = typeof spiRes.data.data.b_3 === "string" ? spiRes.data.data.b_3 : "";
+          const b4 = typeof spiRes.data.data.b_4 === "string" ? spiRes.data.data.b_4 : "";
+          if (b3) bilibiliSpiCache = { buvid3: b3, buvid4: b4, expiresAt: Date.now() + 60 * 60_000 };
+        }
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+    if (bilibiliSpiCache) {
+      const spi = `buvid3=${bilibiliSpiCache.buvid3}${bilibiliSpiCache.buvid4 ? `; buvid4=${bilibiliSpiCache.buvid4}` : ""}`;
+      cookieHeader = cookieHeader ? `${cookieHeader}; ${spi}` : spi;
+      baseHeaders.set("Cookie", cookieHeader);
+    }
+  }
+
+  let mixinKey = "";
+  if (bilibiliWbiCache && bilibiliWbiCache.expiresAt > Date.now()) {
+    mixinKey = bilibiliWbiCache.mixinKey;
+  } else {
+    try {
+      const navRes = await fetchJsonWithLimiter(
+        new URL("https://api.bilibili.com/x/web-interface/nav"),
+        baseHeaders,
+        { dataDir, settings, network, signal },
+      );
+      if (navRes.status >= 200 && navRes.status < 300 && isRecord(navRes.data) && isRecord(navRes.data.data) && isRecord(navRes.data.data.wbi_img)) {
+        const imgUrl = String(navRes.data.data.wbi_img.img_url ?? "");
+        const subUrl = String(navRes.data.data.wbi_img.sub_url ?? "");
+        const imgKey = imgUrl.split("/").pop()?.split(".")[0] ?? "";
+        const subKey = subUrl.split("/").pop()?.split(".")[0] ?? "";
+        if (imgKey && subKey) {
+          const raw = imgKey + subKey;
+          mixinKey = BILIBILI_MIXIN_KEY_ENC_TAB.map((i) => raw[i] ?? "").join("").slice(0, 32);
+          bilibiliWbiCache = { mixinKey, expiresAt: Date.now() + 60 * 60_000 };
+        }
+      }
+    } catch {
+      signal.throwIfAborted();
+    }
+  }
+
+  const allowVideos = Boolean(settings?.includeVideos);
+  const afterId = source.afterId && /^\d+$/.test(source.afterId) ? BigInt(source.afterId) : null;
+  const cutoffMs = !afterId && source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const collected: Post[] = [];
+  let offset: string | undefined = pages?.cursor;
+  let truncated = false;
+
+  for (let page = pages?.page ?? 0; page < MAX_ENUMERATE_PAGES; page++) {
+    signal.throwIfAborted();
+    const rawParams: Record<string, string> = {
+      host_mid: mid,
+      features: "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote",
+      ...(offset ? { offset } : {}),
+    };
+    const signedParams = mixinKey ? signBilibiliWbi(rawParams, mixinKey) : rawParams;
+    const feedUrl = new URL("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space");
+    for (const [k, v] of Object.entries(signedParams)) feedUrl.searchParams.set(k, v);
+    const res = await fetchJsonWithLimiter(feedUrl, baseHeaders, { dataDir, settings, network, signal });
+    if (res.status < 200 || res.status >= 300 || !isRecord(res.data)) {
+      throw new Error(`Bilibili 请求失败（HTTP ${res.status}）`);
+    }
+    const code = typeof res.data.code === "number" ? res.data.code : -1;
+    if (code === -352 || code === -401 || code === -101) {
+      if (!allowVideos && page === 0) {
+        const opusUrl = new URL("https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/feed/space");
+        opusUrl.searchParams.set("host_mid", mid);
+        const opusRes = await fetchJsonWithLimiter(opusUrl, baseHeaders, { dataDir, settings, network, signal });
+        if (opusRes.status >= 200 && opusRes.status < 300 && isRecord(opusRes.data) && opusRes.data.code === 0 && isRecord(opusRes.data.data) && Array.isArray(opusRes.data.data.items)) {
+          const opusPosts: Post[] = [];
+          for (const item of opusRes.data.data.items) {
+            if (!isRecord(item)) continue;
+            const opusId = String(item.opus_id ?? "");
+            if (!/^\d+$/.test(opusId)) continue;
+            const cover = isRecord(item.cover) ? normalizeHttpsCdnUrl(item.cover.url) : "";
+            const mediaUrl = safeMediaUrl("bilibili", cover);
+            if (!mediaUrl) continue;
+            opusPosts.push({
+              provider: "bilibili",
+              id: opusId,
+              page: 0,
+              md5: "",
+              rating: "general",
+              tags: [],
+              mediaUrl,
+              referer: "https://www.bilibili.com/",
+              mediaKind: "image",
+              postUrl: `https://www.bilibili.com/opus/${opusId}`,
+            });
+            if (source.probeOnly) break;
+          }
+          await pages?.append(opusPosts);
+          return opusPosts;
+        }
+      }
+      throw new CreatorInputError("Bilibili 触发风控或需要登录凭据，请在「站点与账号」中配置 Bilibili Cookie 后重试");
+    }
+    if (code !== 0 || !isRecord(res.data.data) || !Array.isArray(res.data.data.items)) {
+      throw new Error(`Bilibili 动态接口返回错误（code ${code}）`);
+    }
+
+    const items = res.data.data.items;
+    if (items.length === 0) break;
+
+    const pagePosts: Post[] = [];
+    let reachedCutoff = false;
+    for (const item of items) {
+      if (!isRecord(item)) continue;
+      // Skip reposted / forwarded dynamics.
+      if (item.type === "DYNAMIC_TYPE_FORWARD") continue;
+      const modules = isRecord(item.modules) ? item.modules : null;
+      const author = modules && isRecord(modules.module_author) ? modules.module_author : null;
+      if (author?.mid !== undefined && String(author.mid) !== mid) continue;
+      const dynamicId = typeof item.id_str === "string" ? item.id_str : "";
+      if (!dynamicId) continue;
+      const tagModule = modules && isRecord(modules.module_tag) ? modules.module_tag : null;
+      const isPinned = tagModule?.text === "置顶";
+      if (!isPinned && afterId !== null && /^\d+$/.test(dynamicId) && BigInt(dynamicId) <= afterId) {
+        reachedCutoff = true;
+        continue;
+      }
+      const pubTs = typeof author?.pub_ts === "number" && Number.isFinite(author.pub_ts) ? author.pub_ts : null;
+      const createdAt = pubTs ? new Date(pubTs * 1000).toISOString() : undefined;
+      if (!isPinned && cutoffMs !== null && Number.isFinite(cutoffMs) && pubTs !== null && pubTs * 1000 < cutoffMs) {
+        reachedCutoff = true;
+        continue;
+      }
+
+      const dyn = modules && isRecord(modules.module_dynamic) ? modules.module_dynamic : null;
+      const major = dyn && isRecord(dyn.major) ? dyn.major : null;
+      if (!major) continue;
+      const majorType = typeof major.type === "string" ? major.type : "";
+      let idx = 0;
+
+      if (majorType === "MAJOR_TYPE_OPUS" && isRecord(major.opus) && Array.isArray(major.opus.pics)) {
+        for (const pic of major.opus.pics) {
+          if (!isRecord(pic)) continue;
+          const imgUrl = safeMediaUrl("bilibili", normalizeHttpsCdnUrl(pic.url));
+          if (imgUrl) {
+            pagePosts.push({
+              provider: "bilibili",
+              id: dynamicId,
+              page: idx++,
+              md5: "",
+              rating: "general",
+              tags: [],
+              mediaUrl: imgUrl,
+              referer: "https://www.bilibili.com/",
+              mediaKind: "image",
+              postUrl: `https://www.bilibili.com/opus/${dynamicId}`,
+              ...(createdAt ? { createdAt } : {}),
+            });
+          }
+          if (allowVideos && typeof pic.live_url === "string" && pic.live_url) {
+            const liveUrl = safeMediaUrl("bilibili", normalizeHttpsCdnUrl(pic.live_url));
+            if (liveUrl) {
+              pagePosts.push({
+                provider: "bilibili",
+                id: dynamicId,
+                page: idx++,
+                md5: "",
+                rating: "general",
+                tags: [],
+                mediaUrl: liveUrl,
+                referer: "https://www.bilibili.com/",
+                mediaKind: "video",
+                postUrl: `https://www.bilibili.com/opus/${dynamicId}`,
+                ...(createdAt ? { createdAt } : {}),
+              });
+            }
+          }
+        }
+      } else if (majorType === "MAJOR_TYPE_DRAW" && isRecord(major.draw) && Array.isArray(major.draw.items)) {
+        for (const pic of major.draw.items) {
+          if (!isRecord(pic)) continue;
+          const imgUrl = safeMediaUrl("bilibili", normalizeHttpsCdnUrl(pic.src));
+          if (imgUrl) {
+            pagePosts.push({
+              provider: "bilibili",
+              id: dynamicId,
+              page: idx++,
+              md5: "",
+              rating: "general",
+              tags: [],
+              mediaUrl: imgUrl,
+              referer: "https://www.bilibili.com/",
+              mediaKind: "image",
+              postUrl: `https://www.bilibili.com/opus/${dynamicId}`,
+              ...(createdAt ? { createdAt } : {}),
+            });
+          }
+        }
+      } else if (item.type === "DYNAMIC_TYPE_AV" || majorType === "MAJOR_TYPE_ARCHIVE") {
+        if (!allowVideos) continue;
+        const archive = isRecord(major.archive) ? major.archive : null;
+        const bvid = typeof archive?.bvid === "string" ? archive.bvid : "";
+        if (!/^BV[A-Za-z0-9]+$/i.test(bvid)) continue;
+        pagePosts.push({
+          provider: "bilibili",
+          id: dynamicId || bvid,
+          md5: "",
+          rating: "general",
+          tags: [],
+          mediaKind: "video",
+          postUrl: `https://www.bilibili.com/video/${bvid}`,
+          ...(createdAt ? { createdAt } : {}),
+        });
+      }
+    }
+
+    if (!pages) {
+      collected.push(...pagePosts);
+      discovered?.(collected.length);
+    }
+    const hasMore = res.data.data.has_more === true;
+    const nextOffset = typeof res.data.data.offset === "string" && res.data.data.offset ? res.data.data.offset : undefined;
+    if (source.probeOnly || reachedCutoff || !hasMore || !nextOffset || nextOffset === offset) {
+      await pages?.append(pagePosts);
+      break;
+    }
+    if (page === MAX_ENUMERATE_PAGES - 1) {
+      truncated = true;
+      break;
+    }
+    offset = nextOffset;
+    await pages?.append(pagePosts, offset);
+  }
+  if (truncated) {
+    throw new Error("Bilibili 分页超出单次安全上限，请设置起始日期缩小范围");
+  }
+  return collected;
+}
+
+async function downloadBilibiliVideo(post: Post, directory: string, signal: AbortSignal, settings?: SyncSettings): Promise<void> {
+  const dataDir = resolve(process.env.DATA_DIR ?? "data");
+  const [network, creds, proxies] = await Promise.all([
+    readNetworkSettings(dataDir),
+    getGalleryDlCredentials(dataDir),
+    galleryProxies(dataDir),
+  ]);
+  const url = postUrl(post);
+  const proxy = proxies[0];
+  let cookieDir: string | null = null;
+  let cookiePath: string | null = null;
+  const rawCred = creds.generic?.bilibili?.credential ?? "";
+  const cookieContent = buildBilibiliNetscapeCookies(rawCred);
+  try {
+    if (cookieContent) {
+      cookieDir = await mkdtemp(join(tmpdir(), "raven-bili-"));
+      cookiePath = join(cookieDir, "cookies.txt");
+      await writeFile(cookiePath, cookieContent, { encoding: "utf8", mode: 0o600 });
+    }
+    const args = [
+      "--ignore-config",
+      "--no-playlist",
+      "--max-downloads", "1",
+      "--max-filesize", String(network.maxFileSizeBytes),
+      "--format", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo[ext=webm]+bestaudio[ext=webm]/best[ext=webm]/best",
+      "--merge-output-format", "mp4",
+      "--output", join(directory, "original.%(ext)s"),
+      ...(cookiePath ? ["--cookies", cookiePath] : []),
+      ...(proxy ? ["--proxy", proxy] : []),
+      url,
+    ];
+    try {
+      await exec("yt-dlp", args, {
+        signal,
+        windowsHide: true,
+        timeout: 10 * 60_000,
+        maxBuffer: 8 * 1024 * 1024,
+        encoding: "utf8",
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (isRecord(error) && error.code === "ENOENT") {
+        throw new CreatorInputError("下载 Bilibili 视频需要安装 yt-dlp 并加入 PATH");
+      }
+      const stderr = isRecord(error) ? String(error.stderr ?? "") : "";
+      if (settings && settings.retries > 0 && /429|5\d\d|timed? ?out/i.test(stderr)) {
+        await delay(1500, undefined, { signal });
+        await exec("yt-dlp", args, {
+          signal,
+          windowsHide: true,
+          timeout: 10 * 60_000,
+          maxBuffer: 8 * 1024 * 1024,
+          encoding: "utf8",
+        });
+      } else {
+        throw new Error(classifyDownloadError(error, stderr).message);
+      }
+    }
+    const entries = await readdir(directory, { withFileTypes: true });
+    const file = entries.find((e) => e.isFile() && e.name.startsWith("original."));
+    if (!file) throw new Error("yt-dlp 未返回可保存的视频文件");
+    await rename(join(directory, file.name), join(directory, "original"));
+  } finally {
+    if (cookieDir) await rm(cookieDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export async function verifyCreatorHomepageSync(
+  provider: Exclude<Provider, "gelbooru" | "danbooru" | "pixiv" | "gallery">,
+  homepageUrl: string,
+  signal: AbortSignal = AbortSignal.timeout(90_000),
+) {
+  const normalized = normalizeProviderSource(provider, homepageUrl);
+  const settings: SyncSettings = {
+    subscription: { mode: "priority", order: [provider], review: false },
+    avatar: { autoFetchOnImport: false, order: ["pixiv", "x", "fanbox", "bluesky", "misskey", "mastodon", "tumblr"] },
+    enabled: true,
+    hours: 24,
+    catchUp: true,
+    scans: 1,
+    downloads: 1,
+    retries: 1,
+    rotate: false,
+    warp: false,
+    warpPort: 40000,
+    autoConvert: false,
+    replaceAfterConvert: true,
+    includeVideos: false,
+    start: 0,
+    end: 0,
+    parallelism: 1,
+    conversion: { format: "avif", quality: 60, effort: 3, minBytes: 1048576, minSaving: 25, replace: false },
+  };
+  const posts = await galleryTransport.enumerate({ provider, tag: normalized, probeOnly: true }, signal, settings);
+  if (!posts.length) throw new Error("未能从该创作者主页找到可同步的图片作品");
+  const sample = posts[0];
+  const dir = await mkdtemp(join(tmpdir(), "raven-home-check-"));
+  try {
+    if (sample.mediaUrl && galleryTransport.downloadDirect) {
+      const target = join(dir, "original");
+      const res = await galleryTransport.downloadDirect(sample, target, signal, settings);
+      if (res) {
+        return { ok: true, file: `${sample.id}.${res.ext}`, bytes: res.size, mode: "creator-sync" as const };
+      }
+    }
+    await galleryTransport.download(sample, dir, signal, settings);
+    const info = await inspectDownload(dir, sample, signal, undefined, settings);
+    return { ok: true, file: `${sample.id}.${info.ext}`, bytes: info.size, mode: "creator-sync" as const };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
 
 async function streamDirectDownload(
   post: Post,
@@ -2562,6 +3775,14 @@ async function streamDirectDownload(
   const initialUrl = safeMediaUrl(post.provider, post.mediaUrl, post.custom?.url);
   if (!initialUrl) return null;
 
+  const fallbackCandidate = post.fallbackMediaUrl
+    ? safeMediaUrl(post.provider, post.fallbackMediaUrl, post.custom?.url)
+    : undefined;
+  const candidateUrls = fallbackCandidate && fallbackCandidate !== initialUrl
+    ? [initialUrl, fallbackCandidate]
+    : [initialUrl];
+  const allowedExts = allowedExtsForPost(post, settings);
+
   const dataDir = resolve(process.env.DATA_DIR ?? "data");
   const network = await readNetworkSettings(dataDir);
   // Gelbooru can return an HTML page with HTTP 200 without the post referer.
@@ -2572,7 +3793,6 @@ async function streamDirectDownload(
     ...(referer ? { Referer: referer } : {}),
   };
 
-  let currentUrl = initialUrl;
   let fetched: SyncHttpResult | null = null;
   try {
     const concurrencyCap = settings?.downloads === undefined
@@ -2580,45 +3800,57 @@ async function streamDirectDownload(
       : settings.downloads <= 2
         ? settings.downloads
         : Math.min(24, settings.downloads * 2);
-    for (let hop = 0; hop <= 2; hop++) {
-      fetched = await syncHttpFetch(
-        currentUrl,
-        { headers, redirect: "manual", signal },
-        {
-          dataDir,
-          kind: "cdn",
-          settings,
-          network,
-          concurrencyCap,
-          timeoutMs: 60_000,
-          isGelbooruMedia: post.provider === "gelbooru",
-          allowStatuses: [301, 302, 303, 307, 308, 403, 404, 410],
-        },
-      );
-      const status = fetched.response.status;
-      if ([301, 302, 303, 307, 308].includes(status)) {
-        const location = fetched.response.headers.get("location");
-        await fetched.response.body?.cancel();
-        fetched.release();
-        fetched = null;
-        if (hop === 2 || !location) throw new Error("下载跳转次数过多");
-        const nextUrl = safeMediaUrl(post.provider, new URL(location, currentUrl).href, post.custom?.url);
-        if (!nextUrl) throw new Error("下载跳转地址不受信任");
-        currentUrl = nextUrl;
-        continue;
+    for (let cIdx = 0; cIdx < candidateUrls.length; cIdx++) {
+      let currentUrl = candidateUrls[cIdx];
+      let retryNext = false;
+      for (let hop = 0; hop <= 2; hop++) {
+        fetched = await syncHttpFetch(
+          currentUrl,
+          { headers, redirect: "manual", signal },
+          {
+            dataDir,
+            kind: "cdn",
+            settings,
+            network,
+            concurrencyCap,
+            timeoutMs: 60_000,
+            isGelbooruMedia: post.provider === "gelbooru",
+            allowStatuses: [301, 302, 303, 307, 308, 403, 404, 410],
+          },
+        );
+        const status = fetched.response.status;
+        if ([301, 302, 303, 307, 308].includes(status)) {
+          const location = fetched.response.headers.get("location");
+          await fetched.response.body?.cancel();
+          fetched.release();
+          fetched = null;
+          if (hop === 2 || !location) throw new Error("下载跳转次数过多");
+          const nextUrl = safeMediaUrl(post.provider, new URL(location, currentUrl).href, post.custom?.url);
+          if (!nextUrl) throw new Error("下载跳转地址不受信任");
+          currentUrl = nextUrl;
+          continue;
+        }
+        if ((status === 403 || status === 404 || status === 410) && cIdx + 1 < candidateUrls.length) {
+          await fetched.response.body?.cancel();
+          fetched.release();
+          fetched = null;
+          retryNext = true;
+          break;
+        }
+        if (post.provider === "gallery" && (status === 403 || status === 404 || status === 410)) {
+          await fetched.response.body?.cancel();
+          fetched.release();
+          fetched = null;
+          return null;
+        }
+        if (!fetched.response.ok) {
+          await fetched.response.body?.cancel();
+          if (status >= 500 && status < 600) throw new Error(`HTTP ${status}`);
+          throw new Error(classifyDownloadError(new Error(`HTTP ${status}`), "", { channel: "direct" }).message);
+        }
+        break;
       }
-      if (post.provider === "gallery" && (status === 403 || status === 404 || status === 410)) {
-        await fetched.response.body?.cancel();
-        fetched.release();
-        fetched = null;
-        return null;
-      }
-      if (!fetched.response.ok) {
-        await fetched.response.body?.cancel();
-        if (status >= 500 && status < 600) throw new Error(`HTTP ${status}`);
-        throw new Error(classifyDownloadError(new Error(`HTTP ${status}`), "", { channel: "direct" }).message);
-      }
-      break;
+      if (!retryNext) break;
     }
 
     if (!fetched?.response.body) throw new Error("下载响应为空");
@@ -2717,7 +3949,7 @@ async function streamDirectDownload(
     }
 
     const fileType = await fileTypeFromBuffer(Buffer.concat(headChunks, headLen));
-    if (!fileType || !ALLOWED_MEDIA_EXTS.has(fileType.ext)) {
+    if (!fileType || !allowedExts.has(fileType.ext)) {
       await unlink(targetFilePath).catch(() => {});
       throw new Error("下载内容不是支持的图片或视频");
     }
@@ -2791,6 +4023,21 @@ export const galleryTransport: GalleryTransport = {
     if (provider === "gelbooru") {
       return enumerateGelbooruNative(source, signal, settings, discovered, pages);
     }
+    if (provider === "x") {
+      return enumerateX(source, signal, settings, discovered);
+    }
+    if (provider === "misskey") {
+      return enumerateMisskeyNative(source, signal, settings, discovered, pages);
+    }
+    if (provider === "mastodon") {
+      return enumerateMastodonNative(source, signal, settings, discovered, pages);
+    }
+    if (provider === "bluesky") {
+      return enumerateBlueskyNative(source, signal, settings, discovered, pages);
+    }
+    if (provider === "bilibili") {
+      return enumerateBilibiliNative(source, signal, settings, discovered, pages);
+    }
     if (provider === "pixiv") {
       let nativeError:unknown;
       try {
@@ -2801,12 +4048,13 @@ export const galleryTransport: GalleryTransport = {
         if (pages?.page || /HTTP (429|503)/.test(collectErrorText(error))) throw error;
         nativeError=error;
       }
-      const target = /^\d+$/.test(tag) ? "https://www.pixiv.net/users/" + tag : tag;
+      const target = (/^\d+$/.test(tag) ? "https://www.pixiv.net/users/" + tag : tag.replace(/^https:\/\/(?:www\.)?pixiv\.net\/en\//i, "https://www.pixiv.net/"));
       if (!/^https:\/\/www\.pixiv\.net\/(users|user|artworks|tags)\//.test(target)) {
         throw new CreatorInputError("Pixiv 地址无效");
       }
       const args = [
         "--sleep-request", "0.25",
+        "-o", "extractor.pixiv.ugoira=false",
         "-o", "metadata-url=_url",
         "--print", "{id}\tNone\t{x_restrict}\t{tags}\t{num}\t{page_count}\t{_url}",
         ...(source.probeOnly ? ["--range","1"] : []),
@@ -2912,6 +4160,28 @@ export const galleryTransport: GalleryTransport = {
   },
 
   async download(post, directory, signal, settings) {
+    if (post.provider === "bilibili" && post.mediaKind === "video" && !post.mediaUrl) {
+      await downloadBilibiliVideo(post, directory, signal, settings);
+      return;
+    }
+    if (post.provider === "x") {
+      await gallery(
+        [
+          "--no-postprocessors",
+          "-o", "extractor.twitter.retweets=false",
+          "-o", "extractor.twitter.quoted=false",
+          "-o", `extractor.twitter.videos=${settings?.includeVideos ? "true" : "false"}`,
+          "--range", String((post.page ?? 0) + 1),
+          "-D", directory,
+          "-f", "original",
+          postUrl(post),
+        ],
+        signal,
+        false,
+        settings,
+      );
+      return;
+    }
     if (post.provider === "gallery" && post.custom) {
       const url = postUrl(post);
       const output = await gallery(
@@ -2943,7 +4213,7 @@ export const galleryTransport: GalleryTransport = {
   },
 };
 
-export async function inspectDownload(directory: string, post: Post, signal: AbortSignal, filePathOverride?: string) {
+export async function inspectDownload(directory: string, post: Post, signal: AbortSignal, filePathOverride?: string, settings?: SyncSettings) {
   const path = filePathOverride ?? join(directory, "original");
   const maxBytes = (await readNetworkSettings(resolve(process.env.DATA_DIR ?? "data"))).maxFileSizeBytes;
   const info = await stat(path);
@@ -2967,7 +4237,7 @@ export async function inspectDownload(directory: string, post: Post, signal: Abo
     }
   }
   const file = await fileTypeFromBuffer(Buffer.concat(headChunks, headLen));
-  if (!file || !ALLOWED_MEDIA_EXTS.has(file.ext)) throw new Error("下载内容不是支持的图片或视频");
+  if (!file || !allowedExtsForPost(post, settings).has(file.ext)) throw new Error("下载内容不是支持的图片或视频");
   const md5 = md5Hash.digest("hex");
   if (post.md5 && md5 !== post.md5) throw new Error("下载内容与来源记录不一致");
   return { path, ext: file.ext, md5, sha256: sha256Hash.digest("hex"), size };
