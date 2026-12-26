@@ -1,0 +1,61 @@
+import { ArrowUpRight, ChevronDown } from "lucide-react";
+import { useState } from "react";
+import { downloads, isPublicSite, type SiteId } from "../site-registry";
+
+function guide(id: SiteId, domain: string) {
+  if (isPublicSite(id)) return {
+    url: downloads[id][0], link: "打开站点",
+    steps: [downloads[id][1], "粘贴到「公开作品链接」，点「测试公开下载」。公开作品不需要登录凭据。"],
+  };
+  switch (id) {
+    case "pixiv": return {
+      url: "https://www.pixiv.net/", link: "登录 Pixiv",
+      steps: ["用 Chrome 或 Edge 登录 Pixiv，停在首页。", "按 F12，打开「应用程序（Application）→ 存储 → Cookie → https://www.pixiv.net」。", "搜索 PHPSESSID，复制「值」到下方同名框。只用浏览和收藏可跳过同步令牌。"],
+    };
+    case "danbooru": return {
+      url: "https://danbooru.donmai.us/api_keys", link: "打开 API Keys",
+      steps: ["登录后点 My Account → Profile，把个人资料页上的账号名填入「用户名」，不要用邮箱。", "进入 API Keys，选择 New API Key，按提示确认密码，创建用于读取作品的密钥。", "复制新密钥的完整值到「API Key」。若只看到遮罩且无法查看原值，请新建一枚。"],
+    };
+    case "gelbooru": return {
+      url: "https://gelbooru.com/index.php?page=account&s=options", link: "打开账号选项",
+      steps: ["登录后进入 My Account → Options，在页面中查找 API Access 或 API Key。", "在页面给出的参数串里，复制 user_id= 后的数字，填入「用户 ID」。", "复制 api_key= 后到下一个 & 或末尾之间的值，填入「API Key」。不用复制整条链接。"],
+    };
+    case "x": return {
+      url: "https://x.com/home", link: "打开 X",
+      steps: ["在 Chrome 或 Edge 登录自己的 X 账号，打开 x.com 首页。", "按 F12，点「应用程序（Application）→ 存储 → Cookie → https://x.com」。", "依次搜索 auth_token 和 ct0，分别复制同一会话中两行的「值」到同名输入框。ct0 末尾是数字 0。"],
+    };
+    case "misskey": return {
+      url: domain && "https://" + domain + "/settings/api", link: "打开实例 API 设置",
+      steps: ["打开自己登录的 Misskey 实例，将地址栏中 https:// 和下一个 / 之间的域名填入「实例域名」。", "在该实例点「设置 → API → 发行访问令牌」，填写名称 Raven，只勾选所需的读取权限。", "确认生成后，复制页面显示的令牌到「平台访问令牌」。点公开帖子的时间，复制地址栏链接用于下载测试。"],
+    };
+    case "mastodon": return {
+      url: domain && "https://" + domain + "/settings/applications", link: "打开实例开发设置",
+      steps: ["在自己登录的实例中，复制地址栏里的域名。例如 https://mastodon.social/home 只取 mastodon.social。", "进入「偏好设置 → 开发 → 新建应用」，名称填 Raven，保留默认回调地址，仅选所需的读取权限并提交。", "重新打开刚创建的应用，把 Your access token 填入「平台访问令牌」。不要填 Client secret。点公开帖子的时间可复制作品链接。"],
+    };
+    case "bluesky": return {
+      url: "https://bsky.app/", link: "打开 Bluesky",
+      steps: ["登录后点左栏 Profile（个人资料），找到显示名下方以 @ 开头的账号标识。", "去掉开头的 @，将其余部分完整填入「完整用户名」。使用自定义域名时也照原样填写。", "打开公开帖子，点「分享 → 复制链接」，将包含 /post/ 的地址粘贴到下方测试。"],
+    };
+  }
+}
+
+export function SiteGuide({ id, domain }: { id: SiteId; domain: string }) {
+  const [sync, setSync] = useState(false);
+  const { url, link, steps } = guide(id, domain);
+  return <details open className="catalog-guide">
+    <summary>配置教程<ChevronDown size={16} /></summary>
+    <div className="catalog-links">
+      {id === "pixiv" && <>
+        <button type="button" aria-pressed={!sync} onClick={() => setSync(false)}>网页会话</button>
+        <button type="button" aria-pressed={sync} onClick={() => setSync(true)}>同步令牌</button>
+      </>}
+      {url && !sync && <a href={url} target="_blank" rel="noopener noreferrer">{link}<ArrowUpRight size={13} /></a>}
+    </div>
+    {sync ? <ol>
+      <li><span>在已安装 gallery-dl 的电脑上打开 PowerShell，运行 <code>gallery-dl oauth:pixiv</code>。</span></li>
+      <li>在打开的 Pixiv 授权页按 F12，切到「网络（Network）」后再登录。按终端提示找到 callback 请求中的 code，30 秒内回填到本机终端并回车。</li>
+      <li>从终端输出中复制 refresh-token 的值填入下方同步令牌框，不含引号。不要把一次性 code 填到 Raven。</li>
+    </ol> : <ol>{steps.map(step => <li key={step}>{step}</li>)}</ol>}
+    {(id === "pixiv" || id === "x") && <small>会话等同登录权限，请勿分享或截图。</small>}
+  </details>;
+}

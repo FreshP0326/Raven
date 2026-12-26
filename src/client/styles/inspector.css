@@ -1,0 +1,145 @@
+/* Docked right workspace Inspector / Batch Editor */
+.workspace-inspector {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 95;
+  width: min(350px, 92vw);
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-dialog);
+}
+@media (min-width: 821px) {
+  .workspace-inspector {
+    position: relative;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    z-index: 30;
+    flex: 0 0 320px;
+    width: 320px;
+    height: 100%;
+    box-shadow: none;
+  }
+}
+.inspector-empty-state {
+  flex: 1;
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--text-tertiary);
+}
+.inspector-empty-state strong {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+}
+.inspector-empty-state span {
+  max-width: 220px;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.inspector-thumb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+.inspector-thumb-card img {
+  width: 100%;
+  max-height: 170px;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.inspector-thumb-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inspector-batch-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+.inspector-batch-thumbs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.inspector-batch-thumbs img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.inspector-batch-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.inspector-primary-button, .inspector-secondary-button {
+  margin-top: 8px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.inspector-primary-button {
+  border: 1px solid var(--accent-border);
+  background: var(--accent-dim);
+  color: var(--accent);
+  font-weight: 600;
+}
+.inspector-primary-button:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
+.inspector-secondary-button {
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+}
+.inspector-secondary-button:hover:not(:disabled) { border-color: var(--accent-border); color: var(--text-primary); }
+.inspector-primary-button:disabled, .inspector-secondary-button:disabled { opacity: 0.45; cursor: default; }
+.inspector-action-row { display: flex; gap: 8px; }
+.inspector-action-row > button { flex: 1; }
+.inspector-mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.inspector-mode-toggle button {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.inspector-mode-toggle button.is-active { background: var(--accent-dim); color: var(--accent); font-weight: 600; }
+.bulk-selection-bar button { display: inline-flex; align-items: center; gap: 5px; }

@@ -1,0 +1,310 @@
+// @ts-check
+import { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } from "electron";
+import { registerMaintenance } from "./raven-maintenance.mjs";
+import { needsBuild } from "./needs-build.mjs";
+import { execFile } from "node:child_process";
+import { appendFile, mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { getServiceConfig, isViewerProcess, startService, stopOwnedService } from "./raven-service.mjs";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+
+/** @type {InstanceType<typeof BrowserWindow> | null} */
+let mainWindow = null;
+/** @type {InstanceType<typeof Tray> | null} */
+let tray = null;
+/** @type {ReturnType<typeof import("./raven-service.mjs").getServiceConfig> | null} */
+let serviceConfig = null;
+/** @type {import("node:child_process").ChildProcess|null} */
+let ownedChild = null;
+registerMaintenance(() => ({ window: mainWindow, url: serviceConfig?.localUrl, child: ownedChild }));
+let startup = Promise.resolve();
+let shuttingDown = false;
+let stopStartedService = false;
+
+const launchMs = Number(process.env.RAVEN_LAUNCH_MS) || Math.round(globalThis.performance.timeOrigin);
+const seen = new Set();
+/** @param {string} stage */
+function markStartup(stage) {
+  if (seen.has(stage)) return;
+  seen.add(stage);
+  const { dataDir } = getServiceConfig();
+  const line = JSON.stringify({ launchMs, pid: process.pid, stage, elapsedMs: Date.now() - launchMs });
+  void mkdir(dataDir, { recursive: true }).then(() =>
+    appendFile(join(dataDir, "startup.jsonl"), line + "\n")
+  ).catch(error => console.warn("Startup log unavailable", error));
+}
+
+app.setName("Raven");
+Menu.setApplicationMenu(null);
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    showWindow();
+    if (mainWindow && !mainWindow.webContents.isLoadingMainFrame()) openBrowser();
+  });
+  app.on("activate", () => showWindow());
+  startup = startDesktop().catch((error) => {
+    dialog.showErrorBox("Raven 启动失败", error instanceof Error ? error.message : String(error));
+    app.exit(1);
+  });
+}
+
+function openBrowser() {
+  if (!serviceConfig) return;
+  openWebLink(serviceConfig.localUrl);
+}
+
+/** @param {string} url */
+function openWebLink(url) {
+  const target = URL.parse(url);
+  if (!target || !["https:", "http:"].includes(target.protocol) || target.username || target.password) return;
+  void shell.openExternal(url).catch(() => dialog.showErrorBox("无法打开默认浏览器", url));
+}
+
+/** @param {Electron.WebContents} contents */
+function routeWebLinks(contents) {
+  contents.setWindowOpenHandler(({ url }) => {
+    const target = URL.parse(url);
+    if (target && serviceConfig && target.origin === new URL(serviceConfig.localUrl).origin &&
+        /^\/media\/[^/]+\/download$/.test(target.pathname)) {
+      // Keep authenticated downloads in the desktop session.
+      contents.downloadURL(url);
+    } else {
+      openWebLink(url);
+    }
+    return { action: "deny" };
+  });
+  /** @param {Electron.Event<{url: string; isMainFrame: boolean}>} event */
+  function navigate(event) {
+    if (!event.isMainFrame) return;
+    const target = URL.parse(event.url);
+    if (serviceConfig && target?.protocol === "http:" && target.origin === new URL(serviceConfig.localUrl).origin) return;
+    event.preventDefault();
+    openWebLink(event.url);
+  }
+  contents.on("will-navigate", navigate);
+  contents.on("will-redirect", navigate);
+}
+
+function showWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createTray() {
+  const icon = nativeImage.createFromPath(fileURLToPath(new URL("./splash/raven.png", import.meta.url))).resize({width:16,height:16});
+  tray = new Tray(icon);
+  tray.setToolTip("Raven");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "打开图库", click: showWindow },
+    { type: "separator" },
+    { label: "退出 Raven", click: () => app.quit() },
+  ]));
+  tray.on("click", showWindow);
+}
+
+async function ensureBuild() {
+  if (app.isPackaged) return;
+  if (!needsBuild(process.argv.includes("--check-sources"))) {
+    markStartup("build-reused");
+    return;
+  }
+  markStartup("build-start");
+  const run = promisify(execFile);
+  if (process.platform === "win32") {
+    await run("cmd.exe", ["/d", "/c", "pnpm build"], { windowsHide: true });
+  } else {
+    await run("pnpm", ["build"]);
+  }
+  markStartup("build-done");
+}
+
+async function launchService() {
+  const nodePath = process.env.RAVEN_NODE_PATH || (process.platform === "win32" ? "node.exe" : "node");
+  const started = await startService({ owner: "desktop", detached: true, nodePath });
+  if (app.isPackaged && !started.startedByUs &&
+      (!started.owner || !await isViewerProcess(started.owner.pid, started.config))) {
+    throw new Error(`端口 ${started.config.port} 已被其他图库占用，请退出该服务或修改 ${process.env.RAVEN_CONFIG_PATH} 中的 PORT。`);
+  }
+  return started;
+}
+
+async function prepareService() {
+  await ensureBuild();
+  if (shuttingDown) return;
+  markStartup("service-start");
+  const started = await launchService();
+  markStartup(started.startedByUs ? "service-ready" : "service-reused");
+  serviceConfig = started.config;
+  stopStartedService = started.startedByUs;
+  if (started.startedByUs && started.child) watchOwnedService(started.child);
+  return started.config;
+}
+
+async function startDesktop() {
+  const pending = prepareService();
+  // Observe failures even if the service exits before Electron is ready.
+  void pending.catch(() => {});
+  try {
+    await app.whenReady();
+    markStartup("electron-ready");
+    const window = new BrowserWindow({
+      width: 1440,
+      height: 920,
+      minWidth: 760,
+      minHeight: 560,
+      title: "Raven",
+      icon: fileURLToPath(new URL("./splash/raven.png", import.meta.url)),
+      frame: false,
+      show: false,
+      backgroundColor: "#000000",
+      webPreferences: {
+        preload: fileURLToPath(new URL("./raven-desktop-preload.cjs", import.meta.url)),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    mainWindow = window;
+    routeWebLinks(window.webContents);
+    window.webContents.on("console-message", ({ message }) => {
+      const match = /^\[raven-startup\] (bootstrap|gallery|thumbnail)$/.exec(message);
+      if (match) markStartup(match[1]);
+    });
+    const reportMaximized = () => window.webContents.send("raven:window-maximized-change", window.isMaximized());
+    window.on("maximize", reportMaximized);
+    window.on("unmaximize", reportMaximized);
+    window.on("close", (event) => {
+      if (!shuttingDown) {
+        event.preventDefault();
+        window.hide();
+      }
+    });
+    window.on("closed", () => { mainWindow = null; });
+    createTray();
+    // The gallery server may still be building. Paint a local page first.
+    await window.loadFile(fileURLToPath(new URL("./splash/index.html", import.meta.url)));
+    if (shuttingDown) return;
+    window.show();
+    markStartup("splash");
+    const config = await pending;
+    if (shuttingDown || !config) return;
+    await window.loadURL(config.localUrl);
+    markStartup("document-loaded");
+
+  } catch (error) {
+    await pending.catch(() => {});
+    tray?.destroy();
+    tray = null;
+    if (stopStartedService && serviceConfig) await stopOwnedService("desktop", serviceConfig);
+    throw error;
+  }
+}
+
+/** Restart only the service launched by this desktop process after a library switch. @param {import("node:child_process").ChildProcess} child */
+function watchOwnedService(child) {
+  ownedChild = child;
+  child.once("exit", () => { if (ownedChild === child) ownedChild = null; });
+  child.on("message", (message) => {
+    if (!message || typeof message !== "object" || !("type" in message) || message.type !== "trash-library" ||
+        !("path" in message) || typeof message.path !== "string" || !/\.(library|vault)$/i.test(message.path) ||
+        !("id" in message) || typeof message.id !== "string") return;
+    const { id, path } = message;
+    /** @param {boolean} ok */
+    const respond = (ok) => {
+      if (child.connected) child.send({ type: "trash-library-result", id, ok }, () => {});
+    };
+    void shell.trashItem(path).then(() => respond(true), () => respond(false));
+  });
+  child.once("exit", (code) => {
+    if (code !== 75 || shuttingDown) return;
+    void (async () => {
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
+      if (shuttingDown) return;
+      if (app.isPackaged) {
+        const { loadSettings } = await import("./windows/settings.mjs");
+        loadSettings();
+      } else {
+        const { reloadEnvFile } = await import("./raven-service.mjs");
+        await reloadEnvFile(process.env.RAVEN_CONFIG_PATH || undefined);
+      }
+      const restarted = await launchService();
+      const moved = serviceConfig?.port !== restarted.config.port;
+      serviceConfig = restarted.config;
+      stopStartedService = restarted.startedByUs;
+      if (restarted.startedByUs && restarted.child) watchOwnedService(restarted.child);
+      if (moved && mainWindow) await mainWindow.loadURL(restarted.config.localUrl);
+    })().catch((error) => {
+      console.error("切换素材库后无法重新启动服务", error);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        void dialog.showMessageBox(mainWindow, {
+          type: "error",
+          title: "素材库切换失败",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
+  });
+}
+
+ipcMain.handle("raven:copy-originals", async (event, ids, image) => {
+  if (!mainWindow || !serviceConfig || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== mainWindow.webContents.mainFrame ||
+      new URL(event.senderFrame.url).origin !== new URL(serviceConfig.localUrl).origin) return { error: "请在画廊主窗口复制文件" };
+  const { copyOriginals } = await import("./raven-clipboard.mjs");
+  return copyOriginals(event.sender.session, serviceConfig.localUrl, ids, image === true);
+});
+
+ipcMain.handle("raven:open-original", async (event, id, deleted) => {
+  if (!mainWindow || !serviceConfig || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== mainWindow.webContents.mainFrame ||
+      new URL(event.senderFrame.url).origin !== new URL(serviceConfig.localUrl).origin) return { error: "请在画廊主窗口打开文件" };
+  const { openOriginal } = await import("./raven-open-original.mjs");
+  return openOriginal(event.sender.session, serviceConfig.localUrl, id, deleted === true);
+});
+
+ipcMain.handle("raven:choose-library", async (event) => {
+  if (!mainWindow || !serviceConfig || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== mainWindow.webContents.mainFrame ||
+      new URL(event.senderFrame.url).origin !== new URL(serviceConfig.localUrl).origin) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "选择已有素材库", properties: ["openDirectory", "treatPackageAsDirectory"],
+  });
+  return result.canceled ? null : result.filePaths[0] ?? null;
+});
+ipcMain.handle("raven:window-minimize", (event) => {
+  BrowserWindow.fromWebContents(event.sender)?.minimize();
+});
+ipcMain.handle("raven:window-toggle-maximize", (event) => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window) return false;
+  if (window.isMaximized()) window.unmaximize();
+  else window.maximize();
+  return window.isMaximized();
+});
+ipcMain.handle("raven:window-is-maximized", (event) => {
+  return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false;
+});
+ipcMain.handle("raven:window-close", (event) => {
+  BrowserWindow.fromWebContents(event.sender)?.close();
+});
+
+app.on("before-quit", (event) => {
+  if (shuttingDown) return;
+  event.preventDefault();
+  shuttingDown = true;
+  tray?.destroy();
+  tray = null;
+  void (async () => {
+    await startup;
+    if (stopStartedService) {
+      await stopOwnedService("desktop", serviceConfig ?? undefined);
+    }
+  })().catch((error) => {
+    console.error("无法停止桌面应用启动的服务", error);
+  }).finally(() => app.exit(0));
+});

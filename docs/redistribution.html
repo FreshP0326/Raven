@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Windows x64 再分发复核</title>
+<style>body{background:#000;color:white;font:16px/1.7 system-ui;max-width:880px;margin:36px auto;padding:0 20px;overflow-wrap:anywhere}h2{border-top:1px solid #444;padding-top:15px;font-size:20px}a{color:#7edfc4}strong{color:#ffd396}</style>
+<h1>Windows x64 再分发复核</h1>
+<p>2026-12-26 · 1.0.0-rc.4 · <strong>仅附有 native-manifest.json 的安装包与下列原生源码归档配套。缺少清单的开发构建不可公开分发。</strong></p>
+<p>项目原创部分采用非商业共享许可，安装根目录见 LICENSE-project.txt。第三方组件按各自许可分发，项目条款不限制其独立使用。以下路径以安装目录的 resources 为基准。</p>
+<h2>运行时和应用依赖</h2>
+<p>Electron 的 LICENSE 和 LICENSES.chromium.html 位于安装根目录。Node.js 的版本对应声明在 NODE-LICENSE.txt。Inno Setup 保留原版权、网址和关于信息，感谢 Jordan Russell、Martijn Laan。<a href="https://github.com/kira-96/Inno-Setup-Chinese-Simplified-Translation/tree/1ff90acc4ed4aee82b1cda43253243deee3daed4">简中翻译</a>使用 MIT，见 licenses/Inno-Chinese-MIT.txt。</p>
+<p><a href="windows-dependencies.json">生产依赖清单</a>共 163 个包名、170 个版本，含实际打包时额外出现的 tslib 2.8.1（0BSD）。MIT、ISC、BSD、Blue Oak、Apache 等按原文保留声明。rc 和 expand-template 选择 MIT，pako 同时保留 MIT 和源文件内 zlib 声明。服务端原文位于 app/node_modules，前端打包依赖的许可位于 licenses。PDF.js 所附字体、字符映射及 WASM 保留子目录授权。better-sqlite3 使用 MIT，<a href="https://sqlite.org/copyright.html">SQLite 核心为公有领域</a>。</p>
+<p>五份本地字体文件的来源、改名转换和 SIL OFL 1.1 见 app/dist-client/font-licenses.txt。字体可以随应用分发，须保留声明，不得单独出售，修改版遵守保留字体名称要求。</p>
+<h2>sharp 0.34.5 与 libvips 8.17.3</h2>
+<p>sharp 采用 Apache 2.0。Windows 预编译包另含 LGPLv3 或更高版本组件。详见 app/node_modules/@img/sharp-win32-x64 中的 README.md、versions.json 与 licenses 目录中的 LGPL、GPL 和 MPL 正文。可修改、替换兼容 DLL，并对修改进行调试和必要的逆向工程。退出应用和服务后可替换该包 lib 目录下的 DLL。</p>
+<p>libvips-42.dll 与<a href="https://github.com/libvips/build-win64-mxe/releases/download/v8.17.3/vips-dev-w64-web-8.17.3-static.zip">官方 Windows web x64 构建</a>的 SHA-256 一致。<a href="https://github.com/libvips/libvips/tree/v8.17.3">libvips 源码</a> · <a href="https://github.com/libvips/build-win64-mxe/tree/3c9ae8ebc1f0d72eba55b03af26c60177031d711">依赖版本、补丁和构建脚本</a> · <a href="https://github.com/lovell/sharp/tree/v0.34.5">sharp 源码</a> · <a href="https://cairographics.org/releases/cairo-1.18.4.tar.xz">Cairo 1.18.4 源码</a>。此软件使用 FreeType 项目软件，版权归 FreeType 项目作者。</p>
+<p>This software is based in part on the work of the Independent JPEG Group.</p>
+<h2>Canvas 1.0.2</h2>
+<p>配套构建使用 <a href="https://github.com/Brooooooklyn/canvas/tree/v1.0.2">Canvas</a>（MIT）和 <a href="https://github.com/google/skia/tree/634e970210b7f8233cec53510bf82a3c9c18a80d">Skia</a>（BSD）。Raven 修改了 Windows 编译参数并锁定 Rust 依赖，使用上游 Skia 静态库重新编译 Canvas。源码包保留原始源码、变更后的 build.rs、Cargo.lock、Skia 库校验值和外部依赖版本。</p>
+<h2>源码与声明</h2>
+<p>分发时请在安装包同一下载位置免费提供 Raven-1.0.0-rc.4-native-sources.zip，保留文件名、校验值和第三方许可。归档包含 libvips 的 28 个组件源码、MXE 脚本和补丁、sharp C++ 包装库源码，以及两份 Cargo.lock 引用的 436 个注册表源码包。清单包含开发和其他平台依赖。</p>
+<p>配套构建可查阅 <a href="native-manifest.json">SHA-256 清单</a> · <a href="native-build.html">构建与替换说明</a> · <a href="native-notices.txt">原生组件声明</a> · <a href="COPYRIGHT-library.html">Rust 标准库版权</a>。</p>
+</html>

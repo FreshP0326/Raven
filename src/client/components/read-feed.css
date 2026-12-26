@@ -1,0 +1,51 @@
+.read-feed {
+  position: absolute;
+  z-index: 4;
+  right: calc(22px + env(safe-area-inset-right));
+  bottom: calc(18px + env(safe-area-inset-bottom));
+}
+.read-feed button {
+  display: block;
+  width: 54px;
+  height: 54px;
+  background: transparent;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  animation: read-feed-pop 520ms both;
+}
+.read-feed svg {
+  display: block;
+  width: 100%;
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 35%));
+  transition: transform 170ms ease-out;
+}
+.read-feed button:enabled:is(:hover, :focus-visible) svg { transform: translateY(-3px) rotate(-7deg); }
+.read-feed [role="alert"], .read-feed button:enabled:is(:hover, :focus-visible)::after {
+  content: attr(aria-label);
+  position: absolute;
+  bottom: 115%;
+  right: 0;
+  width: max-content;
+  max-width: min(250px, 70vw);
+  padding: 5px 9px;
+  color: var(--text-primary);
+  background: var(--surface-raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+.read-feed [role="alert"] { color: var(--danger); }
+.read-feed [role="alert"] + button::after { display: none; }
+[data-unread-count] { display: inline-block; }
+@keyframes read-feed-pop {
+  from { transform: translateY(30px) scale(.1); }
+  65% { transform: translateY(-4px) scale(1.14); }
+  85% { transform: scale(.94); }
+  to { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .read-feed button { animation: none; }
+  .read-feed svg { transition: none; }
+}

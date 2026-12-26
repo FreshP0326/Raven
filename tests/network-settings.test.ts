@@ -1,0 +1,150 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { networkFetch, readNetworkSettings, stageImage, saveNetworkSettings } from "../src/server/network-settings.js";
+import Fastify from "fastify";
+import { registerOnlineGalleryRoutes } from "../src/server/online-gallery.js";
+
+const directories: string[] = [];
+async function directory() {
+  const path = await mkdtemp(join(tmpdir(), "network-settings-"));
+  directories.push(path);
+  return path;
+}
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
+});
+
+describe("network settings", () => {
+  it("uses safe defaults and persists validated limits without credentials", async () => {
+    const dataDir = await directory();
+    expect(await readNetworkSettings(dataDir)).toEqual({
+      proxyMode: "direct", proxyUrl: "", maxFileSizeBytes: 1024 * 1024 * 1024, downloads: 3, requestsPerSecond: 2,
+    });
+    const saved = await saveNetworkSettings(dataDir, {
+      proxyMode: "manual", proxyUrl: "http://127.0.0.1:7890", maxFileSizeBytes: 4 * 1024 * 1024 * 1024, downloads: 4, requestsPerSecond: 3,
+    });
+    expect(await readNetworkSettings(dataDir)).toEqual(saved);
+    expect(await readFile(join(dataDir, "network-settings.json"), "utf8")).not.toContain("password");
+  });
+
+  it.each([
+    { proxyUrl: "http://user:secret@127.0.0.1:7890", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2 },
+    { proxyUrl: "ftp://127.0.0.1:1080", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2 },
+    { proxyUrl: "", maxFileSizeBytes: 1024, downloads: 3, requestsPerSecond: 2 },
+  ])("rejects unsafe or invalid settings", async value => {
+    await expect(saveNetworkSettings(await directory(), value)).rejects.toThrow();
+  });
+
+  it("accepts HTTP, HTTPS and SOCKS5 proxy endpoints", async () => {
+    const dataDir = await directory();
+    for (const proxyUrl of ["http://127.0.0.1:7890", "https://proxy.example:8443", "socks5://127.0.0.1:1080", "socks5h://127.0.0.1:1080"]) {
+      await expect(saveNetworkSettings(dataDir, {
+        proxyMode: "manual", proxyUrl, maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2,
+      })).resolves.toMatchObject({ proxyUrl });
+    }
+  });
+
+  it("exposes network settings only to admins and validates updates", async () => {
+    const dataDir = await directory();
+    const app = Fastify();
+    registerOnlineGalleryRoutes(app, async (_request, reply) => { reply.code(401).send({ error: "unauthorized" }); return false; }, dataDir);
+    try {
+      expect((await app.inject("/api/admin/network-settings")).statusCode).toBe(401);
+      expect((await app.inject({ method: "PUT", url: "/api/admin/network-settings", payload: {} })).statusCode).toBe(401);
+    } finally {
+      await app.close();
+    }
+
+    const adminApp = Fastify();
+    registerOnlineGalleryRoutes(adminApp, async () => true, dataDir);
+    try {
+      const saved = await adminApp.inject({
+        method: "PUT", url: "/api/admin/network-settings",
+        payload: { proxyMode: "manual", proxyUrl: "http://127.0.0.1:7890", maxFileSizeBytes: 3 * 1024 ** 3, downloads: 5, requestsPerSecond: 4 },
+      });
+      expect(saved.statusCode).toBe(200);
+      expect(saved.json()).toMatchObject({ downloads: 5, requestsPerSecond: 4, maxFileSizeBytes: 3 * 1024 ** 3 });
+      expect((await adminApp.inject("/api/admin/network-settings")).json()).toEqual(saved.json());
+      const invalid = await adminApp.inject({
+        method: "PUT", url: "/api/admin/network-settings",
+        payload: { proxyMode: "manual", proxyUrl: "ftp://127.0.0.1:1080", maxFileSizeBytes: 3 * 1024 ** 3, downloads: 5, requestsPerSecond: 4 },
+      });
+      expect(invalid.statusCode).toBe(400);
+    } finally {
+      await adminApp.close();
+    }
+  });
+
+  it("checks only the selected domains with HEAD and reports independent failures", async () => {
+    const app = Fastify();
+    const dir = await directory();
+    registerOnlineGalleryRoutes(app, async () => true, dir);
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      expect(init.method).toBe("HEAD");
+      expect(init.redirect).toBe("manual");
+      return new Response(null, { status: url.includes("pximg") ? 503 : 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await app.inject({ method: "POST", url: "/api/admin/network-settings/check", payload: { source: "pixiv" } });
+      expect(result.json().sites).toEqual([{ source: "pixiv", api: "ok", media: "failed", checkedAt: expect.any(String) }]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally { await app.close(); }
+  });
+
+  it("holds a download slot until the response body is consumed", async () => {
+    const dataDir = await directory();
+    await saveNetworkSettings(dataDir, {
+      proxyUrl: "", maxFileSizeBytes: 50 * 1024 * 1024, downloads: 1, requestsPerSecond: 10,
+    });
+    let calls = 0;
+    vi.stubGlobal("fetch", async () => {
+      calls++;
+      return new Response(new ReadableStream({ start(controller) { controller.enqueue(Uint8Array.of(1)); controller.close(); } }));
+    });
+    const first = await networkFetch("https://example.test/one", {}, dataDir);
+    const waiting = networkFetch("https://example.test/two", {}, dataDir);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(calls).toBe(1);
+    await first.arrayBuffer();
+    const second = await waiting;
+    await second.arrayBuffer();
+    expect(calls).toBe(2);
+  });
+
+  it("removes aborted requests from the concurrency queue", async () => {
+    const dataDir = await directory();
+    await saveNetworkSettings(dataDir, {
+      proxyUrl: "", maxFileSizeBytes: 50 * 1024 * 1024, downloads: 1, requestsPerSecond: 10,
+    });
+    let calls = 0;
+    vi.stubGlobal("fetch", async () => {
+      calls++;
+      return new Response(new ReadableStream({ start(controller) { controller.enqueue(Uint8Array.of(1)); controller.close(); } }));
+    });
+    const first = await networkFetch("https://example.test/one", {}, dataDir);
+    const controller = new AbortController();
+    const waiting = networkFetch("https://example.test/two", { signal: controller.signal }, dataDir);
+    controller.abort();
+    await expect(waiting).rejects.toThrow();
+    await first.arrayBuffer();
+    const third = await networkFetch("https://example.test/three", {}, dataDir);
+    await third.arrayBuffer();
+    expect(calls).toBe(2);
+  });
+
+  it("rejects oversized streamed bodies even when content length is missing", async () => {
+    const response = new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(8));
+        controller.enqueue(new Uint8Array(8));
+        controller.close();
+      },
+    }));
+    await expect(stageImage(response, 12)).rejects.toThrow("超出单文件大小上限");
+  });
+});

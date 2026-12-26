@@ -1,0 +1,54 @@
+.share-dialog {
+  margin: auto;
+  width: min(440px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0 16px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font: 13px/1.5 var(--font-sans);
+  box-shadow: var(--shadow-pop);
+}
+.share-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.share-dialog :is(header,footer,.share-object,.share-pass,.share-buttons,.share-receipt),
+.share-dialog fieldset > * { display:flex; align-items:center; gap:8px; }
+.share-dialog header { height:48px; font-size:15px; justify-content:space-between; border-bottom:1px solid var(--line); }
+.share-dialog .share-object { margin:14px 0; }
+.share-dialog .share-object span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.share-dialog small { flex:none; font-size:12px; color:var(--text-secondary); }
+.share-dialog fieldset { display:grid; gap:14px; border:0; margin:0; padding:0; min-width:0; }
+.share-dialog fieldset > * { justify-content:space-between; }
+.share-dialog fieldset :is(.ui-segmented,.share-pass,label > input) { width:70%; }
+.share-dialog .ui-segmented-btn { flex:1; }
+.share-dialog .ui-input { min-width:0; height:36px; background:var(--bg); }
+.share-dialog .share-pass input { flex:1; }
+.share-dialog footer { margin-top:14px; padding-top:14px; justify-content:flex-end; border-top:1px solid var(--line); }
+.share-dialog footer .is-danger { margin-right:auto; }
+.share-dialog .share-receipt { gap:14px; flex-wrap:wrap; }
+.share-dialog .share-receipt > div:last-child { min-width:0; flex:1 1 220px; }
+.share-dialog .share-receipt input { width:100%; margin:8px 0; font:12px monospace; }
+.share-dialog .share-buttons { flex-wrap:wrap; }
+.share-dialog p { color:var(--warn); margin:12px 0 0; }
+.share-dialog [role=alert] { color:var(--danger); }
+.share-dialog [role=status]:not(:empty) { margin-top:10px; }
+@media(max-width:480px) {
+  .share-dialog fieldset > *:not(:last-child) { flex-direction:column; align-items:stretch; }
+  .share-dialog fieldset :is(.ui-segmented,.share-pass,label > input) { width:100%; }
+  .share-dialog .share-object { flex-wrap:wrap; }
+}
+
+.share-edit-name {
+  background: transparent;
+  min-width: 0;
+  width: auto;
+  field-sizing: content;
+  max-width: calc(100% - 88px);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  text-overflow: ellipsis;
+}
+.share-edit-name:hover, .share-edit-name:focus { border-color: var(--accent); }

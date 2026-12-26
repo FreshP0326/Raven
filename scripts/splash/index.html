@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'">
+  <title>Raven</title>
+  <style>
+    body {
+      margin: 0; height: 100vh; display: grid; grid-template-columns: 55% 45%;
+      background: #000; color: #fff; font-family: system-ui, sans-serif;
+      user-select: none; -webkit-app-region: drag;
+    }
+    #landscape { width: 100%; height: 100%; min-height: 0; }
+    main { align-self: center; padding-left: 7vw; }
+    .mark { display: block; width: clamp(24px, 2.7vw, 48px); }
+    h1 { font-size: clamp(40px, 5.4vw, 96px); letter-spacing: -.05em; margin: .4em 0 .3em; }
+    p { margin: 0; color: #bbb; font-size: clamp(15px, 1.5vw, 26px); }
+    header { position: fixed; top: 0; right: 0; display: flex; -webkit-app-region: no-drag; }
+    button { width: 46px; height: 34px; background: transparent; border: 0; color: white; font-size: 16px; }
+    button:hover { background: #282828; }
+    #close:hover { background: #c42b1c; }
+  </style>
+  <script defer src="splash.js"></script>
+</head>
+<body>
+  <header>
+    <button id="minimize" aria-label="最小化">−</button>
+    <button id="maximize" aria-label="最大化或还原">□</button>
+    <button id="close" aria-label="关闭">×</button>
+  </header>
+  <svg id="landscape" viewBox="0 0 400 320" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs>
+      <linearGradient id="sky" x2="0" y2="1">
+        <stop stop-color="#10132e"/>
+        <stop offset=".44" stop-color="var(--sky)"/>
+        <stop offset=".69" stop-color="var(--horizon)"/>
+        <stop offset="1" stop-color="#231c45"/>
+      </linearGradient>
+    </defs>
+    <rect width="400" height="320" fill="url(#sky)"/>
+    <path id="stars" stroke="white" stroke-linecap="round" stroke-width="1.3"/>
+    <circle id="sun" cx="226" cy="169" r="53" fill="var(--light)"/>
+    <g id="bay">
+      <path fill="#653652" d="M0 135l80 34 24-4 65 32 50 9 95-32 30 3 56-29v73H0z"/>
+      <path fill="#2a1e40" d="M0 166l88 32 66 11 28 10h88l130-43v49H0z"/>
+      <path fill="#16162e" d="M0 194l104 29H0zm400-5-110 34h110z"/>
+    </g>
+    <g id="summit">
+      <path fill="#465686" d="M0 165L75 96 146 182 195 153 245 190 330 103 400 163V224H0Z"/>
+      <path fill="#c7e2fc" d="M45 124L75 96 110 139 74 116 70 128 64 117ZM300 134L330 103 363 131 329 115 321 128 318 121Z"/>
+      <path fill="#182848" d="M0 136L99 187 127 185 219 224H0ZM400 145L310 200 276 207 255 224H400Z"/>
+    </g>
+    <g id="city">
+      <path fill="#68375e" d="M0 180H65V153H96V175H130V205H238V180H270V144H310V169H366V130H400V224H0Z"/>
+      <path fill="#281b43" d="M0 159H52V205H84V183H113V212H166V224H0ZM400 159H357V197H326V178H298V206H268V224H400Z"/>
+      <path stroke="#281b43" stroke-width="2" d="M285 150V110M111 198V156"/>
+      <path stroke="#ffc997" stroke-dasharray="3 5" stroke-width="2" d="M16 184H48M88 194H107M278 155H300M278 162H300M303 185H320M363 175H395"/>
+    </g>
+    <path id="water" stroke="var(--light)" opacity=".65"/>
+    <path fill="#050610" d="M0 238l132 40 35 23 83 19H0zm400 16-63 35-62 31h125z"/>
+    <path d="M110 114q10-1 16 6 3-9 16-12m-47 23 8 3 7-6m50-31 8 4 7-7" stroke="#23162f" stroke-width="2" fill="none"/>
+  </svg>
+  <main>
+    <svg class="mark" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="28" fill="#111827"/>
+  <path d="M34 36L60 90L79 60" stroke="#FFFFFF" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M34 36L60 90L79 60" stroke="#111827" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="94" cy="35" r="10.5" fill="var(--accent, #0F9D7A)"/>
+</svg>
+    <h1>Raven</h1>
+    <p role="status">正在准备画廊</p>
+  </main>
+</body>
+</html>

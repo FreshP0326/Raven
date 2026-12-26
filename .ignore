@@ -1,0 +1,12 @@
+.audit/
+data/
+release/
+dist-client/
+dist-server/
+coverage/
+pnpm-lock.yaml
+src/client/fonts/**/*.woff2
+docs/**/*.png
+docs/**/*.jpg
+docs/**/*.jpeg
+docs/**/*.webp

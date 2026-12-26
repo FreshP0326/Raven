@@ -1,0 +1,59 @@
+.vault-recovery {
+  width: min(480px, calc((100vw - 24px) / var(--ui-zoom, 1)));
+  max-height: calc((100dvh - 24px) / var(--ui-zoom, 1));
+  container-type: inline-size;
+  overflow: auto;
+  padding: var(--space-6);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-dialog), var(--glass-highlight);
+  color: var(--text-primary);
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.vault-recovery[open] { display: flex; flex-direction: column; animation: dialog-in var(--duration-base) var(--ease-out) both; }
+.vault-recovery::backdrop { background: var(--scrim); animation: scrim-in var(--duration-fast) ease-out both; }
+.settings-modal .index-card .vault-recovery h2 { margin: 0 0 16px; font-size: var(--text-lg); }
+.vault-recovery p, .vault-recovery small { display: block; margin: 8px 0; color: var(--text-secondary); line-height: 1.65; font-size: var(--text-sm); }
+.vault-recovery .vault-source, .vault-recovery .vault-safe, .vault-recovery footer { display: flex; align-items: center; gap: 10px; }
+.vault-recovery .vault-source { padding: 12px 0; border-block: 1px solid var(--line); margin-bottom: 14px; }
+.vault-recovery .vault-source small { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.vault-recovery .vault-safe, .vault-source svg { color: var(--accent); }
+.vault-recovery svg { flex-shrink: 0; }
+.vault-recovery .danger, .vault-recovery [role=alert] { color: var(--danger-strong); }
+.vault-recovery footer { flex: none; margin-top: 20px; justify-content: flex-end; flex-wrap: wrap; }
+.index-card .vault-recovery footer button { min-height: 36px; padding: 0 14px; transition: background var(--duration-fast) var(--ease-out); }
+.index-card .vault-recovery button.danger { color: var(--danger-strong); border-color: var(--danger-border); background: var(--danger-dim); }
+.index-card .vault-recovery button.danger:enabled:hover { background: var(--danger-hover); }
+.index-card .vault-recovery button.primary { background: var(--accent); color: var(--bg); }
+.index-card .vault-recovery button.primary:enabled:hover { background: color-mix(in srgb,var(--accent) 88%,var(--text-primary)); }
+.vault-recovery label { display: grid; gap: 6px; margin: 14px 0; font-size: var(--text-sm); }
+.vault-recovery textarea { field-sizing: content; resize: none; font: inherit; overflow-wrap: anywhere; width: 100%; min-width: 0; border: 1px solid var(--line-strong); padding: 9px; border-radius: var(--radius-md); background: var(--bg); color: inherit; }
+.vault-recovery progress { width: 100%; accent-color: var(--accent); }
+.vault-steps { display: flex; gap: 8px; list-style: none; padding: 0; margin: 0 0 16px; color: var(--text-secondary); font-size: var(--text-xs); }
+.vault-steps li { flex: 1; border-bottom: 2px solid var(--line); padding-bottom: 8px; }
+.vault-steps [aria-current] { color: var(--accent); border-color: currentColor; }
+@media (max-width: 520px), (max-height: 680px) { .vault-recovery { padding: 16px; } .vault-recovery footer { gap: 6px; } }
+
+.vault-body { min-height: 0; flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; padding: 4px; margin: -4px; }
+.vault-recovery label { grid-template-columns: minmax(0, 1fr); }
+.vault-recovery > h2 { flex: none; }
+.vault-recovery .vault-source > div { min-width: 0; }
+@container (max-width: 360px) {
+  .vault-recovery footer { margin-top: 10px; }
+  .vault-recovery label { margin: 8px 0; gap: 3px; }
+  .vault-recovery .vault-steps { margin-bottom: 6px; }
+  .vault-recovery .vault-steps li:not([aria-current]) { display: none; }
+  .vault-recovery .vault-steps [aria-current] { padding-bottom: 6px; }
+  .vault-recovery textarea { padding-block: 6px; }
+  .index-card .vault-recovery footer button { min-width: 0; max-width: 100%; white-space: normal; padding: 5px 9px; }
+  .settings-modal .index-card .vault-recovery > h2 { padding: 0; margin-bottom: 10px; }
+}
+@container (max-width: 230px) {
+  .vault-recovery footer { margin-top: 8px; gap: 5px; }
+  .index-card .vault-recovery footer button { flex: 1 1 auto; font-size: 12px; padding-inline: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vault-recovery[open], .vault-recovery::backdrop { animation: none; }
+}

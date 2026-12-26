@@ -1,0 +1,13 @@
+{
+  "version": "1.0.0-rc.4",
+  "files": {
+    "COPYRIGHT-library.html": "5647be074c8edf7339fd863055923a8fc80bc5610a8d4661ec3b767b9d392c27",
+    "native-build.html": "933d51a606b5b483a0ee282c8758c37471ec3700d3f8ee6641b9fac3d5e25ff2",
+    "native-notices.txt": "af3aa9938a458c030d03b0fd2e9a07812244a049bc8207a2c7b572648870d27b",
+    "Raven-1.0.0-rc.4-native-sources.zip": "2e2c605eb04c954e5521d1d12347128cd7611cd31ce4b24cc5a824259f28ebbc",
+    "skia.win32-x64-msvc.node": "c9fd6c64178ceccfe59a08a6e8d70115fd3e9e09d2f3feb97535e48d2594dbab",
+    "libvips-42.dll": "f8d356def73941668252347b825055310e99023ff77c7d3036e592d0771e1529",
+    "libvips-cpp-8.17.3.dll": "f1b3c3eeea1b6a8292a69d78dd2cd1debacb9951cabdd9217a57e34137570cd1",
+    "sharp-win32-x64.node": "afc813593f255968ddae8f1d66557e0f96484bb374606e4eb2267a7dbc7cb25a"
+  }
+}

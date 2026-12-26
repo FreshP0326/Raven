@@ -1,0 +1,37 @@
+.subscription-policy {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text-primary);
+  padding: 6px 0;
+  border: 0;
+  margin: 0;
+  font-size: var(--text-base);
+}
+.subscription-policy > div, .subscription-policy label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-height: 30px;
+}
+.subscription-policy > label, .subscription-policy > div:not(:last-child) {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.subscription-policy > div label { margin-right: auto; }
+.subscription-policy > label select { margin: 0 0 0 auto; }
+.subscription-policy :is(button,select) {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  border-radius: var(--radius-md);
+  padding: 5px 8px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.subscription-policy :is(p,small) { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); }
+.subscription-policy button:disabled { opacity: .35; cursor: default; }
+.subscription-policy input { accent-color: var(--accent); }
+.subscription-policy button svg { display: block; }
+.subscription-policy button.profile-primary { background: var(--accent); color: var(--accent-ink); }

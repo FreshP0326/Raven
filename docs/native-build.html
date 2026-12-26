@@ -1,0 +1,29 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raven RC4 原生组件构建说明</title>
+<style>body{background:#000;color:#fff;font:16px/1.7 system-ui;max-width:900px;margin:32px auto;padding:0 16px;overflow-wrap:anywhere}h2{font-size:20px;border-top:1px solid #444;padding-top:16px}code,pre{color:#a5ebce;white-space:pre-wrap}</style>
+<h1>Raven 1.0.0-rc.4 · Windows x64</h1>
+<p>从安装包同一下载位置取得 Raven-1.0.0-rc.4-native-sources.zip。用 Get-FileHash 比对随安装包提供的 native-manifest.json。以下路径相对于解压目录。checksums.json 列出源码输入的 SHA-256。构建需要另装工具链，首次配置可能联网。保留上游许可证及修改和调试第三方库的权利。</p>
+<h2>libvips 8.17.3 和 sharp 0.34.5</h2>
+<p>在支持符号链接的 Linux 上解开 build-win64-mxe.tar.gz（libvips/build-win64-mxe 3c9ae8ebc1f0d72eba55b03af26c60177031d711）及 mxe.tar.gz（llvm-mingw-20251022，bfbc05093d081116e6cd22bb523d6c9bbb9394aa）。按上游 README 安装容器工具。保留 build 目录的覆盖配置和补丁，将 vips.json 所列原包按 file 字段复制到 build/pkg/。在 container/Dockerfile 中把 make gendef 前的缓存挂载命令改为以下两行，保留 make 后的原参数。在 container/base.Dockerfile 的 git clone 命令末尾加上 &amp;&amp; git -C mxe checkout bfbc05093d081116e6cd22bb523d6c9bbb9394aa。<pre>RUN --mount=type=cache,id=mxe-download,target=/usr/local/mxe/pkg &#92;
+  cp /data/pkg/* pkg/ &amp;&amp; make gendef $PKGS &#92;</pre>在 build-win64-mxe 根目录运行</p>
+<pre>./build.sh --without-prebuilt -t x86_64-w64-mingw32.static vips-web</pre>
+<p>libimagequant 同名标签已变化，请直接使用归档原包。其来源为 lovell/libimagequant 的历史提交，在关闭 Git 自动换行转换的仓库中执行</p>
+<pre>git archive --prefix=libimagequant-2.4.1/ 4e82d9492db228a7a2057c442f7a6eb40508a0eb | gzip -n &gt; libimagequant-2.4.1.tar.gz</pre>
+<p>sharp.tar.gz 对应 lovell/sharp e0624568686516209c434de2d3c0ef6688f0811d。在 Windows x64 用 Node.js、Python、MSVC 和 node-gyp 按 sharp 源码的安装说明编译。将 sharp-inputs.json 中两个 npm 包解至 node_modules/@img 下各自的包目录，去掉 package/ 前缀。使用 src/binding.gyp 的 Windows 目标和 dev 包提供的 C++ 源文件生成包装库。要使用修改后的 libvips，先更新导入库及头文件，再构建兼容 DLL。退出 Raven 及服务，备份并替换 resources/app/node_modules/@img/sharp-win32-x64/lib 中的对应 DLL。</p>
+<h2>Canvas 1.0.2</h2>
+<p>canvas.tar.gz 来自 Brooooooklyn/canvas 826600b258db693d98a652c935e2b94107b41bb2。分别将它和 skia.tar.gz（google/skia 634e970210b7f8233cec53510bf82a3c9c18a80d）去掉首层目录释放到 canvas 和 skia。复制 canvas-build 中的 Cargo.lock、build.rs 到 canvas。Raven 为 Windows 改用 cl 并探测可用编译参数，新增锁文件。按 skia-libraries.json 下载并校验 10 个官方静态库，将各文件名的 -win32-x64-msvc 去掉，放入 canvas。Skia 外部库见 DEPS、skia-components.json。</p>
+<p>使用 x64 MSVC 开发者 PowerShell，准备 VS 2022 CMake、NASM 2.16.03、Perl、Rust 1.99.0 和 MSVC 14.53 的 x64 静态 C++ 运行库。在 canvas 目录运行</p>
+<p>请使用相对路径引用 Skia 头文件，并对整个 Cargo 构建设置路径重映射，以免断言和错误信息嵌入本机用户名或工作目录。若已自定义 CARGO_HOME，请使用其实际路径。设置编码参数时保留项目的静态运行库选项。</p>
+<pre>$env:SKIA_DIR = '../skia'
+$env:SKIA_LIB_DIR = (Get-Location).Path
+$env:CMAKE_GENERATOR = 'Visual Studio 17 2022'
+$env:_CL_ = '/MT'
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+  '-C', 'target-feature=+crt-static',
+  "--remap-path-prefix=$HOME\.cargo=/cargo",
+  "--remap-path-prefix=$PWD=/canvas",
+  "--remap-path-prefix=$HOME=/home"
+) -join [char]31
+cargo +1.99.0 rustc --release --locked -- -C link-arg=libcpmt.lib
+Copy-Item target/release/canvas.dll skia.win32-x64-msvc.node</pre>
+<p>crates.json 和 crates/ 覆盖两份 Cargo.lock 的注册表依赖，包含开发和其他平台依赖，可按原文件名放入 Cargo registry 缓存。native-notices.txt 汇总第三方声明，Rust 标准库声明在 rust/。Skia 静态库使用上游构建，源码构建不承诺逐字节复现上游二进制。</p></html>

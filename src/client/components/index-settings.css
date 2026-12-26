@@ -1,0 +1,154 @@
+.settings-modal .index-settings-panel {
+  --neutral: color-mix(in srgb, var(--text-primary) 5%, var(--surface));
+  --subtle: color-mix(in srgb, var(--text-primary) 2%, var(--surface));
+  --hairline: color-mix(in srgb, var(--text-primary) 18%, var(--surface));
+  --index-ink: color-mix(in srgb,var(--accent) 78%,var(--text-primary));
+  --inset: 18px;
+  gap: 18px;
+}
+.index-settings-panel > .pref-segment { background: var(--neutral); border: 0; }
+.index-settings-panel > .pref-segment button[aria-pressed=true] {
+  background: var(--pref-tint); color: var(--index-ink); font-weight: 600;
+  box-shadow: 0 1px 4px var(--line);
+}
+.settings-modal .settings-card.index-card {
+  padding: 0 var(--inset) var(--inset);
+  border: 1px solid var(--line); box-shadow: 0 2px 4px color-mix(in srgb,var(--line) 35%,transparent);
+}
+.settings-modal .index-card h2 { margin: 17px 0 14px; font-size: 15px; }
+.index-card button:where(:not(.pref-segment button)) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 32px; padding: 5px 12px; background: var(--surface); color: var(--text-primary);
+  border: 1px solid var(--hairline); border-radius: 8px; font: inherit; font-size: 13px;
+  cursor: pointer; white-space: nowrap; box-shadow: 0 1px 2px var(--line);
+}
+.index-card button:where(:not(.pref-segment button)):enabled:hover { background: var(--neutral); border-color: var(--text-tertiary); }
+.index-card button.index-primary {
+  color: var(--accent-ink); background: var(--accent); border-color: transparent; font-weight: 600;
+}
+.index-card button.index-primary:enabled:hover { background: color-mix(in srgb,var(--accent) 90%,var(--text-primary)); }
+.index-health summary, .index-health strong, .index-chips, .index-chips span, .index-tools, .index-chip {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.index-health summary {
+  border-radius: 9px; border: 1px solid var(--line); padding: 12px 14px;
+  background: var(--subtle); font-size: 13px; color: var(--text-secondary);
+}
+.index-health summary strong { margin-right: auto; font-size: 14px; color: var(--text-primary); }
+.index-health summary span { font-size: 12px; margin-right: 6px; }
+.index-card details[open] > summary > svg, .index-discover[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.index-health summary i, .index-chips i {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+}
+.index-health summary strong i { box-shadow: 0 0 0 3px var(--line); }
+.index-card i.offline { background: var(--text-tertiary); }
+.index-card i.working { background: var(--warn); }
+.index-card i.fault { background: var(--danger-strong); }
+.index-health + .index-chips { margin-top: 14px; }
+.index-chip, .index-chips span, .index-card button.index-preset, .index-card button.index-discover {
+  display: inline-flex; align-items:center; font-size: 12px; border-radius: 18px;
+  background: var(--neutral); color: var(--text-secondary); padding: 5px 10px; gap: 6px;
+  border: none; box-shadow: none; font-variant-numeric: tabular-nums;
+}
+.index-card button.index-discover:enabled:hover, .index-card button.index-preset:enabled:hover { background: var(--line-strong); }
+.index-card .index-chip { margin-left: 7px; font-size: 11px; padding: 3px 8px; }
+.index-library {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 12px;
+  border: 1px solid var(--line); border-radius: 10px; padding: 13px 15px; margin-top: 10px;
+}
+.index-library > svg { padding: 7px; width: 34px; height: 34px; border-radius: 9px; background: var(--neutral); color: var(--text-secondary); }
+.index-library[data-current=true] { background: color-mix(in srgb,var(--accent) 6%,var(--surface)); border-color: var(--accent-border); }
+.index-library[data-current=true] .index-chip:first-of-type, .index-library[data-current=true] > svg {
+  background: var(--pref-tint); color: var(--index-ink);
+}
+.index-library strong { overflow-wrap: anywhere; }
+.index-library p, .index-card > p, .index-port > small {
+  display: block; margin: 4px 0 0; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere;
+}
+.index-library p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.index-library-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.index-library-actions button.is-danger { color: var(--danger, #dc5555); }
+.index-library-confirm { grid-column: 1 / -1; display: grid; gap: 10px; min-width: 0; }
+.index-library-confirm p { white-space: normal; }
+.index-library-confirm input { margin-left: 8px; max-width: 100%; }
+@media (max-width: 760px) {
+  .index-library > .index-library-actions { grid-column: 1 / -1; }
+}
+.index-tools {
+  margin: 16px calc(-1 * var(--inset)) calc(-1 * var(--inset));
+  padding: 11px var(--inset); border-top: 1px solid var(--line); background: var(--subtle);
+}
+.index-tools .index-discover { margin-left: auto; }
+.index-tools:has(+ .index-reveal) { margin-bottom: 0; }
+.index-card .library-candidate-list button {
+  justify-content: space-between; border: 0; background: var(--neutral); box-shadow: none; font-size: 12px;
+}
+.index-card .library-candidate-list button:enabled:hover { background: var(--line-strong); }
+.index-card .library-candidate-list b { color: var(--text-secondary); }
+@media (prefers-reduced-motion:no-preference) {
+  .index-reveal { animation: index-reveal .16s ease-out; }
+  @keyframes index-reveal { from { opacity: 0; transform: translateY(-4px); } }
+}
+.settings-modal :is(.index-maintenance, .index-port) h2 {
+  background: var(--subtle); padding: 15px var(--inset); border-bottom: 1px solid var(--line);
+  margin: 0 calc(-1 * var(--inset)); flex-wrap: wrap;
+}
+.settings-modal .index-maintenance { padding-bottom: 0; }
+.settings-modal .index-maintenance .settings-row { padding: 17px 0; min-height: 72px; }
+.index-maintenance .pending { color: color-mix(in srgb,var(--warn) 68%,var(--text-primary)); background: color-mix(in srgb,var(--warn) 13%,transparent); }
+.index-maintenance .vault-control-strip { margin: 0; padding: 0; }
+.index-maintenance .library-path-control { margin: 0; width: min(100%,380px); }
+.index-engine .index-chips { gap: 5px; }
+.index-engine .index-chips span { font-size: 11px; padding: 3px 7px; }
+.index-history { border-top: 1px solid var(--line); padding: 12px 0; font-size: 13px; }
+.index-history summary { color: var(--text-secondary); }
+.index-card .library-path-control input { background: var(--surface); border-color: var(--hairline); font-size: 13px; }
+.index-card .library-path-control input:focus { border-color: var(--accent); }
+.index-card.index-port h2 code { margin-left: auto; font: 12px ui-monospace, monospace; }
+.index-port .library-path-control { margin: 17px 0 10px; }
+.index-port input { appearance: textfield; }
+.index-port input::-webkit-inner-spin-button { appearance: none; }
+.index-port .index-preset + button:not(.index-preset) { margin-left: auto; }
+.index-port .index-preset { font-family: var(--font-mono,monospace); color: var(--text-primary); }
+.index-migrate .index-group-heading { padding-bottom: 15px; }
+.settings-modal .index-migrate h2 { margin-bottom: 4px; }
+.index-label { display: block; margin: 12px 0 7px; font-weight: 500; }
+.index-migrate .library-path-control { margin: 0; }
+.index-migrate .library-path-control.is-new { grid-template-columns: 2fr 1fr; }
+.index-migrate .pref-details { margin-top: 18px; border-bottom: 1px solid var(--line); }
+.index-migration-options { justify-content: flex-end; }
+.index-settings-panel .index-manager-alert:not(.is-error) { color: var(--text-secondary); background: var(--neutral); border-color: var(--line); }
+.index-manager-alert { overflow-wrap: anywhere; }
+@container (max-width: 600px) {
+  .settings-modal .index-settings-panel { --inset: 12px; gap: 12px; }
+  .index-library { grid-template-columns: minmax(0,1fr) auto; gap: 6px; padding: 10px; }
+  .index-library > svg { display: none; }
+  .index-card .library-path-control, .index-card .library-path-control.is-named, .index-card .library-path-control.is-new { grid-template-columns: minmax(0,1fr); }
+  .index-health summary strong { flex-basis: 100%; }
+  .index-health summary span { margin-right: auto; }
+  .index-card button:where(:not(.pref-segment button)) { padding-inline: 8px; }
+  .index-tools .index-discover { margin-left: 0; }
+  .settings-modal .index-settings-panel { gap: 10px; }
+  .settings-modal .index-card h2 { margin-block: 10px; }
+  .settings-modal :is(.index-maintenance, .index-port) h2 { margin-block: 0; padding-block: 10px; }
+  .settings-modal .index-maintenance .settings-row { padding-block: 10px; min-height: 50px; }
+  .index-card .index-library { margin-top: 6px; padding: 7px; }
+  .index-health summary { gap: 4px; padding: 8px; }
+  .index-health + .index-chips { margin-top: 8px; gap: 5px; }
+  .index-chips span { padding: 4px 7px; font-size: 11px; }
+  .index-card .library-path-control.is-port { grid-template-columns: minmax(0,1fr); margin: 10px 0; }
+  .index-tools { margin-top: 10px; padding-block: 8px; }
+  .index-card .index-migration-options { margin-top: 8px; }
+  .index-migrate .index-label { margin-top: 7px; }
+  .index-card .pref-details { margin-top: 10px; padding-block: 6px; }
+  .index-card .index-actions { gap: 6px; }
+  .index-card .backup-list > div { grid-template-columns: 18px minmax(0,1fr); }
+  .index-card .backup-list .index-actions { grid-column: 2; }
+}
+
+html[data-theme="light"] .index-card button.index-primary {
+  background: color-mix(in srgb,var(--accent) 91%,var(--text-primary));
+}
+html[data-theme="light"] .index-card button.index-primary:enabled:hover {
+  background: color-mix(in srgb,var(--accent) 84%,var(--text-primary));
+}

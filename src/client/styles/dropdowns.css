@@ -1,0 +1,139 @@
+/* Keep the native form control, keyboard navigation and viewport-aware popup. */
+select:not([multiple], [size]) {
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+select:not([multiple], [size]):enabled:is(:hover, :focus-visible, :open) {
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+select:not([multiple], [size]):disabled { opacity: .55; cursor: default; }
+
+@supports (appearance: base-select) {
+  select:not([multiple], [size]), select:not([multiple], [size])::picker(select) {
+    appearance: base-select;
+  }
+  select:not([multiple], [size]) {
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  select::picker-icon {
+    content: "";
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin: -3px 3px 0 auto;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+  select:open::picker-icon { transform: translateY(3px) rotate(225deg); }
+  select::picker(select) {
+    margin-block: 6px;
+    width: max-content;
+    min-width: min(max(144px, anchor-size(width)), 96vw);
+    max-width: min(96vw, max(360px, anchor-size(width)));
+    max-height: min(360px, 60dvh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    --scrollbar-thumb-color: var(--scrollbar-thumb);
+    padding: 4px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--popover);
+    box-shadow: var(--shadow-pop), var(--glass-highlight);
+    backdrop-filter: blur(18px);
+  }
+  select:not([multiple], [size]) option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 32px;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-sm);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  select:not([multiple], [size]) option + option { margin-top: 2px; }
+  option::checkmark {
+    content: "";
+    order: 1;
+    flex: none;
+    margin-left: auto;
+    width: 10px;
+    height: 6px;
+    border: solid currentColor;
+    border-width: 0 0 1.5px 1.5px;
+    transform: translateY(-1px) rotate(-45deg);
+  }
+  select:not([multiple], [size]) option:enabled:is(:hover, :focus-visible) { background: var(--surface-hover); }
+  select option:focus-visible { outline: 1px solid var(--accent-border); outline-offset: -1px; }
+  select:not([multiple], [size]) option:enabled:checked { background: var(--accent-dim); color: var(--accent); }
+  select:not([multiple], [size]) option:disabled { color: var(--text-tertiary); cursor: default; }
+  option:disabled::checkmark { display: none; }
+}
+
+:is(.sort-menu, .desktop-library-menu, .import-menu, .shape-filter-menu, .color-filter-menu,
+    .search-suggestions, .tag-suggestions, .online-tag-suggestions, .online-filter-menu > div,
+    .subscription-center .sc-pop, .pref-command > div) {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--popover);
+  box-shadow: var(--shadow-pop), var(--glass-highlight);
+  backdrop-filter: blur(18px);
+}
+:is(.sort-menu, .desktop-library-menu, .import-menu, .sc-menu .sc-pop, .pref-command > div) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+}
+.sort-menu { min-width: 144px; }
+:is(.sort-menu, .desktop-library-menu, .import-menu, :where(.sc-menu) .sc-pop, .pref-command > div) > button {
+  width: 100%;
+  flex: none;
+  min-height: 32px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  text-align: left;
+}
+.sort-menu > button svg, .desktop-library-menu > button svg { margin-left: auto; flex: none; }
+:is(.sort-menu, .desktop-library-menu, .import-menu, :where(.sc-menu) .sc-pop, .pref-command > div) > button:where(:enabled):hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+.search-suggestions, .online-tag-suggestions { padding: 4px; }
+:is(.search-suggestions, .online-tag-suggestions [role=listbox], .tag-suggestions, .shape-filter-list) > button {
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+:is(.sort-menu, .desktop-library-menu, .shape-filter-list, .pref-command > div, [role=listbox])
+  > button:is([aria-checked=true], [aria-pressed=true], .is-active) {
+  background: var(--accent-dim);
+  color: var(--accent);
+}
+.pref-command > div > button[aria-pressed=true]::after { content: "✓"; margin-left: auto; }
+.desktop-library-trigger[aria-expanded=true] > svg { transform: rotate(180deg); }
