@@ -170,8 +170,12 @@ export const Gallery = memo(function Gallery({
   const selectedIds = marqueeIds ?? committedIds;
   const stageRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(() => {
-    const saved = Number(localStorage.getItem(ZOOM_KEY));
-    return Number.isInteger(saved) && saved >= MIN_ZOOM && saved <= MAX_ZOOM ? saved : 100;
+    try {
+      const saved = Number(localStorage.getItem(ZOOM_KEY));
+      return Number.isInteger(saved) && saved >= MIN_ZOOM && saved <= MAX_ZOOM ? saved : 100;
+    } catch {
+      return 100;
+    }
   });
   const zoomAnchor = useRef<ZoomAnchor | null>(null);
   const canZoom = viewMode !== "list" && items.length > 0;
@@ -403,7 +407,7 @@ export const Gallery = memo(function Gallery({
   }, [headerHeight, layout, overscan]);
 
   const onStageWheel = useEffectEvent((event: WheelEvent) => {
-    if (!canZoom || !event.ctrlKey || !event.deltaY) return;
+    if (!canZoom || !(event.ctrlKey || event.metaKey) || !event.deltaY) return;
     event.preventDefault();
     const step = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL
       ? Math.min(ZOOM_STEP, Math.max(1, Math.round(Math.abs(event.deltaY) / 10)))

@@ -3,6 +3,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import type { LibraryEngineManager } from "./library-engine-manager.js";
 import type { LibraryProfileStore } from "./library-profiles.js";
+import { normalizePathForCompareSync } from "./lib/paths.js";
 import {
   migrateEagleToVault,
   type MigrationProgress,
@@ -57,7 +58,7 @@ function normalizeForCompare(p: string): string {
     candidate = parent;
   }
   const abs = resolve(realpathSync.native(candidate), ...missingSegments);
-  return process.platform === "win32" ? abs.toLowerCase() : abs;
+  return normalizePathForCompareSync(abs);
 }
 
 /**

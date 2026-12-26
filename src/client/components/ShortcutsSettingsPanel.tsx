@@ -11,6 +11,7 @@ import {
   eventToKeyCombo,
   findShortcutConflict,
   formatKeyLabel,
+  getDefaultShortcutKeys,
   isBindingModified,
   normalizeShortcutBindings,
 } from "../shortcuts";
@@ -100,7 +101,7 @@ export function ShortcutsSettingsPanel({
     if (!q) return bindings;
     return bindings.filter((binding) => {
       const meta = SHORTCUT_COMMAND_MAP[binding.command];
-      const keyText = binding.keys.map(formatKeyLabel).join(" ").toLocaleLowerCase();
+      const keyText = binding.keys.map((token) => formatKeyLabel(token)).join(" ").toLocaleLowerCase();
       return (
         meta.label.toLocaleLowerCase().includes(q) ||
         SHORTCUT_GROUP_LABELS[meta.group].toLocaleLowerCase().includes(q) ||
@@ -119,7 +120,7 @@ export function ShortcutsSettingsPanel({
     })).filter((entry) => entry.items.length > 0);
   }, [filteredBindings]);
 
-  const hasAnyModified = useMemo(() => bindings.some(isBindingModified), [bindings]);
+  const hasAnyModified = useMemo(() => bindings.some((binding) => isBindingModified(binding)), [bindings]);
 
   const openJsonEditor = (): void => {
     if (!jsonMode) {
@@ -151,7 +152,7 @@ export function ShortcutsSettingsPanel({
     const meta = SHORTCUT_COMMAND_MAP[binding.command];
     onChange(bindings.map((item) => (
       item.id === binding.id
-        ? { ...item, keys: [...meta.defaultKeys], when: meta.defaultWhen }
+        ? { ...item, keys: getDefaultShortcutKeys(binding.command), when: meta.defaultWhen }
         : item
     )));
     if (conflictNote?.id === binding.id) setConflictNote(null);
@@ -384,7 +385,7 @@ export function ShortcutsSettingsPanel({
                       <button
                         type="button"
                         className={`shortcut-keycap-button${isRecording ? " is-recording" : ""}`}
-                        aria-label={`${meta.label} 快捷键：${isRecording ? "正在录制" : binding.keys.length > 0 ? binding.keys.map(formatKeyLabel).join(" + ") : "未绑定"}`}
+                        aria-label={`${meta.label} 快捷键：${isRecording ? "正在录制" : binding.keys.length > 0 ? binding.keys.map((token) => formatKeyLabel(token)).join(" + ") : "未绑定"}`}
                         onClick={() => {
                           setAddRecording(false);
                           setRecordingId((current) => (current === binding.id ? null : binding.id));

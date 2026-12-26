@@ -6,7 +6,7 @@ import { mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
-import { compareLibraryIdentity, LibraryProfileStore } from "../src/server/library-profiles.js";
+import { compareLibraryIdentity, LibraryProfileStore, resolveEagleSettingsPath } from "../src/server/library-profiles.js";
 
 const roots: string[] = [];
 
@@ -103,5 +103,14 @@ describe("LibraryProfileStore", () => {
 
     await expect(store.repairPath(store.getActive().id, moved)).resolves.toMatchObject({ path: await realpath(moved) });
     await expect(store.repairPath(store.getActive().id, other)).rejects.toThrow("另一个素材库");
+  });
+
+  it("resolves platform-appropriate Eagle Settings locations", () => {
+    expect(resolveEagleSettingsPath("win32", { APPDATA: "C:\\Users\\demo\\AppData\\Roaming" }, "/home/demo"))
+      .toContain("Eagle");
+    expect(resolveEagleSettingsPath("win32", {}, "/home/demo")).toBeNull();
+    expect(resolveEagleSettingsPath("darwin", {}, "/Users/demo"))
+      .toBe(join("/Users/demo", "Library", "Application Support", "Eagle", "Settings"));
+    expect(resolveEagleSettingsPath("linux", { APPDATA: "/ignored" }, "/home/demo")).toBeNull();
   });
 });

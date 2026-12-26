@@ -5,6 +5,7 @@ import { basename, extname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Transform, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { sameResolvedPath } from "./lib/paths.js";
 import { classifyMediaType, normalizeTag } from "./media-types.js";
 import {
   applyItemMetadataPatch,
@@ -249,8 +250,7 @@ export class ImportService {
       const actualPath = library && typeof library === "object" ? Reflect.get(library, "path") : null;
       if (typeof actualPath !== "string") throw new Error("library-path");
       const [actual, expected] = await Promise.all([realpath(actualPath), realpath(expectedLibraryPath)]);
-      const normalize = (value: string): string => process.platform === "win32" ? value.toLowerCase() : value;
-      if (normalize(actual) !== normalize(expected)) throw new Error("library-mismatch");
+      if (!await sameResolvedPath(actual, expected)) throw new Error("library-mismatch");
       eagleOnline = true;
     } catch (error) {
       if (isConnectionRefused(error)) {
@@ -526,8 +526,7 @@ export class ImportService {
       const actualPath = library && typeof library === "object" ? Reflect.get(library, "path") : null;
       if (typeof actualPath !== "string") throw new Error("library-path");
       const [actual, expected] = await Promise.all([realpath(actualPath), realpath(expectedLibraryPath)]);
-      const normalize = (value: string): string => process.platform === "win32" ? value.toLowerCase() : value;
-      if (normalize(actual) !== normalize(expected)) throw new Error("library-mismatch");
+      if (!await sameResolvedPath(actual, expected)) throw new Error("library-mismatch");
       assertActive();
       dispatched = true;
       response = await fetch(`${this.eagleApiUrl}/api/item/moveToTrash`, {
@@ -705,8 +704,7 @@ export class ImportService {
 
     if (batch.writer.kind === "offline-library") {
       const libraryRoot = await realpath(expectedLibraryPath);
-      const normalize = (value: string): string => process.platform === "win32" ? value.toLowerCase() : value;
-      if (normalize(libraryRoot) !== normalize(batch.writer.libraryRoot)) throw new Error("活动素材库路径已变化，拒绝继续导入");
+      if (!await sameResolvedPath(libraryRoot, batch.writer.libraryRoot)) throw new Error("活动素材库路径已变化，拒绝继续导入");
       this.assertBatchActive(batch);
       return;
     }
@@ -730,8 +728,7 @@ export class ImportService {
     const path = library && typeof library === "object" ? Reflect.get(library, "path") : null;
     if (typeof path !== "string") throw new Error("Eagle 未返回库路径，无法验证库身份");
     const [actual, expected] = await Promise.all([realpath(path), realpath(expectedLibraryPath)]);
-    const normalize = (value: string): string => process.platform === "win32" ? value.toLowerCase() : value;
-    if (normalize(actual) !== normalize(expected)) throw new Error("Eagle 当前库与画廊素材库不一致，拒绝导入");
+    if (!await sameResolvedPath(actual, expected)) throw new Error("Eagle 当前库与画廊素材库不一致，拒绝导入");
   }
 
   private assertBatchActive(batch: ImportBatch): void {

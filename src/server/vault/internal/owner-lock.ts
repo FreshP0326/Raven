@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { durableRename } from "./portability-fs.js";
+import { normalizePathForCompareSync } from "../../lib/paths.js";
 
 export class VaultOwnerLockError extends Error {
   constructor(
@@ -193,14 +194,12 @@ export class VaultOwnerLock {
 }
 
 export function isSubPathInsideRoot(canonicalRoot: string, candidatePath: string): boolean {
-  const abs = resolve(candidatePath);
-  const rootWithSep = canonicalRoot.endsWith("\\") || canonicalRoot.endsWith("/")
-    ? canonicalRoot
-    : `${canonicalRoot}${process.platform === "win32" ? "\\" : "/"}`;
-  if (process.platform === "win32") {
-    return abs.toLowerCase() === canonicalRoot.toLowerCase() || abs.toLowerCase().startsWith(rootWithSep.toLowerCase());
-  }
-  return abs === canonicalRoot || abs.startsWith(rootWithSep);
+  const normRoot = normalizePathForCompareSync(canonicalRoot);
+  const normCandidate = normalizePathForCompareSync(candidatePath);
+  const rootWithSep = normRoot.endsWith("\\") || normRoot.endsWith("/")
+    ? normRoot
+    : `${normRoot}${process.platform === "win32" ? "\\" : "/"}`;
+  return normCandidate === normRoot || normCandidate.startsWith(rootWithSep);
 }
 
 export { dirname };

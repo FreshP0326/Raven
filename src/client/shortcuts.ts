@@ -176,11 +176,27 @@ export const SHORTCUT_COMMAND_MAP: Record<ShortcutCommandId, ShortcutCommandMeta
 
 export const SHORTCUTS_STORAGE_KEY = "raven-shortcuts-v1";
 
-export function createDefaultShortcutBindings(): ShortcutBinding[] {
+export function isMacPlatform(): boolean {
+  if (typeof window !== "undefined") {
+    const desktopPlatform = window.ravenDesktop?.platform;
+    if (desktopPlatform) return desktopPlatform === "darwin";
+  }
+  if (typeof navigator !== "undefined") {
+    return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+  }
+  return false;
+}
+
+export function getDefaultShortcutKeys(command: ShortcutCommandId, mac = isMacPlatform()): string[] {
+  const keys = SHORTCUT_COMMAND_MAP[command].defaultKeys;
+  return mac ? keys.map((token) => (token === "Ctrl" ? "Meta" : token)) : [...keys];
+}
+
+export function createDefaultShortcutBindings(mac = isMacPlatform()): ShortcutBinding[] {
   return SHORTCUT_COMMANDS.map((cmd) => ({
     id: cmd.id,
     command: cmd.id,
-    keys: [...cmd.defaultKeys],
+    keys: getDefaultShortcutKeys(cmd.id, mac),
     when: cmd.defaultWhen,
   }));
 }
@@ -241,7 +257,7 @@ export function eventToKeyCombo(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "
   return canonicalizeKeyCombo(tokens);
 }
 
-export function formatKeyLabel(token: string): string {
+export function formatKeyLabel(token: string, mac = isMacPlatform()): string {
   switch (token) {
     case "ArrowLeft": return "←";
     case "ArrowRight": return "→";
@@ -249,6 +265,10 @@ export function formatKeyLabel(token: string): string {
     case "ArrowDown": return "↓";
     case "Escape": return "Esc";
     case "Backspace": return "⌫";
+    case "Meta": return mac ? "⌘" : token;
+    case "Alt": return mac ? "⌥" : token;
+    case "Shift": return mac ? "⇧" : token;
+    case "Ctrl": return mac ? "⌃" : token;
     default: return token;
   }
 }
@@ -330,8 +350,8 @@ export function isEditableElement(target: EventTarget | null): boolean {
   );
 }
 
-export function normalizeShortcutBindings(raw: unknown): ShortcutBinding[] {
-  const defaults = createDefaultShortcutBindings();
+export function normalizeShortcutBindings(raw: unknown, mac = isMacPlatform()): ShortcutBinding[] {
+  const defaults = createDefaultShortcutBindings(mac);
   if (!Array.isArray(raw)) return defaults;
 
   const byId = new Map<string, ShortcutBinding>();
@@ -343,7 +363,7 @@ export function normalizeShortcutBindings(raw: unknown): ShortcutBinding[] {
     const id = typeof record.id === "string" && record.id.trim() ? record.id.trim() : command;
     const rawKeys = Array.isArray(record.keys)
       ? canonicalizeKeyCombo(record.keys.filter((k): k is string => typeof k === "string" && k.trim().length > 0))
-      : [...SHORTCUT_COMMAND_MAP[command as ShortcutCommandId].defaultKeys];
+      : getDefaultShortcutKeys(command as ShortcutCommandId, mac);
     const when: ShortcutWhen =
       typeof record.when === "string" && VALID_WHEN.has(record.when as ShortcutWhen)
         ? (record.when as ShortcutWhen)
@@ -406,11 +426,11 @@ export function findShortcutConflict(
   return null;
 }
 
-export function isBindingModified(binding: ShortcutBinding): boolean {
+export function isBindingModified(binding: ShortcutBinding, mac = isMacPlatform()): boolean {
   if (binding.custom) return true;
   const meta = SHORTCUT_COMMAND_MAP[binding.command];
   return (
     binding.when !== meta.defaultWhen ||
-    canonicalizeKeyCombo(binding.keys).join("+") !== canonicalizeKeyCombo(meta.defaultKeys).join("+")
+    canonicalizeKeyCombo(binding.keys).join("+") !== canonicalizeKeyCombo(getDefaultShortcutKeys(binding.command, mac)).join("+")
   );
 }

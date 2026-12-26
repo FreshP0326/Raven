@@ -12,6 +12,8 @@
   },
   "scripts": {
     "package:win": "node scripts/windows/package.mjs",
+    "package:linux": "node scripts/unix/package.mjs",
+    "package:mac": "node scripts/unix/package.mjs",
     "dev": "concurrently -k \"vite\" \"tsx watch src/server/index.ts\"",
     "build": "node scripts/build.mjs",
     "build:force": "node scripts/build.mjs --force",

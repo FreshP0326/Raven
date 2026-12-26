@@ -1,7 +1,17 @@
 import Fastify from "fastify";
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { getAutostartStatus, isLocalAutostartRequest, setAutostartEnabled } from "../src/server/autostart.js";
+import {
+  buildLinuxAutostartDesktopEntry,
+  buildMacOsLaunchAgentPlist,
+  getAutostartStatus,
+  getLinuxAutostartFile,
+  isLocalAutostartRequest,
+  setAutostartEnabled,
+} from "../src/server/autostart.js";
 
 function createApp() {
   const app = Fastify();
@@ -42,5 +52,37 @@ describe("autostart admin routes", () => {
     const app = createApp();
     const response = await app.inject({ method: "PUT", url: "/api/admin/autostart", headers: { "x-raven-admin": "1", host: "127.0.0.1:4177" }, payload: { enabled: "yes" } });
     expect(response.statusCode).toBe(400);
+  });
+
+  it("formats Linux desktop entries and macOS LaunchAgent plists safely", () => {
+    const desktop = buildLinuxAutostartDesktopEntry("/opt/My Raven", ["/opt/My Raven/node", "/opt/My Raven/raven-desktop-launcher.mjs"]);
+    expect(desktop).toContain('Exec="/opt/My Raven/node" "/opt/My Raven/raven-desktop-launcher.mjs"');
+    expect(desktop).toContain("Path=/opt/My Raven");
+    expect(desktop).toContain("X-GNOME-Autostart-enabled=true");
+
+    const plist = buildMacOsLaunchAgentPlist("/Applications/Raven & Friends", ["/usr/local/bin/node", "/Applications/Raven & Friends/launcher.mjs"], "/usr/local/bin:/usr/bin");
+    expect(plist).toContain("<string>com.raven.desktop</string>");
+    expect(plist).toContain("<string>/Applications/Raven &amp; Friends/launcher.mjs</string>");
+    expect(plist).toContain("<key>RunAtLoad</key>");
+    expect(plist).toContain("<key>PATH</key>");
+  });
+
+  it.skipIf(process.platform !== "linux")("manages Linux XDG autostart entries inside XDG_CONFIG_HOME", async () => {
+    const tempConfig = await mkdtemp(join(tmpdir(), "raven-autostart-"));
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = tempConfig;
+    try {
+      expect(await getAutostartStatus(process.cwd())).toEqual({ supported: true, enabled: false });
+      expect(await setAutostartEnabled(process.cwd(), true)).toEqual({ supported: true, enabled: true });
+      expect(await getAutostartStatus(process.cwd())).toEqual({ supported: true, enabled: true });
+      const content = await readFile(getLinuxAutostartFile(), "utf8");
+      expect(content).toContain("raven-desktop-launcher.mjs");
+      expect(await setAutostartEnabled(process.cwd(), false)).toEqual({ supported: true, enabled: false });
+      expect(await getAutostartStatus(process.cwd())).toEqual({ supported: true, enabled: false });
+    } finally {
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousXdg;
+      await rm(tempConfig, { recursive: true, force: true });
+    }
   });
 });

@@ -1,5 +1,6 @@
+import { spawn } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getAccessUrls, readHealth } from "../scripts/raven-service.mjs";
+import { getAccessUrls, isViewerProcess, readHealth } from "../scripts/raven-service.mjs";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -55,5 +56,25 @@ describe("entry mode service discovery", () => {
     expect(urls.slice(0, 2)).toEqual([config.localUrl, config.publicUrl]);
     expect(new Set(urls).size).toBe(urls.length);
     expect(urls.every((url) => url.startsWith("http://") || url.startsWith("https://"))).toBe(true);
+  });
+
+  it("checks whether a running PID matches the configured server path", async () => {
+    const marker = `/tmp/raven-entry-check-${Date.now()}/dist-server/index.js`;
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)", marker], { stdio: "ignore" });
+    try {
+      await new Promise((resolve) => child.once("spawn", resolve));
+      if (!child.pid) throw new Error("Child PID unavailable");
+      await expect(isViewerProcess(child.pid, {
+        ...healthConfig,
+        serverPath: "definitely-not-this-process/dist-server/index.js",
+      })).resolves.toBe(false);
+      await expect(isViewerProcess(child.pid, {
+        ...healthConfig,
+        serverPath: marker,
+      })).resolves.toBe(true);
+    } finally {
+      child.kill("SIGKILL");
+      await new Promise((resolve) => child.once("exit", resolve));
+    }
   });
 });

@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { findArtistCandidates } from "./creator-lookup.js";
 import { isRecord } from "./vault/index.js";
 import sharp from "sharp";
-import { siteFetch, readNetworkSettings, readWindowsSystemProxy, resolveEffectiveProxy, stageImage, FileLimitError, saveNetworkSettings } from "./network-settings.js";
+import { siteFetch, readNetworkSettings, readSystemProxy, resolveEffectiveProxy, stageImage, FileLimitError, saveNetworkSettings } from "./network-settings.js";
 import {
   clearSiteAccount,
   getSiteAccountStorageProtection,
@@ -723,10 +723,15 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
         let advice = classified.action;
         let detectedSystemProxy: string | undefined;
         if (classified.code === "network-timeout" && effectiveProxy.mode === "direct") {
-          const systemProxy = await readWindowsSystemProxy().catch(() => null);
+          const systemProxy = await readSystemProxy().catch(() => null);
           if (systemProxy) {
-            detectedSystemProxy = systemProxy;
-            advice = `检测到 Windows 系统代理（${systemProxy}），建议在「网络与下载」中切换为「系统代理」后重试`;
+            detectedSystemProxy = systemProxy.url;
+            const osLabel = systemProxy.source === "windows-system"
+              ? "Windows"
+              : systemProxy.source === "macos-system"
+                ? "macOS"
+                : "Linux";
+            advice = `检测到 ${osLabel} 系统代理（${systemProxy.url}），建议在「网络与下载」中切换为「系统代理」后重试`;
           }
         }
         directDownload = {

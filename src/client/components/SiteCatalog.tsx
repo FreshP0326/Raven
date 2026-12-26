@@ -213,7 +213,7 @@ export function SiteCatalog({ data, enabled, initial, instances, onUpdate, onAdd
     }}
     onKeyDown={e => {
       e.stopPropagation();
-      if (e.ctrlKey && e.key === "Enter" && !discard && !busy && (detail || !mobile)) {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !discard && !busy && (detail || !mobile)) {
         e.preventDefault();
         form.current?.requestSubmit();
       }
@@ -256,7 +256,13 @@ export function SiteCatalog({ data, enabled, initial, instances, onUpdate, onAdd
         <div className="catalog-heading">
           <SiteLogo site={id} />
           <div><strong>{selected.name}</strong><small>{selected.tagline} · {status(id, added, account)}</small></div>
-          <small><ShieldCheck size={15} />{data.storageProtection === "windows-dpapi" ? "DPAPI 本地加密" : "本地密钥加密"}</small>
+          <small><ShieldCheck size={15} />{data.storageProtection === "windows-dpapi"
+            ? "DPAPI 本地加密"
+            : data.storageProtection === "macos-keychain"
+              ? "钥匙串加密"
+              : data.storageProtection === "linux-secret-service"
+                ? "密钥环加密"
+                : "本地密钥加密"}</small>
         </div>
         <div className="catalog-scroll">
           <SiteGuide id={id} domain={domainPattern.test(domain) ? domain : ""} />

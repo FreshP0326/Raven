@@ -1,10 +1,13 @@
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
 import { mkdir, stat, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 
 export type SiteAccountKey = "pixiv" | "danbooru" | "gelbooru" | "x" | "misskey" | "mastodon" | "bluesky" | "bilibili" | "behance" | "artstation" | "instagram" | "pinterest" | "tumblr";
-export type StorageProtection = "windows-dpapi" | "local-keyfile";
+export type StorageProtection = "windows-dpapi" | "macos-keychain" | "linux-secret-service" | "local-keyfile";
 export type CapabilityState = "ready" | "needs-account" | "needs-tool" | "limited";
 
 export interface PixivAccountRecord {
@@ -81,7 +84,106 @@ interface EncryptedEnvelope {
 
 const encPath = (dataDir: string) => join(dataDir, "site-accounts.enc.json");
 const dpapiKeyPath = (dataDir: string) => join(dataDir, "site-accounts.key.dpapi");
+const keyringMarkerPath = (dataDir: string) => join(dataDir, "site-accounts.key.keyring");
 const localKeyPath = (dataDir: string) => join(dataDir, "site-accounts.key");
+
+const KEYRING_SERVICE_MAC = "Raven Site Accounts";
+const KEYRING_SERVICE_LINUX = "raven-site-accounts";
+
+interface KeyringMarker {
+  version: 1;
+  backend: "macos-keychain" | "linux-secret-service";
+  account: string;
+}
+
+function keyringDisabled(): boolean {
+  return process.env.RAVEN_DISABLE_DPAPI === "1" || process.env.RAVEN_DISABLE_KEYRING === "1";
+}
+
+function keyringAccountId(dataDir: string): string {
+  return createHash("sha256").update(resolve(dataDir)).digest("hex").slice(0, 16);
+}
+
+function parseKeyringMarker(raw: string): KeyringMarker | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+    const rec = parsed as Record<string, unknown>;
+    if (rec.version !== 1) return null;
+    if (rec.backend !== "macos-keychain" && rec.backend !== "linux-secret-service") return null;
+    if (typeof rec.account !== "string" || !/^[a-f0-9]{16}$/.test(rec.account)) return null;
+    return { version: 1, backend: rec.backend, account: rec.account };
+  } catch {
+    return null;
+  }
+}
+
+function runStdinCommand(command: string, args: string[], stdinData: string, timeoutMs = 5_000): Promise<void> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`${command} timeout`));
+    }, timeoutMs);
+    timer.unref?.();
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => { stderr += chunk; });
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0 && !/security:\s*SecKeychain|error:/i.test(stderr)) resolvePromise();
+      else reject(new Error(stderr.trim() || `${command} exited ${code ?? "null"}`));
+    });
+    child.stdin.end(stdinData, "utf8");
+  });
+}
+
+async function readOsKeyringKey(backend: KeyringMarker["backend"], account: string): Promise<Buffer> {
+  let out: string;
+  if (backend === "macos-keychain") {
+    const result = await execFileAsync(
+      "security",
+      ["find-generic-password", "-s", KEYRING_SERVICE_MAC, "-a", account, "-w"],
+      { timeout: 5_000, maxBuffer: 16 * 1024 },
+    );
+    out = result.stdout.trim();
+  } else {
+    if (!process.env.DBUS_SESSION_BUS_ADDRESS) throw new Error("D-Bus session bus unavailable");
+    const result = await execFileAsync(
+      "secret-tool",
+      ["lookup", "service", KEYRING_SERVICE_LINUX, "account", account],
+      { timeout: 5_000, maxBuffer: 16 * 1024 },
+    );
+    out = result.stdout.trim();
+  }
+  const buf = Buffer.from(out, "base64");
+  if (buf.length !== 32) throw new Error("Invalid keyring key length");
+  return buf;
+}
+
+async function writeOsKeyringKey(backend: KeyringMarker["backend"], account: string, key: Buffer): Promise<void> {
+  const b64 = key.toString("base64");
+  if (backend === "macos-keychain") {
+    await runStdinCommand(
+      "security",
+      ["-i"],
+      `add-generic-password -U -s "${KEYRING_SERVICE_MAC}" -a ${account} -w ${b64}\n`,
+    );
+  } else {
+    if (!process.env.DBUS_SESSION_BUS_ADDRESS) throw new Error("D-Bus session bus unavailable");
+    await runStdinCommand(
+      "secret-tool",
+      ["store", "--label=Raven Site Accounts", "service", KEYRING_SERVICE_LINUX, "account", account],
+      b64,
+    );
+  }
+  const roundtrip = await readOsKeyringKey(backend, account);
+  if (!roundtrip.equals(key)) throw new Error("Keyring roundtrip mismatch");
+}
 
 const keyCache = new Map<string, { key: Buffer; protection: StorageProtection }>();
 
@@ -166,7 +268,8 @@ async function getMasterKey(dataDir: string): Promise<{ key: Buffer; protection:
   if (cached) return cached;
 
   await mkdir(dataDir, { recursive: true });
-  const useDpapi = process.platform === "win32" && process.env.RAVEN_DISABLE_DPAPI !== "1";
+  const disabled = keyringDisabled();
+  const useDpapi = process.platform === "win32" && !disabled;
 
   // 1. Check existing DPAPI key first (even if env toggles later, try if allowed)
   if (useDpapi) {
@@ -193,7 +296,40 @@ async function getMasterKey(dataDir: string): Promise<{ key: Buffer; protection:
     }
   }
 
-  // 2. Check existing local keyfile
+  // 2. Check existing OS keyring marker (macOS Keychain / Linux Secret Service)
+  if (!disabled && (process.platform === "darwin" || process.platform === "linux")) {
+    const expectedBackend = process.platform === "darwin" ? "macos-keychain" : "linux-secret-service";
+    let markerRaw: string | null = null;
+    try {
+      markerRaw = await readFile(keyringMarkerPath(dataDir), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (markerRaw) {
+      const marker = parseKeyringMarker(markerRaw);
+      if (marker && marker.backend === expectedBackend) {
+        try {
+          const key = await readOsKeyringKey(marker.backend, marker.account);
+          const entry = { key, protection: marker.backend };
+          keyCache.set(dataDir, entry);
+          return entry;
+        } catch (error) {
+          const fallback = await readFile(localKeyPath(dataDir), "utf8").catch(() => null);
+          if (fallback) {
+            const key = Buffer.from(fallback.trim(), "base64");
+            if (key.length === 32) {
+              const entry = { key, protection: "local-keyfile" as const };
+              keyCache.set(dataDir, entry);
+              return entry;
+            }
+          }
+          throw error;
+        }
+      }
+    }
+  }
+
+  // 3. Check existing local keyfile
   try {
     const existing = await readFile(localKeyPath(dataDir), "utf8");
     const key = Buffer.from(existing.trim(), "base64");
@@ -206,7 +342,7 @@ async function getMasterKey(dataDir: string): Promise<{ key: Buffer; protection:
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 
-  // 3. Create new key
+  // 4. Create new key
   const key = randomBytes(32);
   if (useDpapi) {
     try {
@@ -217,6 +353,30 @@ async function getMasterKey(dataDir: string): Promise<{ key: Buffer; protection:
       return entry;
     } catch {
       // Headless or sandboxed session without DPAPI access: fall back cleanly to 0o600 local keyfile.
+    }
+  } else if (!disabled && process.platform === "darwin") {
+    try {
+      const account = keyringAccountId(dataDir);
+      await writeOsKeyringKey("macos-keychain", account, key);
+      const marker: KeyringMarker = { version: 1, backend: "macos-keychain", account };
+      await atomicWrite(keyringMarkerPath(dataDir), JSON.stringify(marker));
+      const entry = { key, protection: "macos-keychain" as const };
+      keyCache.set(dataDir, entry);
+      return entry;
+    } catch {
+      // Headless or locked Keychain: fall back cleanly to 0o600 local keyfile.
+    }
+  } else if (!disabled && process.platform === "linux" && process.env.DBUS_SESSION_BUS_ADDRESS) {
+    try {
+      const account = keyringAccountId(dataDir);
+      await writeOsKeyringKey("linux-secret-service", account, key);
+      const marker: KeyringMarker = { version: 1, backend: "linux-secret-service", account };
+      await atomicWrite(keyringMarkerPath(dataDir), JSON.stringify(marker));
+      const entry = { key, protection: "linux-secret-service" as const };
+      keyCache.set(dataDir, entry);
+      return entry;
+    } catch {
+      // secret-tool unavailable or keyring locked: fall back cleanly to 0o600 local keyfile.
     }
   }
   await atomicWrite(localKeyPath(dataDir), key.toString("base64"));
@@ -238,14 +398,20 @@ export async function getSiteAccountStorageProtection(dataDir: string): Promise<
   try {
     const raw = await readFile(dpapiKeyPath(dataDir), "utf8");
     if (raw.trim()) return "windows-dpapi";
+  } catch { /* check keyring marker */ }
+  try {
+    const marker = parseKeyringMarker(await readFile(keyringMarkerPath(dataDir), "utf8"));
+    if (marker) return marker.backend;
   } catch { /* check local key */ }
   try {
     const raw = await readFile(localKeyPath(dataDir), "utf8");
     if (raw.trim()) return "local-keyfile";
   } catch { /* not initialized yet */ }
-  return process.platform === "win32" && process.env.RAVEN_DISABLE_DPAPI !== "1"
-    ? "windows-dpapi"
-    : "local-keyfile";
+  if (keyringDisabled()) return "local-keyfile";
+  if (process.platform === "win32") return "windows-dpapi";
+  if (process.platform === "darwin") return "macos-keychain";
+  if (process.platform === "linux" && process.env.DBUS_SESSION_BUS_ADDRESS) return "linux-secret-service";
+  return "local-keyfile";
 }
 
 function emptyStore(): StoredSiteAccounts {

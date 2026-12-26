@@ -149,7 +149,7 @@ export async function isViewerProcess(pid, config = getServiceConfig()) {
     } else if (process.platform === "linux") {
       commandLine = (await readFile(`/proc/${pid}/cmdline`)).toString("utf8").replaceAll("\0", " ");
     } else {
-      ({ stdout: commandLine } = await execFile("ps", ["-p", String(pid), "-o", "command="]));
+      ({ stdout: commandLine } = await execFile("ps", ["-ww", "-p", String(pid), "-o", "command="]));
     }
     const normalizedCommand = commandLine.replaceAll("\\", "/").toLowerCase();
     const matched = normalizedCommand.includes(normalizedServer);

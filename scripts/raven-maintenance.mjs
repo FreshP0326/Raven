@@ -1,7 +1,8 @@
 // @ts-check
-import { dialog, ipcMain } from "electron";
+import { dialog, ipcMain, systemPreferences } from "electron";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -45,12 +46,44 @@ export function registerMaintenance(context) {
     try {
       if (action === "verify") {
         consent = undefined;
-        if (process.platform !== "win32") return { error: "仅支持本机 Windows Hello 验证" };
-        const hwnd = window.getNativeWindowHandle().readBigUInt64LE().toString();
-        const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-        const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-Mta", "-File",
-          join(import.meta.dirname, "windows", "verify-user.ps1"), hwnd], { windowsHide: true, timeout: 150000 });
-        if (!trusted() || stdout.trim() !== "0") return { error: "Windows 未确认身份，请检查 Windows Hello 设置后重试" };
+        if (process.platform === "win32") {
+          const hwnd = window.getNativeWindowHandle().readBigUInt64LE().toString();
+          const powershell = join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+          const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-Mta", "-File",
+            join(import.meta.dirname, "windows", "verify-user.ps1"), hwnd], { windowsHide: true, timeout: 150000 });
+          if (!trusted() || stdout.trim() !== "0") return { error: "Windows 未确认身份，请检查 Windows Hello 设置后重试" };
+        } else if (process.platform === "darwin") {
+          if (systemPreferences.canPromptTouchID()) {
+            try {
+              await systemPreferences.promptTouchID("重设 Raven 管理员口令");
+            } catch {
+              return { error: "macOS 未确认身份，已取消重设" };
+            }
+          } else {
+            try {
+              await promisify(execFile)("/usr/bin/osascript", [
+                "-e",
+                'do shell script "/usr/bin/true" with administrator privileges with prompt "Raven 需要验证您的 macOS 账户身份以重设管理员口令"',
+              ], { timeout: 150000 });
+            } catch {
+              return { error: "macOS 未确认身份，请确认账户权限后重试" };
+            }
+          }
+          if (!trusted()) return { error: "窗口状态已变化，请重新验证" };
+        } else if (process.platform === "linux") {
+          const trueBin = existsSync("/usr/bin/true") ? "/usr/bin/true" : "/bin/true";
+          try {
+            await promisify(execFile)("pkexec", [trueBin], { timeout: 150000 });
+          } catch (error) {
+            if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+              return { error: "未检测到 pkexec（Polkit），无法弹出本机身份验证窗口。请安装 Polkit 或通过修改配置重设口令" };
+            }
+            return { error: "系统未确认身份，请检查桌面身份验证代理后重试" };
+          }
+          if (!trusted()) return { error: "窗口状态已变化，请重新验证" };
+        } else {
+          return { error: "当前系统不支持本机桌面身份验证" };
+        }
         consent = { token: randomUUID(), until: Date.now() + 120000, child };
         return { token: consent.token };
       }
@@ -79,7 +112,13 @@ export function registerMaintenance(context) {
       if (!await admin()) return { error: "登录已过期，请重新登录" };
       return await request(child, { action, tool: value, path: selected.filePaths[0] });
     } catch {
-      return { error: action === "verify" ? "无法启动身份验证，请确认 Windows Hello 已启用" : "操作未完成，请检查本机服务" };
+      return {
+        error: action === "verify"
+          ? process.platform === "win32"
+            ? "无法启动身份验证，请确认 Windows Hello 已启用"
+            : "无法启动本机身份验证，请重试或通过修改配置重设口令"
+          : "操作未完成，请检查本机服务",
+      };
     } finally { busy = false; }
   });
 }

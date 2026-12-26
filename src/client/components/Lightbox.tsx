@@ -891,7 +891,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
       const deltaY = normalizeWheelDelta(event.deltaY, event.deltaMode, stageHeight);
       const deltaX = normalizeWheelDelta(event.deltaX, event.deltaMode, stage.clientWidth || window.innerWidth);
       const readPage = reading && imagePreview;
-      if (event.ctrlKey || (!readPage && wheelAction === "zoom")) {
+      if (event.ctrlKey || event.metaKey || (!readPage && wheelAction === "zoom")) {
         const factor = Math.exp(-deltaY * 0.0015);
         applyZoom(transformRef.current.scale * factor, stagePoint(event.clientX, event.clientY));
         return;

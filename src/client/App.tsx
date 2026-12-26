@@ -131,6 +131,7 @@ import { useTheme } from "./theme";
 import {
   formatKeyLabel,
   isEditableElement,
+  isMacPlatform,
   matchesShortcut,
   matchesWhen,
 } from "./shortcuts";
@@ -2658,7 +2659,7 @@ export default function App() {
       document.querySelector("dialog[open], [aria-modal=true]:not(.lightbox)")
     )
       return;
-    if (event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "z" && undoCount) {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "z" && undoCount) {
       event.preventDefault();
       void undo();
     }
@@ -3282,17 +3283,17 @@ export default function App() {
     const folderId = menuFolder?.id ?? folder;
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && window.getSelection()?.toString()) return;
-    if (e.ctrlKey && k === "a") void selectList();
-    else if (e.ctrlKey && k === "d") clearList();
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && k === "a") void selectList();
+    else if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && k === "d") clearList();
     else if (e.key === "Escape" && selectionMode && !contextMenu && !onlineGalleryOpen && !internalDrag &&
       !settingsModalOpen && !tagManagerOpen && !trashDialogOpen && !classifyIds && !moveDialog) clearSelection();
     else if (e.key === "F5") handleRefreshView();
     else if (e.shiftKey && k === "n" && library?.role === "admin" && !creatorMode) void createFolder(folderId);
     else if (e.key === "F2" && folderId && library?.role === "admin") renameInline(folderId);
-    else if (k === "i" && id && !e.ctrlKey && !e.altKey && library?.role === "admin")
+    else if (k === "i" && id && !e.ctrlKey && !e.metaKey && !e.altKey && library?.role === "admin")
       openInspector(selectedIds.has(id) ? [...selectedIds] : [id]);
     else if (
-      e.key === "Delete" &&
+      (e.key === "Delete" || (isMacPlatform() && e.metaKey && !e.ctrlKey && !e.altKey && e.key === "Backspace")) &&
       (!contextMenu || menuItem) &&
       !trashView &&
       library?.role === "admin" &&
@@ -3750,7 +3751,7 @@ export default function App() {
       libraryName={library?.name}
       onLibraryAction={(kind) => setLibraryAction({ kind })}
       isAdmin={library?.role === "admin"}
-      lightboxOpen={Boolean(selected && selectedIndex !== null)}
+      lightboxOpen={Boolean((selected && selectedIndex !== null) || (compareItems && compareItems.length > 0))}
     >
       <div
         className={`app-shell ${sidebarOpen || browsePanelOpen ? "has-mobile-drawer" : ""} ${selectionMode ? "has-selection" : ""} ${chrome.isAutoMode ? "is-chrome-auto" : ""} ${screening && selected ? "has-review-bar" : ""}`}

@@ -2,9 +2,9 @@ import { bucketForUrl, syncRateLimiter } from "./sync-rate-limiter.js";
 import { mkdir, mkdtemp, stat, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import { pipeline } from "node:stream/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { buildConnector, Agent, EnvHttpProxyAgent, ProxyAgent, fetch as proxyFetch, type RequestInit as UndiciRequestInit } from "undici";
@@ -25,8 +25,11 @@ export type NetworkSettings = {
 export type EffectiveProxy = {
   mode: ProxyMode;
   proxyUrl: string | null;
-  source: "direct" | "env" | "windows-system" | "manual";
+  source: "direct" | "env" | "windows-system" | "macos-system" | "linux-system" | "manual";
 };
+
+export type SystemProxySource = "windows-system" | "macos-system" | "linux-system";
+export type SystemProxyInfo = { url: string; source: SystemProxySource };
 
 const defaults: NetworkSettings = {
   proxyMode: "direct",
@@ -47,6 +50,7 @@ let activeRequests = 0;
 let nextRequestAt = 0;
 const requestQueue: Array<() => void> = [];
 let winProxyCache: { at: number; url: string | null } | null = null;
+let systemProxyCache: { at: number; value: SystemProxyInfo | null } | null = null;
 
 function getDirectDispatcher(): Agent {
   directAgent ??= new Agent({
@@ -90,8 +94,166 @@ function normalizeProxyCandidate(raw: string): string | null {
   }
 }
 
-export function clearWindowsProxyCache(): void {
+export function clearSystemProxyCache(): void {
   winProxyCache = null;
+  systemProxyCache = null;
+}
+
+export function clearWindowsProxyCache(): void {
+  clearSystemProxyCache();
+}
+
+function isValidPort(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const port = Number(raw.trim());
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+function unquoteGsettings(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if ((trimmed.startsWith("'") && trimmed.endsWith("'")) || (trimmed.startsWith('"') && trimmed.endsWith('"'))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+export function parseMacOsScutilProxy(stdout: string): string | null {
+  const values = new Map<string, string>();
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^\s*([A-Za-z0-9]+)\s*:\s*(.+?)\s*$/.exec(line);
+    if (match) values.set(match[1]!, match[2]!);
+  }
+  const candidates: Array<{ enable: string; host: string; port: string; scheme: string }> = [
+    { enable: "HTTPSEnable", host: "HTTPSProxy", port: "HTTPSPort", scheme: "http" },
+    { enable: "HTTPEnable", host: "HTTPProxy", port: "HTTPPort", scheme: "http" },
+    { enable: "SOCKSEnable", host: "SOCKSProxy", port: "SOCKSPort", scheme: "socks5" },
+  ];
+  for (const item of candidates) {
+    if (values.get(item.enable) !== "1") continue;
+    const host = values.get(item.host)?.trim();
+    const port = isValidPort(values.get(item.port));
+    if (!host || !port) continue;
+    const raw = host.includes("://") ? `${host}:${port}` : `${item.scheme}://${host}:${port}`;
+    const normalized = normalizeProxyCandidate(raw);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+export function parseGnomeProxySettings(values: {
+  mode?: string;
+  httpsHost?: string;
+  httpsPort?: string;
+  httpHost?: string;
+  httpPort?: string;
+  socksHost?: string;
+  socksPort?: string;
+}): string | null {
+  if (unquoteGsettings(values.mode).toLowerCase() !== "manual") return null;
+  const candidates: Array<{ host?: string; port?: string; scheme: string }> = [
+    { host: values.httpsHost, port: values.httpsPort, scheme: "http" },
+    { host: values.httpHost, port: values.httpPort, scheme: "http" },
+    { host: values.socksHost, port: values.socksPort, scheme: "socks5" },
+  ];
+  for (const item of candidates) {
+    const host = unquoteGsettings(item.host);
+    const port = isValidPort(item.port);
+    if (!host || !port) continue;
+    const raw = host.includes("://") ? `${host}:${port}` : `${item.scheme}://${host}:${port}`;
+    const normalized = normalizeProxyCandidate(raw);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+export function parseKdeProxyConfig(content: string): string | null {
+  let inProxySection = false;
+  const values = new Map<string, string>();
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[") && line.endsWith("]")) {
+      inProxySection = line === "[Proxy Settings]";
+      continue;
+    }
+    if (!inProxySection) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    values.set(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
+  }
+  if (values.get("ProxyType") !== "1") return null;
+  for (const key of ["httpsProxy", "httpProxy", "socksProxy"]) {
+    let raw = values.get(key)?.trim() ?? "";
+    if (!raw) continue;
+    // KDE kioslaverc writes entries like "http://127.0.0.1 7890" or "socks://127.0.0.1:1080".
+    const spaceMatch = /^([a-z0-9+.-]+:\/\/\S+)\s+(\d+)$/i.exec(raw);
+    if (spaceMatch) raw = `${spaceMatch[1]}:${spaceMatch[2]}`;
+    raw = raw.replace(/^socks:\/\//i, "socks5://");
+    const normalized = normalizeProxyCandidate(raw);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+async function readGsetting(schema: string, key: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync("gsettings", ["get", schema, key], { timeout: 2_000, maxBuffer: 16 * 1024 });
+    return stdout.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+async function readMacOsSystemProxy(): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("scutil", ["--proxy"], { timeout: 3_000, maxBuffer: 64 * 1024 });
+    return parseMacOsScutilProxy(stdout);
+  } catch {
+    return null;
+  }
+}
+
+async function readLinuxSystemProxy(): Promise<string | null> {
+  const mode = await readGsetting("org.gnome.system.proxy", "mode");
+  if (mode && unquoteGsettings(mode).toLowerCase() === "manual") {
+    const [httpsHost, httpsPort, httpHost, httpPort, socksHost, socksPort] = await Promise.all([
+      readGsetting("org.gnome.system.proxy.https", "host"),
+      readGsetting("org.gnome.system.proxy.https", "port"),
+      readGsetting("org.gnome.system.proxy.http", "host"),
+      readGsetting("org.gnome.system.proxy.http", "port"),
+      readGsetting("org.gnome.system.proxy.socks", "host"),
+      readGsetting("org.gnome.system.proxy.socks", "port"),
+    ]);
+    const gnomeProxy = parseGnomeProxySettings({ mode, httpsHost, httpsPort, httpHost, httpPort, socksHost, socksPort });
+    if (gnomeProxy) return gnomeProxy;
+  }
+  const configHome = process.env.XDG_CONFIG_HOME && isAbsolute(process.env.XDG_CONFIG_HOME)
+    ? process.env.XDG_CONFIG_HOME
+    : join(homedir(), ".config");
+  try {
+    const kdeContent = await readFile(join(configHome, "kioslaverc"), "utf8");
+    return parseKdeProxyConfig(kdeContent);
+  } catch {
+    return null;
+  }
+}
+
+export async function readSystemProxy(): Promise<SystemProxyInfo | null> {
+  if (process.platform === "win32") {
+    const url = await readWindowsSystemProxy();
+    return url ? { url, source: "windows-system" } : null;
+  }
+  if (systemProxyCache && Date.now() - systemProxyCache.at < 60_000) return systemProxyCache.value;
+  let value: SystemProxyInfo | null = null;
+  if (process.platform === "darwin") {
+    const url = await readMacOsSystemProxy();
+    if (url) value = { url, source: "macos-system" };
+  } else if (process.platform === "linux") {
+    const url = await readLinuxSystemProxy();
+    if (url) value = { url, source: "linux-system" };
+  }
+  systemProxyCache = { at: Date.now(), value };
+  return value;
 }
 
 export async function readWindowsSystemProxy(): Promise<string | null> {
@@ -128,8 +290,8 @@ export async function resolveEffectiveProxy(dataDir: string, preloaded?: Network
     const normalized = normalizeProxyCandidate(envProxy);
     return { mode: "system", proxyUrl: normalized ?? envProxy.trim(), source: "env" };
   }
-  const winProxy = await readWindowsSystemProxy();
-  if (winProxy) return { mode: "system", proxyUrl: winProxy, source: "windows-system" };
+  const systemProxy = await readSystemProxy();
+  if (systemProxy) return { mode: "system", proxyUrl: systemProxy.url, source: systemProxy.source };
   return { mode: "system", proxyUrl: null, source: "direct" };
 }
 
@@ -292,9 +454,9 @@ export async function rawProxiedFetch(
       });
       return proxyFetch(input, { ...init, dispatcher: systemProxyAgent } as UndiciRequestInit) as unknown as Response;
     }
-    const winProxy = await readWindowsSystemProxy();
-    if (winProxy) {
-      return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(winProxy) } as UndiciRequestInit) as unknown as Response;
+    const systemProxy = await readSystemProxy();
+    if (systemProxy) {
+      return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(systemProxy.url) } as UndiciRequestInit) as unknown as Response;
     }
     if (globalThis.fetch === originalGlobalFetch) {
       return proxyFetch(input, { ...init, dispatcher: getDirectDispatcher() } as UndiciRequestInit) as unknown as Response;

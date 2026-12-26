@@ -43,7 +43,7 @@ if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne ((Get-Content "$exe.sha256" -
 
 ### 1.0 发布约定
 
-已实现功能见 [更新日志](CHANGELOG.md)。1.0 正式版还计划加入自动更新、第三方工具自动安装、macOS 与 Linux 桌面支持和多语言界面。当前 RC4 尚未提供这些能力。
+已实现功能见 [更新日志](CHANGELOG.md)。macOS 与 Linux 已提供源码运行、系统集成适配（钥匙串/密钥环、系统代理、自启动、桌面身份验证、macOS 原生菜单栏与 `⌘` 快捷键）以及 `package:mac` / `package:linux` 打包脚本；macOS 安装包和真实设备体验需在 macOS 主机或 GitHub Actions macOS 运行器验收。1.0 正式版还计划加入自动更新、第三方工具自动安装和多语言界面。
 
 以 `package.json` 的 `version` 为唯一版本源。按 SemVer 使用 `X.Y.Z-rc.N` 和 `X.Y.Z`，安装包文件名和应用版本自动跟随。Windows 文件版本第四段为候选序号（1 至 65534），正式版为 65535。
 
@@ -60,7 +60,24 @@ if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne ((Get-Content "$exe.sha256" -
 
 启动前必须配置 `VIEWER_PASSWORD` 和随机 `SESSION_SECRET`；服务会拒绝默认口令 `eagle` 和内置开发密钥。`GUEST_PASSWORD` 留空时禁用游客登录。
 
-主界面右上角的设置按钮打开设置窗口。快捷键可在“快捷键”中查看并自定义；源码版在“通用”中提供 Windows 托盘开机自启开关。
+主界面右上角的设置按钮打开设置窗口。快捷键可在“快捷键”中查看并自定义（macOS 默认使用 `⌘`）；源码版在“通用”中提供登录自动启动开关（Windows 注册表、macOS LaunchAgent、Linux XDG Autostart）。
+
+### macOS 与 Linux 打包
+
+在对应平台安装 Node.js 24+ 与 pnpm 10 后运行：
+
+```bash
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm lint
+pnpm test --maxWorkers=2 --minWorkers=1
+pnpm build
+pnpm verify:entries
+pnpm package:linux   # Linux x64/arm64 生成 release/Raven-<版本>-linux-<arch>.tar.gz 与 .sha256
+pnpm package:mac     # macOS 生成 release/Raven-<版本>-macos-<arch>.tar.gz（及可用时的 .dmg）与 .sha256
+```
+
+Linux 解压后可运行目录内的 `./Raven`，或执行 `./install-desktop.sh` 创建桌面菜单入口；若内核启用了 AppArmor 非特权用户命名空间限制且 `chrome-sandbox` 未配置 root setuid，请按启动提示配置权限或在受信任环境设置 `RAVEN_ELECTRON_NO_SANDBOX=1`。
 
 ## 桌面 app 与命令行
 

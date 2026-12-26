@@ -145,8 +145,8 @@ export function GeneralSettingsPanel({
       : autostart === null
         ? "正在读取系统启动项状态…"
         : !autostart.supported
-          ? "当前运行环境不支持 Windows 登录自动启动"
-          : "登录 Windows 时在系统托盘自动启动 Raven（仅限本机修改）";
+          ? "当前运行环境不支持开机自动启动"
+          : "登录系统时自动启动 Raven（仅限本机修改）";
 
   return (
     <div className="general-settings-panel">

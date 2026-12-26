@@ -19,6 +19,8 @@ const scriptTargets = [
   "scripts/raven-desktop.mjs",
   "scripts/raven-desktop-preload.cjs",
   "scripts/verify-entry-modes.mjs",
+  "scripts/unix/settings.mjs",
+  "scripts/unix/main.mjs",
 ];
 
 const sourceExtensions = new Set([".ts", ".tsx", ".mts", ".cts"]);

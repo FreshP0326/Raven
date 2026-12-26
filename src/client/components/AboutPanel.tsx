@@ -10,7 +10,14 @@ import "./about.css";
 
 const tabs = ["更新记录", "项目许可", "第三方声明", "字体与源码"];
 const desktop = window.ravenDesktop;
-const platform = desktop ? `${desktop.platform === "win32" ? "Windows" : desktop.platform} ${desktop.arch}` : "网页版";
+const platformLabel = desktop?.platform === "win32"
+  ? "Windows"
+  : desktop?.platform === "darwin"
+    ? "macOS"
+    : desktop?.platform === "linux"
+      ? "Linux"
+      : desktop?.platform;
+const platform = desktop ? `${platformLabel} ${desktop.arch}` : "网页版";
 const copyText = `Raven ${version} (${platform})`;
 const nativeBundle = import.meta.env.VITE_NATIVE_NOTICES === "1";
 

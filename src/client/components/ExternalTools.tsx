@@ -3,10 +3,12 @@ import { ArrowLeft, ArrowUpRight, FolderOpen, RefreshCw } from "lucide-react";
 import type { ToolId, ToolStatus } from "./DesktopWindowFrame";
 import { OfflineHelp } from "./OfflineHelp";
 
+const isWindows = window.ravenDesktop?.platform === "win32";
+const osName = window.ravenDesktop?.platform === "darwin" ? "macOS" : window.ravenDesktop?.platform === "linux" ? "Linux" : "Windows";
 const tools = {
-  gallery: { name: "gallery-dl", file: "gallery-dl.exe", usage: "部分画师订阅与站点下载", url: "https://github.com/mikf/gallery-dl/releases" },
-  ffmpeg: { name: "FFmpeg", file: "ffmpeg.exe", usage: "视频缩略图与部分图片预览", url: "https://ffmpeg.org/download.html" },
-  "7zip": { name: "7-Zip", file: "7z.exe 或 7zz.exe", usage: "RAR、7z 等归档预览", url: "https://www.7-zip.org/download.html" },
+  gallery: { name: "gallery-dl", file: isWindows ? "gallery-dl.exe" : "gallery-dl", usage: "部分画师订阅与站点下载", url: "https://github.com/mikf/gallery-dl/releases" },
+  ffmpeg: { name: "FFmpeg", file: isWindows ? "ffmpeg.exe" : "ffmpeg", usage: "视频缩略图与部分图片预览", url: "https://ffmpeg.org/download.html" },
+  "7zip": { name: "7-Zip", file: isWindows ? "7z.exe 或 7zz.exe" : "7z 或 7zz", usage: "RAR、7z 等归档预览", url: "https://www.7-zip.org/download.html" },
 } satisfies Record<ToolId, object>;
 
 export interface ToolTask { title: string; back: () => void; retry: () => Promise<void> }
@@ -74,7 +76,7 @@ export function ExternalTools({ task, onCount }: { task?: ToolTask; onCount: (n:
             <OfflineHelp chapter="tools" label="安装说明"/>}
         </div>
         {!t.available && <>
-          <div className="tool-step"><b>01 下载程序</b><span>下载 Windows 版并解压或安装到固定位置。</span><a className="security-button" href={meta.url} target="_blank" rel="noopener noreferrer">官方下载<ArrowUpRight size={14}/></a></div>
+          <div className="tool-step"><b>01 下载程序</b><span>下载 {osName} 版并解压或安装到固定位置。</span><a className="security-button" href={meta.url} target="_blank" rel="noopener noreferrer">官方下载<ArrowUpRight size={14}/></a></div>
           <div className="tool-step"><b>02 选择程序</b><span>{meta.file} · 仅选择可信程序</span><button className="security-button is-primary" disabled={!!busy} onClick={() => void check(t.id)}><FolderOpen size={14}/>选择程序…</button></div>
           <div className="tool-step"><b>03 检测版本</b><span>选择后自动检测，通过才保存。</span><button className="security-button" disabled={!!busy} onClick={() => void check()}>重新检测</button></div>
         </>}

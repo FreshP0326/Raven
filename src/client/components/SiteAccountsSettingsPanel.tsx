@@ -36,11 +36,11 @@ interface FormatToolInfo {
 }
 
 export interface SiteAccountsResponse {
-  storageProtection: "windows-dpapi" | "local-keyfile";
+  storageProtection: "windows-dpapi" | "macos-keychain" | "linux-secret-service" | "local-keyfile";
   effectiveProxy: {
     mode: "direct" | "system" | "manual";
     proxyUrl: string | null;
-    source: "direct" | "env" | "windows-system" | "manual";
+    source: "direct" | "env" | "windows-system" | "macos-system" | "linux-system" | "manual";
   };
   sites: SiteSummary[];
   tools: {
@@ -97,7 +97,16 @@ const PROXY_SOURCE_LABELS: Record<string, string> = {
   direct: "直连",
   env: "环境变量代理",
   "windows-system": "Windows 系统代理",
+  "macos-system": "macOS 系统代理",
+  "linux-system": "Linux 系统代理",
   manual: "手动代理",
+};
+
+const PROTECTION_LABELS: Record<SiteAccountsResponse["storageProtection"], string> = {
+  "windows-dpapi": "Windows DPAPI 加密保护",
+  "macos-keychain": "macOS 钥匙串加密保护",
+  "linux-secret-service": "Linux 密钥环加密保护",
+  "local-keyfile": "本地受限密钥加密保护",
 };
 
 function formatBytes(bytes: number): string {
@@ -298,7 +307,7 @@ export function SiteAccountsSettingsPanel({
         <div className="site-accounts-banner">
           <span className="site-accounts-protection">
             <ShieldCheck size={16} aria-hidden="true" />
-            {data.storageProtection === "windows-dpapi" ? "Windows DPAPI 加密保护" : "本地受限密钥加密保护"}
+            {PROTECTION_LABELS[data.storageProtection] ?? "本地受限密钥加密保护"}
           </span>
           {onNavigateSection ? (
             <button

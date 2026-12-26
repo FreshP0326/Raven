@@ -21,6 +21,7 @@ registerMaintenance(() => ({ window: mainWindow, url: serviceConfig?.localUrl, c
 let startup = Promise.resolve();
 let shuttingDown = false;
 let stopStartedService = false;
+let hideToTrayOnClose = process.platform === "win32" || process.platform === "darwin";
 
 const launchMs = Number(process.env.RAVEN_LAUNCH_MS) || Math.round(globalThis.performance.timeOrigin);
 const seen = new Set();
@@ -36,7 +37,6 @@ function markStartup(stage) {
 }
 
 app.setName("Raven");
-Menu.setApplicationMenu(null);
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -45,10 +45,80 @@ if (!app.requestSingleInstanceLock()) {
     if (mainWindow && !mainWindow.webContents.isLoadingMainFrame()) openBrowser();
   });
   app.on("activate", () => showWindow());
+  app.on("window-all-closed", () => {
+    if (!hideToTrayOnClose) app.quit();
+  });
   startup = startDesktop().catch((error) => {
     dialog.showErrorBox("Raven 启动失败", error instanceof Error ? error.message : String(error));
     app.exit(1);
   });
+}
+
+function setupApplicationMenu() {
+  if (process.platform === "darwin") {
+    /** @type {Electron.MenuItemConstructorOptions[]} */
+    const template = [
+      {
+        label: app.name,
+        submenu: [
+          { role: "about" },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "unhide" },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
+      {
+        label: "编辑",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+      {
+        label: "窗口",
+        submenu: [
+          { role: "minimize" },
+          { role: "zoom" },
+          { role: "close" },
+        ],
+      },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+    return;
+  }
+  Menu.setApplicationMenu(null);
+}
+
+async function hasLinuxTray() {
+  if (process.env.RAVEN_LINUX_TRAY === "1") return true;
+  try {
+    const { stdout } = await promisify(execFile)(
+      "gdbus",
+      [
+        "call",
+        "--session",
+        "--dest",
+        "org.freedesktop.DBus",
+        "--object-path",
+        "/org/freedesktop/DBus",
+        "--method",
+        "org.freedesktop.DBus.NameHasOwner",
+        "org.kde.StatusNotifierWatcher",
+      ],
+      { timeout: 600 },
+    );
+    return stdout.includes("true");
+  } catch {
+    return false;
+  }
 }
 
 function openBrowser() {
@@ -96,15 +166,20 @@ function showWindow() {
 }
 
 function createTray() {
-  const icon = nativeImage.createFromPath(fileURLToPath(new URL("./splash/raven.png", import.meta.url))).resize({width:16,height:16});
-  tray = new Tray(icon);
-  tray.setToolTip("Raven");
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: "打开图库", click: showWindow },
-    { type: "separator" },
-    { label: "退出 Raven", click: () => app.quit() },
-  ]));
-  tray.on("click", showWindow);
+  try {
+    const icon = nativeImage.createFromPath(fileURLToPath(new URL("./splash/raven.png", import.meta.url))).resize({width:16,height:16});
+    tray = new Tray(icon);
+    tray.setToolTip("Raven");
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: "打开图库", click: showWindow },
+      { type: "separator" },
+      { label: "退出 Raven", click: () => app.quit() },
+    ]));
+    if (process.platform !== "darwin") tray.on("click", showWindow);
+  } catch (error) {
+    tray = null;
+    console.warn("System tray unavailable", error);
+  }
 }
 
 async function ensureBuild() {
@@ -152,6 +227,8 @@ async function startDesktop() {
   try {
     await app.whenReady();
     markStartup("electron-ready");
+    setupApplicationMenu();
+    const isMac = process.platform === "darwin";
     const window = new BrowserWindow({
       width: 1440,
       height: 920,
@@ -159,7 +236,9 @@ async function startDesktop() {
       minHeight: 560,
       title: "Raven",
       icon: fileURLToPath(new URL("./splash/raven.png", import.meta.url)),
-      frame: false,
+      ...(isMac
+        ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 14, y: 15 } }
+        : { frame: false }),
       show: false,
       backgroundColor: "#000000",
       webPreferences: {
@@ -179,13 +258,16 @@ async function startDesktop() {
     window.on("maximize", reportMaximized);
     window.on("unmaximize", reportMaximized);
     window.on("close", (event) => {
-      if (!shuttingDown) {
+      if (!shuttingDown && hideToTrayOnClose) {
         event.preventDefault();
         window.hide();
       }
     });
     window.on("closed", () => { mainWindow = null; });
     createTray();
+    if (process.platform === "linux") {
+      hideToTrayOnClose = Boolean(tray) && await hasLinuxTray();
+    }
     // The gallery server may still be building. Paint a local page first.
     await window.loadFile(fileURLToPath(new URL("./splash/index.html", import.meta.url)));
     if (shuttingDown) return;
@@ -226,8 +308,13 @@ function watchOwnedService(child) {
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
       if (shuttingDown) return;
       if (app.isPackaged) {
-        const { loadSettings } = await import("./windows/settings.mjs");
-        loadSettings();
+        if (process.platform === "win32") {
+          const { loadSettings } = await import("./windows/settings.mjs");
+          loadSettings();
+        } else {
+          const { loadSettings } = await import("./unix/settings.mjs");
+          loadSettings();
+        }
       } else {
         const { reloadEnvFile } = await import("./raven-service.mjs");
         await reloadEnvFile(process.env.RAVEN_CONFIG_PATH || undefined);

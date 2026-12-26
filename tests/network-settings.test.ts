@@ -2,7 +2,15 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { networkFetch, readNetworkSettings, stageImage, saveNetworkSettings } from "../src/server/network-settings.js";
+import {
+  networkFetch,
+  parseGnomeProxySettings,
+  parseKdeProxyConfig,
+  parseMacOsScutilProxy,
+  readNetworkSettings,
+  saveNetworkSettings,
+  stageImage,
+} from "../src/server/network-settings.js";
 import Fastify from "fastify";
 import { registerOnlineGalleryRoutes } from "../src/server/online-gallery.js";
 
@@ -146,5 +154,63 @@ describe("network settings", () => {
       },
     }));
     await expect(stageImage(response, 12)).rejects.toThrow("超出单文件大小上限");
+  });
+
+  it("parses macOS scutil, GNOME gsettings, and KDE kioslaverc system proxies safely", () => {
+    expect(parseMacOsScutilProxy(`
+      <dictionary> {
+        HTTPEnable : 1
+        HTTPProxy : 127.0.0.1
+        HTTPPort : 7890
+        HTTPSEnable : 1
+        HTTPSProxy : 127.0.0.1
+        HTTPSPort : 7891
+      }
+    `)).toBe("http://127.0.0.1:7891");
+    expect(parseMacOsScutilProxy(`
+      <dictionary> {
+        SOCKSEnable : 1
+        SOCKSProxy : 127.0.0.1
+        SOCKSPort : 1080
+      }
+    `)).toBe("socks5://127.0.0.1:1080");
+    expect(parseMacOsScutilProxy(`HTTPEnable : 0\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890`)).toBeNull();
+
+    expect(parseGnomeProxySettings({
+      mode: "'manual'",
+      httpHost: "'127.0.0.1'",
+      httpPort: "8080",
+    })).toBe("http://127.0.0.1:8080");
+    expect(parseGnomeProxySettings({
+      mode: "'manual'",
+      socksHost: "'127.0.0.1'",
+      socksPort: "1080",
+    })).toBe("socks5://127.0.0.1:1080");
+    expect(parseGnomeProxySettings({
+      mode: "'none'",
+      httpHost: "'127.0.0.1'",
+      httpPort: "8080",
+    })).toBeNull();
+    expect(parseGnomeProxySettings({
+      mode: "'manual'",
+      httpHost: "'user:pass@127.0.0.1'",
+      httpPort: "8080",
+    })).toBeNull();
+
+    expect(parseKdeProxyConfig(`
+[Proxy Settings]
+ProxyType=1
+httpsProxy=http://127.0.0.1 7890
+`)).toBe("http://127.0.0.1:7890");
+    expect(parseKdeProxyConfig(`
+[Proxy Settings]
+ProxyType=1
+socksProxy=socks://127.0.0.1:1080
+`)).toBe("socks5://127.0.0.1:1080");
+    expect(parseKdeProxyConfig(`
+[Proxy Settings]
+ProxyType=0
+httpProxy=http://127.0.0.1 7890
+`)).toBeNull();
   });
 });

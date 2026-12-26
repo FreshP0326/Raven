@@ -29,6 +29,11 @@ jobs:
       - run: npm install -g pnpm@10.32.1
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
-      - run: pnpm test tests/tool-paths.test.ts tests/format-tools.test.ts tests/design-preview.test.ts tests/font-preview.test.ts
+      - run: pnpm lint
+      - run: pnpm test --maxWorkers=2 --minWorkers=1
       - run: pnpm build
       - run: pnpm verify:entries
+      - if: runner.os == 'Linux'
+        run: pnpm package:linux
+      - if: runner.os == 'macOS'
+        run: pnpm package:mac

@@ -85,6 +85,7 @@ export function DesktopWindowFrame({ children, libraryName, onLibraryAction, isA
   }, [menuOpen]);
 
   if (!desktop) return children;
+  const isMac = desktop.platform === "darwin";
 
   const activateLibrary = async (profileId: string): Promise<void> => {
     if (switchingId) return;
@@ -102,7 +103,7 @@ export function DesktopWindowFrame({ children, libraryName, onLibraryAction, isA
   };
 
   return (
-    <div className={`desktop-window-shell${lightboxOpen ? " has-lightbox" : ""}`}>
+    <div className={`desktop-window-shell${isMac ? " is-macos" : ""}${lightboxOpen ? " has-lightbox" : ""}`}>
       <header className="desktop-window-bar" aria-label="桌面窗口控制">
         {isAdmin && (
           <div className="desktop-library-switcher" ref={switcherRef}>
@@ -156,13 +157,15 @@ export function DesktopWindowFrame({ children, libraryName, onLibraryAction, isA
         )}
         {error && !menuOpen && <span className="desktop-window-error" role="status">{error}</span>}
         <div className="desktop-window-drag-space" aria-hidden="true" />
-        <div className="desktop-window-actions">
-          <button type="button" aria-label="最小化" title="最小化" onClick={() => desktop.minimize()}><Minus size={15} /></button>
-          <button type="button" aria-label={maximized ? "还原" : "最大化"} title={maximized ? "还原" : "最大化"} onClick={() => desktop.toggleMaximize()}>
-            {maximized ? <Copy size={12} /> : <Square size={12} />}
-          </button>
-          <button type="button" className="desktop-window-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => desktop.close()}><X size={16} /></button>
-        </div>
+        {!isMac && (
+          <div className="desktop-window-actions">
+            <button type="button" aria-label="最小化" title="最小化" onClick={() => desktop.minimize()}><Minus size={15} /></button>
+            <button type="button" aria-label={maximized ? "还原" : "最大化"} title={maximized ? "还原" : "最大化"} onClick={() => desktop.toggleMaximize()}>
+              {maximized ? <Copy size={12} /> : <Square size={12} />}
+            </button>
+            <button type="button" className="desktop-window-close" aria-label="关闭窗口" title="关闭窗口" onClick={() => desktop.close()}><X size={16} /></button>
+          </div>
+        )}
       </header>
       <div className="desktop-window-content">{children}</div>
     </div>

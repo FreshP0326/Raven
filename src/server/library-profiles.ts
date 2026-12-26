@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, opendir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { LibraryMetadata } from "./types.js";
 import { createVaultDirectory, probeVaultMetadata, type EpochStorePort } from "./vault/index.js";
@@ -100,6 +101,20 @@ function parseRegistry(value: unknown): LibraryProfileRegistry | null {
   }));
   if (!normalizedProfiles.some((profile) => profile.id === activeProfileId)) return null;
   return { version: 1, activeProfileId, profiles: normalizedProfiles };
+}
+
+export function resolveEagleSettingsPath(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir = homedir(),
+): string | null {
+  if (platform === "win32") {
+    return env.APPDATA ? join(env.APPDATA, "Eagle", "Settings") : null;
+  }
+  if (platform === "darwin") {
+    return homeDir ? join(homeDir, "Library", "Application Support", "Eagle", "Settings") : null;
+  }
+  return null;
 }
 
 function normalizeLibraryPath(value: string): string {
@@ -561,9 +576,10 @@ export class LibraryProfileStore implements EpochStorePort {
   }
 
   private eagleSettingsPaths(): string[] {
-    if (process.platform !== "win32" || !process.env.APPDATA) return [];
+    const settingsPath = resolveEagleSettingsPath();
+    if (!settingsPath) return [];
     try {
-      const parsed = JSON.parse(readFileSync(join(process.env.APPDATA, "Eagle", "Settings"), "utf8")) as EagleSettings;
+      const parsed = JSON.parse(readFileSync(settingsPath, "utf8")) as EagleSettings;
       const candidates = [parsed.rootDir, ...(Array.isArray(parsed.libraryHistory) ? parsed.libraryHistory : [])]
         .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
         .map(normalizeLibraryPath);

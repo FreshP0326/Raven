@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
@@ -8,6 +8,7 @@ import {
   clearSiteAccount,
   clearSiteAccountsKeyCache,
   getGalleryDlCredentials,
+  getSiteAccountStorageProtection,
   readSiteAccounts,
   saveSiteAccount,
   summarizeSiteAccounts,
@@ -207,5 +208,24 @@ describe("unified site accounts", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it("detects keyring marker metadata and falls back to local-keyfile when disabled", async () => {
+    const dirMac = await makeDataDir();
+    await writeFile(join(dirMac, "site-accounts.key.keyring"), JSON.stringify({
+      version: 1, backend: "macos-keychain", account: "0123456789abcdef",
+    }));
+    await expect(getSiteAccountStorageProtection(dirMac)).resolves.toBe("macos-keychain");
+
+    const dirLinux = await makeDataDir();
+    await writeFile(join(dirLinux, "site-accounts.key.keyring"), JSON.stringify({
+      version: 1, backend: "linux-secret-service", account: "fedcba9876543210",
+    }));
+    await expect(getSiteAccountStorageProtection(dirLinux)).resolves.toBe("linux-secret-service");
+
+    const dirFallback = await makeDataDir();
+    await expect(getSiteAccountStorageProtection(dirFallback)).resolves.toBe("local-keyfile");
+    await saveSiteAccount(dirFallback, "danbooru", { login: "u", apiKey: "k-fallback" });
+    await expect(getSiteAccountStorageProtection(dirFallback)).resolves.toBe("local-keyfile");
   });
 });

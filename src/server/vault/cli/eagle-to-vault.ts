@@ -445,7 +445,7 @@ export async function migrateEagleToVault(opts: MigrationOptions): Promise<Migra
           if (flushedBatchCount % 100 === 0) {
             await service.checkpointWalForBulk();
           }
-          emitProgress();
+          emitProgress(flushedBatchCount === 1);
         } catch (batchErr) {
           for (const single of chunk) {
             try {

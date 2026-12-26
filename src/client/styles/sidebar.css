@@ -67,6 +67,9 @@
   box-shadow: var(--shadow-pop);
   transition: transform .24s var(--ease-out), opacity .2s var(--ease-out), visibility .24s;
 }
+.desktop-window-shell .app-shell.is-chrome-auto .topbar-stack {
+  top: var(--desktop-bar-height, 44px);
+}
 .app-shell.is-chrome-auto .topbar-stack.is-auto-hidden {
   transform: translate3d(0, -104%, 0);
   opacity: 0;
@@ -122,6 +125,9 @@
     z-index: 68;
     box-shadow: var(--shadow-pop);
     transition: transform .24s var(--ease-out), opacity .2s var(--ease-out), visibility .24s;
+  }
+  .desktop-window-shell .app-shell.is-chrome-auto .sidebar {
+    top: var(--desktop-bar-height, 44px);
   }
   .app-shell.is-chrome-auto .sidebar.is-auto-hidden {
     transform: translate3d(-102%, 0, 0);
@@ -204,4 +210,8 @@
   right: 0;
   height: 12px;
   cursor: pointer;
+}
+.desktop-window-shell .chrome-edge-trigger.is-left,
+.desktop-window-shell .chrome-edge-trigger.is-top {
+  top: var(--desktop-bar-height, 44px);
 }
