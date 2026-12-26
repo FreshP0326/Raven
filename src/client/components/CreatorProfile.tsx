@@ -13,11 +13,13 @@ import type { MediaAccess } from "../types";
 import { useCreatorSyncControls } from "./CreatorSyncControls";
 import { ReadFeedButton } from "./ReadFeedButton";
 import "./creator-profile.css";
+import { CreatorMemberships } from "./CreatorGroups";
 
 type Person = CreatorDirectory["creators"][number];
 type Props = {
   profileId: string;
   person: Person;
+  refreshGroups: () => void;
   groups: CreatorDirectory["groups"];
   loaded: number;
   grouped: boolean;
@@ -89,7 +91,7 @@ function CreatorBanner({ image, access }: { image: NonNullable<CreatorDetail["ba
 
 type Panel = "banner" | "avatar" | "settings" | "more" | "note" | "subscribe" | "unsubscribe";
 
-export function CreatorProfile({ profileId, person, groups, loaded, grouped, selectedIds, mediaAccess,
+export function CreatorProfile({ profileId, person, groups, refreshGroups, loaded, grouped, selectedIds, mediaAccess,
   onChanged, onSimilarity, filter, onFilter, onOpenTasks, tasksOpen, onReview }: Props) {
   const [detail, setDetail] = useState<CreatorDetail>();
   const [savedNote, setSavedNote] = useState<string | null>(null);
@@ -221,6 +223,7 @@ export function CreatorProfile({ profileId, person, groups, loaded, grouped, sel
         </div>
         <div className="creator-stats" title={loadedLabel}>
           <span><b>{person.count.toLocaleString()}</b> 件作品</span>
+          <CreatorMemberships person={person} profileId={profileId} groups={groups} refresh={refreshGroups}/>
           {detail && <><span><b data-unread-count>{detail.unread}</b> 未读</span><span>{formatSize(detail.bytes)}</span></>}
           {validSync && <span title={syncDate.toLocaleString("zh-CN")}>最近同步 {syncDate.toLocaleDateString("zh-CN")}</span>}
           {person.subscribed && configured && !person.hours && <span>仅手动同步</span>}

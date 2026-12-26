@@ -303,6 +303,10 @@ CREATE TABLE IF NOT EXISTS creator_profile_images (
   FOREIGN KEY(asset_id,creator_id) REFERENCES asset_creators(asset_id,creator_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS creator_groups (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS creator_group_colors (
+  group_id TEXT PRIMARY KEY REFERENCES creator_groups(id) ON DELETE CASCADE,
+  tone INTEGER NOT NULL CHECK(tone BETWEEN 0 AND 7)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS creator_group_members (
   group_id TEXT NOT NULL REFERENCES creator_groups(id) ON DELETE CASCADE,
   creator_id TEXT NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
@@ -553,8 +557,8 @@ export function creatorDetail(
 
 export function listCreators(db: Db) {
   const rows = db.prepare(`WITH
-    counts AS (SELECT creator_id,count(*) n FROM asset_creators
-      WHERE asset_id NOT IN (SELECT rowid_pk FROM assets WHERE is_deleted=1) GROUP BY creator_id),
+    counts AS (SELECT ac.creator_id,count(*) n,max(a.modification_time) updated
+      FROM asset_creators ac JOIN assets a ON a.rowid_pk=ac.asset_id WHERE a.is_deleted=0 GROUP BY ac.creator_id),
     folders_by_creator AS (SELECT cf.creator_id,json_group_array(f.uid) ids FROM creator_folders cf
       JOIN folders f ON cf.folder_id=f.id GROUP BY cf.creator_id),
     groups_by_creator AS (SELECT creator_id,json_group_array(group_id) ids FROM creator_group_members GROUP BY creator_id),
@@ -568,6 +572,12 @@ export function listCreators(db: Db) {
       CASE WHEN d.creator_id IS NOT NULL THEN -1 ELSE s.hours END hours,
       s.last_error sync_error,s.due,json_extract(sub.policy,'$.mode') strategy,
       json_extract(j.plan,'$.review') review,src.provider,src.tag source_tag,
+      coalesce(n.updated,0) updated,
+      (SELECT json_group_array(json_object('id',uid,'modificationTime',modification_time)) FROM (
+        SELECT art.uid,art.modification_time FROM asset_creators ac JOIN assets art ON art.rowid_pk=ac.asset_id
+        WHERE ac.creator_id=c.id AND art.is_deleted=0 AND art.media_type IN ('image','animation')
+        ORDER BY ac.asset_id DESC LIMIT 3
+      )) previews,
       coalesce(n.n,0) count,coalesce(f.ids,'[]') folders,coalesce(g.ids,'[]') memberships
     FROM creators c
     LEFT JOIN creator_topics t ON t.id=c.id
@@ -582,7 +592,7 @@ export function listCreators(db: Db) {
     LEFT JOIN extras e ON e.creator_id=c.id
     LEFT JOIN folders_by_creator f ON f.creator_id=c.id
     LEFT JOIN groups_by_creator g ON g.creator_id=c.id ORDER BY c.name COLLATE NOCASE,c.id`).all() as {
-      due:number|null; strategy:"priority"|"all"|null; review:number|null;
+      updated:number; previews:string; due:number|null; strategy:"priority"|"all"|null; review:number|null;
       id:string; name:string; topic:number; accounts:string; extras:string; rules:string; hours:number|null; sync_error:string|null; provider:Provider|null; source_tag:string|null; aliases:string; favorite:number; subscribed:number; count:number; folders:string; memberships:string;
     }[];
   const avatars = resolveAllCreatorAvatarsFromDb(db);
@@ -594,10 +604,13 @@ export function listCreators(db: Db) {
       id: row.id, name: row.name, topic:Boolean(row.topic), accounts:JSON.parse(row.accounts) as {provider:Provider;tag:string}[], extras:JSON.parse(row.extras) as Record<string,string>,
       rules:JSON.parse(row.rules) as {ratings?:string[];includeTags?:string[];excludeTags?:string[];maxItems?:number;initialAfter?:string;convert?:string;includeVideos?:boolean}, hours:row.hours, syncError:row.sync_error, provider:row.provider, sourceTag:row.source_tag, count: row.count, favorite: Boolean(row.favorite), subscribed: Boolean(row.subscribed),
       aliases: JSON.parse(row.aliases) as string[], folderIds: JSON.parse(row.folders) as string[],
+      updated: row.updated,
+      previews: JSON.parse(row.previews) as { id: string; modificationTime: number }[],
       groups: JSON.parse(row.memberships) as string[],
       avatar: avatars.get(row.id) ?? null,
     })),
-    groups: db.prepare("SELECT id,name FROM creator_groups ORDER BY name").all() as { id:string; name:string }[],
+    groups: db.prepare(`SELECT g.id,g.name,t.tone FROM creator_groups g
+      LEFT JOIN creator_group_colors t ON g.id=t.group_id ORDER BY g.name`).all() as { id:string; name:string; tone:number|null }[],
   };
 }
 
@@ -674,11 +687,34 @@ export function mutateCreator(db: Db, input: Record<string, unknown>) {
     }
     return "feed";
   }
+  if (action === "editMemberships") {
+    if (typeof input.member !== "boolean" || !Array.isArray(input.groups) || !input.groups.length)
+      throw new CreatorInputError("缺少分组变更");
+    const write = db.prepare(input.member ? "INSERT OR IGNORE INTO creator_group_members VALUES (?,?)"
+      : "DELETE FROM creator_group_members WHERE group_id=? AND creator_id=?");
+    // Only apply the expected delta. A stale edit must not undo someone else's membership later.
+    for (const entry of input.groups) {
+      if (!Array.isArray(entry) || typeof entry[0] !== "string" || !Array.isArray(entry[1]))
+        throw new CreatorInputError("无效的分组变更");
+      for (const person of entry[1]) {
+        if (typeof person !== "string" || !write.run(entry[0], person).changes)
+          throw new CreatorInputError("分组成员已变化，请刷新后重试");
+      }
+    }
+    return "memberships";
+  }
+  function saveTone(groupId: string) {
+    if (input.tone === undefined) return;
+    if (typeof input.tone !== "number" || !Number.isInteger(input.tone) || input.tone < 0 || input.tone > 7)
+      throw new CreatorInputError("无效的分组颜色");
+    db.prepare("INSERT OR REPLACE INTO creator_group_colors VALUES (?,?)").run(groupId, input.tone);
+  }
   if (action === "create" || action === "createGroup") {
     const key = randomUUID();
     const table = action === "create" ? "creators" : "creator_groups";
     if (!db.prepare(`INSERT OR IGNORE INTO ${table}(id,name) VALUES (?,?)`).run(key, nameOf(input.name)).changes)
       throw new CreatorInputError("分组名称已存在");
+    if (action === "createGroup") saveTone(key);
     if(action==="createGroup" && typeof input.memberId==="string")
       db.prepare("INSERT INTO creator_group_members VALUES (?,?)").run(key,input.memberId);
     if(action==="create" && input.topic===true) db.prepare("INSERT INTO creator_topics VALUES (?)").run(key);
@@ -707,6 +743,7 @@ export function mutateCreator(db: Db, input: Record<string, unknown>) {
   if ((action === "renameGroup" || action === "groupMembers") && typeof id === "string") {
     if (!db.prepare("SELECT 1 FROM creator_groups WHERE id=?").get(id)) throw new CreatorInputError("分组不存在");
     if (action === "renameGroup") {
+      saveTone(id);
       if (!db.prepare("UPDATE OR IGNORE creator_groups SET name=? WHERE id=?").run(nameOf(input.name), id).changes)
         throw new CreatorInputError("分组名称已存在");
     } else {

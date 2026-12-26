@@ -56,6 +56,9 @@ it("keeps creator notes and statistics scoped to the selected artist and live as
     INSERT INTO creator_feed VALUES (1,1,1),(2,1,1)`);
   db.prepare("INSERT INTO asset_creators VALUES (1,?),(2,?),(3,?)").run(id,id,id);
   db.prepare("INSERT INTO creator_extra_sources VALUES (?,'pixiv','123','2026-01-01')").run(id);
+  expect(listCreators(db).creators[0]).toMatchObject({
+    updated: 44, previews: [{id:"recent",modificationTime:44},{id:"live",modificationTime:42}],
+  });
   expect(creatorDetail(db,id)).toMatchObject({
     note: "光影参考", bytes: 20, unread: 1, lastSync: "2026-01-01",
     banner: { id: "live", ext: "png", modificationTime: 42 }, avatar: { id: "recent", modificationTime: 44 },
@@ -221,7 +224,7 @@ it("deletes creator groups while preserving creators and clearing memberships",(
   const creatorId=mutateCreator(db,{action:"create",name:"Alice"});
   const groupId=mutateCreator(db,{action:"createGroup",name:"收藏画师"});
   mutateCreator(db,{action:"group",id:creatorId,groupId,member:true});
-  expect(listCreators(db).groups).toEqual([{id:groupId,name:"收藏画师"}]);
+  expect(listCreators(db).groups).toEqual([{id:groupId,name:"收藏画师",tone:null}]);
   expect(listCreators(db).creators[0].groups).toEqual([groupId]);
   expect(mutateCreator(db,{action:"deleteGroup",id:groupId})).toBe(groupId);
   expect(listCreators(db).groups).toEqual([]);
@@ -311,6 +314,39 @@ it("groups 86 same-site timeouts and counts successful checks without creating r
   recordChecks(db,item.id,[{...item,checked:200000,result:{state:"ok"}}],true);
   expect(reviewInbox(db).diagnostics[0]).toMatchObject({attempts:87,successes:1});
   expect(reviewInbox(db).diagnostics[0].items).toHaveLength(85);
+});
+
+it("persists group colors and reverses only changed memberships across groups", () => {
+  const a = mutateCreator(db, { action: "create", name: "A" });
+  const b = mutateCreator(db, { action: "create", name: "B" });
+  const first = mutateCreator(db, { action: "createGroup", name: "A", tone: 3, memberId: a });
+  const second = mutateCreator(db, { action: "createGroup", name: "B" });
+  expect(listCreators(db).groups[0].tone).toBe(3);
+  mutateCreator(db, { action: "renameGroup", id: first, name: "A", tone: 5 });
+  expect(listCreators(db).groups[0].tone).toBe(5);
+  const apply = db.transaction((groups: [string,string[]][], member: boolean) =>
+    mutateCreator(db, { action: "editMemberships", groups, member }));
+  const delta: [string,string[]][] = [[first,[b]],[second,[a,b]]];
+  apply(delta, true);
+  expect(listCreators(db).creators.every(p => p.groups.length === 2)).toBe(true);
+  apply(delta, false);
+  expect(listCreators(db).creators.map(p => p.groups)).toEqual([[first],[]]);
+  expect(() => apply([[second,[b]],[first,[a]]], true)).toThrow("已变化");
+  expect(listCreators(db).creators.map(p => p.groups)).toEqual([[first],[]]);
+});
+
+it("keeps other memberships when editing one creator or a batch", () => {
+  const a = mutateCreator(db, { action: "create", name: "A" });
+  const b = mutateCreator(db, { action: "create", name: "B" });
+  const scene = mutateCreator(db, { action: "createGroup", name: "场景", memberId: a });
+  const cover = mutateCreator(db, { action: "createGroup", name: "封面" });
+  mutateCreator(db, { action: "groupMembers", id: cover, changes: [[a, true], [b, true]] });
+  const memberships = () => listCreators(db).creators.map(person => new Set(person.groups));
+  expect(memberships()).toEqual([new Set([scene, cover]), new Set([cover])]);
+  mutateCreator(db, { action: "group", id: a, groupId: scene, member: false });
+  expect(memberships()).toEqual([new Set([cover]), new Set([cover])]);
+  mutateCreator(db, { action: "groupMembers", id: cover, changes: [[a, false], [b, false]] });
+  expect(memberships()).toEqual([new Set(), new Set()]);
 });
 
 it("transfers creator sources and memberships, preserving assets on profile removal",()=>{

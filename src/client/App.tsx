@@ -677,7 +677,7 @@ export default function App() {
       const hold = shouldHoldAutoRevealedBar({
         pointerInside: sidebarPointerInsideRef.current,
         focusInside,
-        popoverOpen: contextMenuRef.current?.kind === "folder",
+        popoverOpen: contextMenuRef.current?.kind === "folder" || !!sidebarRef.current?.querySelector('.cg-pill [aria-expanded="true"]'),
         forcePinned: internalDragRef.current !== null || sidebarRef.current?.hasAttribute("data-resizing") === true,
       });
       if (!hold) setSidebarAutoOpen(false);
@@ -2364,6 +2364,7 @@ export default function App() {
           searchRef={folderSearchInputRef}
           counts={showSidebarCounts}
           selectedIds={selectedIds}
+          refreshGroups={creators.refresh}
           onContextGroup={handleCreatorGroupContext}
           onChanged={handleCreatorChanged}
         />
@@ -3644,6 +3645,7 @@ export default function App() {
           key={selectedCreator.id}
           profileId={library.profileId}
           person={selectedCreator}
+          refreshGroups={creators.refresh}
           groups={creators.directory?.groups ?? []}
           filter={creatorSelection.kind === "people" ? creatorSelection.filter ?? "all" : "all"}
           onFilter={(filter) => setCreatorSelection({ kind: "people", ids: [selectedCreator.id], filter })}
@@ -3664,7 +3666,7 @@ export default function App() {
       return <ReadFeedButton key={library.profileId} profileId={library.profileId} unreadOnly onChanged={() => galleryActionRefs.current.refreshCreators()} />;
     }
     return null;
-  }, [showCreatorHeader, showUnreadHeader, center, creatorSelection, creators.directory?.groups, groupWorks,
+  }, [showCreatorHeader, showUnreadHeader, center, creatorSelection, creators.directory?.groups, creators.refresh, groupWorks,
     headerCount, library, mediaAccess, selectedCreator, headerSelection]);
   const galleryEmptyContent = useMemo(() => {
     if (unreadView && !emptyStateAction) return false;

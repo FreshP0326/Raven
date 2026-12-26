@@ -3,13 +3,14 @@ import type { MediaAccess } from "../types";
 import { creatorAvatarKey, creatorAvatarUrl } from "../media";
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Clock, Inbox, Folder, Images, Plus, Rss, Search, Star, RefreshCw, UserRoundX, X } from "lucide-react";
+import { Clock, Inbox, Images, Plus, Rss, Search, Star, RefreshCw, UserRoundX, X } from "lucide-react";
 import { useCreatorPreview } from "./CreatorPreview";
 import { api } from "../api";
 import { scopes, type CreatorSelection } from "../creator-selection";
 
 import { useAvatarSync } from "../useAvatarSync";
 import { creatorInitial, pastelIndex } from "../creator-initial";
+import { CreatorGroupBar, type GroupFilter } from "./CreatorGroups";
 import "./creator-tree.css";
 
 type Directory = CreatorDirectory;
@@ -21,6 +22,7 @@ type Props = {
   selection: CreatorSelection;
   onSelect: (selection: CreatorSelection) => void;
   onTitle: (title: string) => void;
+  refreshGroups: () => void;
   onChanged: () => void;
   onAdd: () => void;
   target?:string;onContextCreator?:(id:string,x:number,y:number)=>void;
@@ -33,7 +35,7 @@ type Props = {
 
 };
 
-export const CreatorTree = memo(function CreatorTree({ target,onContextCreator,profileId, mediaAccess, directory, directoryError, selection, onSelect, onTitle, onChanged, onAdd, onContextGroup, selectedIds, searchRef, counts, onAvatars, onAvatarNotice }: Props) {
+export const CreatorTree = memo(function CreatorTree({ target,onContextCreator,profileId, mediaAccess, directory, directoryError, selection, onSelect, onTitle, refreshGroups, onChanged, onAdd, onContextGroup, selectedIds, searchRef, counts, onAvatars, onAvatarNotice }: Props) {
   const { start, syncing, progress } = useAvatarSync(profileId, onAvatars, onAvatarNotice);
   const loading = !directory && !directoryError;
   const tooltip = loading ? "正在载入创作者" : !syncing ? "同步所有头像" : progress?.total
@@ -44,8 +46,11 @@ export const CreatorTree = memo(function CreatorTree({ target,onContextCreator,p
   const [assignExpanded, setAssignExpanded] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [addingGroup, setAddingGroup] = useState(false);
-  const [name, setName] = useState("");
+  const [groupFilter, setGroupFilter] = useState<GroupFilter>({ ids: [], match: "all", ungrouped: false });
+  const activeFilter = useMemo(() => {
+    const ids = groupFilter.ids.filter(id => directory?.groups.some(group => group.id === id));
+    return { ...groupFilter, ids };
+  }, [directory, groupFilter]);
   const scroller = useRef<HTMLDivElement>(null);
   const selected = useMemo(() => (selection.kind === "people" ? selection.ids : []), [selection]);
   const selectedSet = useMemo(() => new Set(selected), [selected]);
@@ -56,8 +61,13 @@ export const CreatorTree = memo(function CreatorTree({ target,onContextCreator,p
   const entries = useMemo(() => {
     const term = deferredFilter.trim().toLowerCase();
     const creators = directory?.creators ?? [];
-    return term ? creators.filter(c => [c.name, ...c.aliases].some(s => s.toLowerCase().includes(term))) : creators;
-  }, [deferredFilter, directory]);
+    const { ids, match, ungrouped } = activeFilter;
+    return creators.filter(c => {
+      if (ungrouped && c.groups.length) return false;
+      if (ids.length && !(match === "all" ? ids.every(id => c.groups.includes(id)) : ids.some(id => c.groups.includes(id)))) return false;
+      return !term || [c.name, ...c.aliases].some(s => s.toLowerCase().includes(term));
+    });
+  }, [deferredFilter, directory, activeFilter]);
   const rows = useVirtualizer({ count: entries.length, getScrollElement: () => scroller.current, estimateSize: () => 36, overscan: 8 });
 
   async function submit(action: string, payload: Record<string, unknown> = {}) {
@@ -67,10 +77,7 @@ export const CreatorTree = memo(function CreatorTree({ target,onContextCreator,p
     try {
       await api("/api/admin/creators", { method: "POST", headers: { "x-raven-admin": "1" },
         body: JSON.stringify({ profileId, action, ...payload }) });
-      if (action === "createGroup") setMessage("分组已创建，选择创作者即可加入。");
       if (action === "assign" || action === "unassign") setMessage(action === "assign" ? "已关联所选素材" : "已移除所选关联");
-      setName("");
-      setAddingGroup(false);
       onChanged();
     } catch (error) { setMessage(error instanceof Error ? error.message : "操作失败"); }
     finally { setBusy(false); }
@@ -91,17 +98,7 @@ export const CreatorTree = memo(function CreatorTree({ target,onContextCreator,p
         <button disabled={busy} onClick={() => void submit("readFeed",{assetUids:[...selectedIds]})}>所选标为已读</button>
         <button disabled={busy} onClick={() => void submit("readFeed",{assetUids:[...selectedIds],unread:true})}>标为未读</button>
       </div>}
-      <div className="creator-heading">我的分组<button aria-label="创建分组" onClick={() => {setName(""); setAddingGroup(true);}}><Plus size={14}/></button></div>
-      {directory?.groups.map(g => <button key={g.id} className={"all-items" + (target===g.id?" ctx-target":"") + (selection.kind === "group" && selection.id === g.id ? " is-selected" : "")}
-        onClick={() => onSelect({ kind:"group", id:g.id })}
-        onContextMenu={onContextGroup ? (event) => { event.preventDefault(); event.stopPropagation(); onContextGroup(g, event.clientX, event.clientY); } : undefined}>
-        <Folder size={14}/><span>{g.name}</span></button>)}
     </div>
-    {addingGroup && <form className="folder-search" onSubmit={event => {event.preventDefault(); void submit("createGroup", {name});}}>
-      <input autoFocus value={name} maxLength={200} onChange={e => setName(e.target.value)} placeholder="分组名称"/>
-      <button disabled={busy || !name.trim()} aria-label="保存"><Plus size={14}/></button>
-      <button type="button" aria-label="取消" onClick={() => setAddingGroup(false)}><X size={14}/></button>
-    </form>}
     <div className="creator-toolbar">
       <div className="folder-search">
         <Search size={14}/>
@@ -123,6 +120,10 @@ export const CreatorTree = memo(function CreatorTree({ target,onContextCreator,p
       </span>
       {syncing && <progress aria-label="头像同步进度" value={progress?.completed ?? 0} max={progress?.total || 1}/>}
     </div>
+    <CreatorGroupBar profileId={profileId} groups={directory?.groups ?? []} people={directory?.creators ?? []}
+      filter={activeFilter} count={entries.length} refresh={refreshGroups} context={onContextGroup}
+      mediaAccess={mediaAccess} deleted={id => { if (selection.kind === "group" && selection.id === id) onSelect({kind: "all"}); }}
+      change={next => { setGroupFilter(next); scroller.current?.scrollTo(0, 0); }}/>
     <div ref={scroller} className="folder-tree-content" aria-busy={loading} title="按住 Ctrl 或 ⌘ 选择多位创作者">
       <div className="creator-skeleton" aria-hidden="true">
         {[0, 1, 2].map(index => <div className="creator-placeholder" key={index}>
@@ -130,7 +131,7 @@ export const CreatorTree = memo(function CreatorTree({ target,onContextCreator,p
         </div>)}
       </div>
       <div className="creator-results" style={{height:rows.getTotalSize() || undefined,position:"relative"}}>
-        {!loading && !entries.length && <small>{directoryError || (filter ? "未找到匹配的创作者" : "点 + 创建")}</small>}
+        {!loading && !entries.length && <small>{directoryError || (filter || activeFilter.ungrouped || activeFilter.ids.length ? "未找到匹配的创作者" : "点 + 创建")}</small>}
         {rows.getVirtualItems().map(row => {
           const c = entries[row.index];
           return <button key={c.id} {...hover(c.id)} style={{top:0,transform:`translateY(${row.start}px)`}} onContextMenu={e=>{e.preventDefault();e.stopPropagation();onContextCreator?.(c.id,e.clientX,e.clientY);}} className={"all-items creator-row" + (target===c.id?" ctx-target":"") + (selectedSet.has(c.id) ? " is-selected" : "")}

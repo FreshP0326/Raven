@@ -177,6 +177,30 @@ export function CreatorRows({
           )}
         </>
       )}
+      <Row
+        icon={I.FolderHeart}
+        sub={
+          <>
+            {directory.groups.map((g) => (
+              <Row
+                keep
+                active={groups.includes(g.id)}
+                key={g.id}
+                icon={groups.includes(g.id) ? I.Check : I.Folder}
+                run={() => mutate("group", { groupId: g.id, member: !groups.includes(g.id) })}
+              >
+                {g.name}
+              </Row>
+            ))}
+            {!!directory.groups.length && <Divider />}
+            <Row icon={I.Plus} run={() => edit({ kind: "newGroup", name: "", id })}>
+              新建分组…
+            </Row>
+          </>
+        }
+      >
+        设置所属分组…
+      </Row>
       {topic ? (
         <>
           {home}
@@ -213,28 +237,6 @@ export function CreatorRows({
           </Row>
           <Row icon={I.CheckCheck} disabled={!detail?.unread} run={() => mutate("readCreatorFeed", {})}>
             全部标为已读
-          </Row>
-          <Row
-            icon={I.FolderHeart}
-            sub={
-              <>
-                {directory.groups.map((g) => (
-                  <Row
-                    key={g.id}
-                    icon={groups.includes(g.id) ? I.Check : I.Folder}
-                    run={() => mutate("group", { groupId: g.id, member: !groups.includes(g.id) })}
-                  >
-                    {g.name}
-                  </Row>
-                ))}
-                {!!directory.groups.length && <Divider />}
-                <Row icon={I.Plus} run={() => edit({ kind: "newGroup", name: "", id })}>
-                  新建分组…
-                </Row>
-              </>
-            }
-          >
-            添加到分组
           </Row>
           <Divider />
           <Row icon={I.Pencil} disabled={!detail} run={() => edit({ kind: "edit", id, name, note: detail?.note })}>
