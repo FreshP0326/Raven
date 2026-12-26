@@ -70,9 +70,11 @@ export function registerMaintenance(context) {
       if (!await admin()) return { error: "请使用管理员身份登录" };
       if (action === "inspect") return await request(child, { action });
       if (value !== "gallery" && value !== "ffmpeg" && value !== "7zip") return { error: "未知工具" };
-      const name = value === "gallery" ? "gallery-dl.exe" : value === "ffmpeg" ? "ffmpeg.exe" : "7z.exe 或 7zz.exe";
+      const windows = process.platform === "win32";
+      const commands = value === "gallery" ? ["gallery-dl"] : value === "ffmpeg" ? ["ffmpeg"] : ["7z", "7zz"];
+      const name = commands.map(command => windows ? command + ".exe" : command).join(" 或 ");
       const selected = await dialog.showOpenDialog(window, { title: "选择可信来源的 " + name, buttonLabel: "选择并运行版本检测",
-        properties: ["openFile"], filters: [{ name, extensions: ["exe"] }] });
+        properties: ["openFile"], filters: windows ? [{ name, extensions: ["exe"] }] : [] });
       if (selected.canceled || !selected.filePaths[0]) return { cancelled: true };
       if (!await admin()) return { error: "登录已过期，请重新登录" };
       return await request(child, { action, tool: value, path: selected.filePaths[0] });

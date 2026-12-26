@@ -1,12 +1,20 @@
 import type { FastifyInstance } from "fastify";
-import { basename, resolve } from "node:path";
+import { posix, win32, resolve } from "node:path";
 import type { AccessRoutesDeps } from "./access-routes.js";
 import { probeGalleryDlVersion } from "./creator-gallery.js";
 import { inspectFormatTools, resolveFormatTool } from "./format-tools.js";
 import { updateEnvKeys } from "./env-config.js";
 
 const variables = { gallery: "RAVEN_GALLERY_DL", ffmpeg: "RAVEN_FFMPEG_PATH", "7zip": "RAVEN_7ZIP_PATH" };
-const names = { gallery: ["gallery-dl.exe"], ffmpeg: ["ffmpeg.exe"], "7zip": ["7z.exe", "7zz.exe"] };
+const names = { gallery: ["gallery-dl"], ffmpeg: ["ffmpeg"], "7zip": ["7z", "7zz"] };
+
+export function isToolPath(tool: keyof typeof names, path: string, platform = process.platform) {
+  if (/['"\r\n\0]/.test(path)) return false;
+  if (platform === "win32") {
+    return /^[A-Za-z]:\\/.test(path) && names[tool].some(name => win32.basename(path).toLowerCase() === name + ".exe");
+  }
+  return posix.isAbsolute(path) && names[tool].includes(posix.basename(path));
+}
 
 async function inspect(env: NodeJS.ProcessEnv) {
   const gallery = env.RAVEN_GALLERY_DL?.trim();
@@ -33,8 +41,7 @@ export async function desktopMaintenance(message: Record<string, unknown>, deps:
   if (message.action === "inspect") return { tools: await inspect(process.env) };
   const { tool, path } = message;
   if (message.action !== "choose" || (tool !== "gallery" && tool !== "ffmpeg" && tool !== "7zip") ||
-      typeof path !== "string" || !/^[A-Za-z]:\\/.test(path) || /['"\r\n]/.test(path) ||
-      !names[tool].includes(basename(path).toLowerCase())) throw new Error("请选择本机磁盘上对应的程序文件");
+      typeof path !== "string" || !isToolPath(tool, path)) throw new Error("请选择本机磁盘上对应的程序文件");
   const key = variables[tool];
   const tools = await inspect({ ...process.env, [key]: path });
   if (!tools.some(t => t.id === tool && t.available)) throw new Error("程序未通过版本检测，已保留原配置");
