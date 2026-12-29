@@ -13,6 +13,8 @@ export const VAULT_PALETTE_ALGO_VERSION = 1;
 export const VAULT_PHASH_ALGO_VERSION = PHASH_ALGO_VERSION;
 export const VAULT_SEARCH_NORM_VERSION = "nfkc-lower-v1";
 
+export { SHAPE_CONDITIONS } from "./query-index.js";
+
 export function normalizeSearchText(input: string): string {
   return input.normalize("NFKC").toLowerCase();
 }
@@ -114,6 +116,7 @@ CREATE TABLE IF NOT EXISTS assets (
   height INTEGER NOT NULL DEFAULT 0 CHECK(height >= 0),
   has_thumbnail INTEGER NOT NULL DEFAULT 0 CHECK(has_thumbnail IN (0, 1)),
   source_url TEXT NOT NULL DEFAULT '',
+  published_at INTEGER,
   provenance_json TEXT NOT NULL DEFAULT '{}',
   source_domain TEXT NOT NULL DEFAULT '',
   btime INTEGER NOT NULL,
@@ -131,10 +134,14 @@ CREATE INDEX IF NOT EXISTS idx_assets_live_name ON assets(is_deleted, name_norm,
 CREATE INDEX IF NOT EXISTS idx_assets_random ON assets(is_deleted, random_key, rowid_pk);
 CREATE INDEX IF NOT EXISTS idx_assets_blob ON assets(blob_id);
 CREATE INDEX IF NOT EXISTS idx_assets_ext ON assets(is_deleted, ext, rowid_pk);
+CREATE INDEX IF NOT EXISTS idx_assets_ext_mod ON assets(is_deleted, ext, modification_time DESC, rowid_pk DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_media_type ON assets(is_deleted, media_type, modification_time DESC);
+CREATE INDEX IF NOT EXISTS idx_assets_media_type_mod ON assets(is_deleted, media_type, modification_time DESC, rowid_pk DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_star ON assets(is_deleted, star, modification_time DESC);
+CREATE INDEX IF NOT EXISTS idx_assets_star_pk ON assets(is_deleted, star DESC, rowid_pk DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_size ON assets(is_deleted, size);
 CREATE INDEX IF NOT EXISTS idx_assets_dims ON assets(is_deleted, width, height);
+CREATE INDEX IF NOT EXISTS idx_assets_published ON assets(is_deleted, published_at, rowid_pk);
 CREATE INDEX IF NOT EXISTS idx_assets_btime ON assets(is_deleted, btime);
 CREATE INDEX IF NOT EXISTS idx_assets_mtime ON assets(is_deleted, mtime);
 CREATE INDEX IF NOT EXISTS idx_assets_domain ON assets(is_deleted, source_domain) WHERE source_domain <> '';
@@ -237,6 +244,7 @@ CREATE TABLE IF NOT EXISTS tag_usage (
   tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,
   n INTEGER NOT NULL CHECK(n>=0)
 );
+CREATE INDEX IF NOT EXISTS idx_tag_usage_n ON tag_usage(n DESC, tag_id);
 CREATE TRIGGER IF NOT EXISTS usage_new_tag AFTER INSERT ON tags BEGIN
   INSERT INTO tag_usage VALUES(NEW.id,0);
 END;
@@ -417,6 +425,8 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
     const assetColumns = db.prepare("PRAGMA table_info(assets)").all() as Array<{ name: string }>;
     if (assetColumns.length && !assetColumns.some((column) => column.name === "provenance_json"))
       db.exec("ALTER TABLE assets ADD COLUMN provenance_json TEXT NOT NULL DEFAULT '{}'");
+    if (assetColumns.length && !assetColumns.some((column) => column.name === "published_at"))
+      db.exec("ALTER TABLE assets ADD COLUMN published_at INTEGER");
     const legacy = ["creator_extra_sources","creator_source_health"].filter(table =>
       db.prepare("SELECT count(*) FROM pragma_table_info(?) WHERE pk>0").pluck().get(table) === 2);
     for (const table of legacy) db.exec(`ALTER TABLE ${table} RENAME TO ${table}_single`);

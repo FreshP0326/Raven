@@ -49,7 +49,7 @@ export interface VaultSearchQuery {
   isDeleted?: boolean;
   updatedAfter?: number;
   updatedBefore?: number;
-  sort?: "updated" | "btime" | "name" | "size" | "rating" | "ext" | "random";
+  sort?: "updated" | "btime" | "published" | "name" | "size" | "rating" | "ext" | "random";
   sortOrder?: "asc" | "desc";
   randomSeed?: number;
   cursor?: string | null;
@@ -1043,6 +1043,17 @@ export class VaultReadPool {
     }
 
     await Promise.all(exitPromises);
+    if (this.opts?.indexPath) {
+      const tmp = this.opts.indexPath + ".building";
+      try {
+        rmSync(tmp, { force: true });
+        rmSync(`${tmp}-journal`, { force: true });
+        rmSync(`${tmp}-wal`, { force: true });
+        rmSync(`${tmp}-shm`, { force: true });
+      } catch {
+        // Ignore cleanup races during shutdown.
+      }
+    }
     if (this.unregisterClient) {
       this.unregisterClient();
       this.unregisterClient = null;
