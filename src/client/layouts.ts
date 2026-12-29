@@ -382,12 +382,18 @@ export function buildIncrementalLayout(
     items[previous.itemCount - 1] === previous.lastItem;
 
   if (canReuse) {
-    if (items.length === previous.itemCount) {
+    if (items.length === previous.itemCount && previous.layout.tiles.length === previous.itemCount) {
       return previous;
     }
 
-    if (mode === "waterfall" && previous.columnHeights && previous.columnCount && previous.columnWidth !== undefined) {
-      const tiles = previous.layout.tiles.slice();
+    if (
+      mode === "waterfall" &&
+      previous.columnHeights &&
+      previous.columnCount &&
+      previous.columnWidth !== undefined &&
+      previous.layout.tiles.length === previous.itemCount
+    ) {
+      const tiles = previous.layout.tiles;
       const columnHeights = previous.columnHeights.slice();
       const { height, tallest } = layoutWaterfallRange(
         items,
@@ -410,8 +416,15 @@ export function buildIncrementalLayout(
       };
     }
 
-    if (mode === "adaptive" && previous.lastRowStart !== undefined && previous.lastRowY !== undefined) {
-      const tiles = previous.layout.tiles.slice(0, previous.lastRowStart);
+    if (
+      mode === "adaptive" &&
+      previous.lastRowStart !== undefined &&
+      previous.lastRowY !== undefined &&
+      previous.layout.tiles.length === previous.itemCount &&
+      previous.lastRowStart <= previous.itemCount
+    ) {
+      const tiles = previous.layout.tiles;
+      tiles.length = previous.lastRowStart;
       const { height, tallest, lastRowStart, lastRowY, prefixTallest } = layoutAdaptiveRange(
         items,
         previous.lastRowStart,
@@ -436,8 +449,14 @@ export function buildIncrementalLayout(
       };
     }
 
-    if (mode === "grid" && previous.columnCount && previous.tileSize !== undefined && previous.tileHeight !== undefined) {
-      const tiles = previous.layout.tiles.slice();
+    if (
+      mode === "grid" &&
+      previous.columnCount &&
+      previous.tileSize !== undefined &&
+      previous.tileHeight !== undefined &&
+      previous.layout.tiles.length === previous.itemCount
+    ) {
+      const tiles = previous.layout.tiles;
       const { columnCount, tileSize, tileHeight } = previous;
       for (let index = previous.itemCount; index < items.length; index += 1) {
         const column = index % columnCount;
@@ -460,9 +479,9 @@ export function buildIncrementalLayout(
       };
     }
 
-    if (mode === "list") {
+    if (mode === "list" && previous.layout.tiles.length === previous.itemCount) {
       const rowHeight = 80;
-      const tiles = previous.layout.tiles.slice();
+      const tiles = previous.layout.tiles;
       for (let index = previous.itemCount; index < items.length; index += 1) {
         tiles.push({
           index,

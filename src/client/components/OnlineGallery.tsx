@@ -107,6 +107,23 @@ function flattenFolders(folders: Folder[], depth = 0): Array<{ folder: Folder; l
   ]);
 }
 
+const FolderOptions = memo(function FolderOptions({
+  folders,
+}: {
+  folders: ReadonlyArray<{ folder: Folder; label: string }>;
+}) {
+  return (
+    <>
+      <option value="">图库根目录</option>
+      {folders.map(({ folder, label }) => (
+        <option key={folder.id} value={folder.id}>
+          {label}
+        </option>
+      ))}
+    </>
+  );
+});
+
 export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, folders, onClose, onImported }: OnlineGalleryProps) {
   const zoom = useGalleryZoom();
   const [draft, setDraft] = useState(initialQuery);
@@ -143,6 +160,10 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
   const [queuedPosts, setQueuedPosts] = useState<OnlineGalleryPost[]>([]);
   const viewport = useRef<HTMLDivElement>(null);
   const allFolders = useMemo(() => flattenFolders(folders), [folders]);
+  const folderNameById = useMemo(
+    () => new Map(allFolders.map(({ folder }) => [folder.id, folder.name])),
+    [allFolders],
+  );
   const layout = useMemo(
     () => buildWaterfallLayout(items, viewportSize.width, { targetSize: (196 * zoom) / 100 }),
     [items, viewportSize.width, zoom],
@@ -408,7 +429,7 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
   const randomSearch = mode === "search" && random && (source !== "pixiv" || !query.trim());
   const dateSupported = source === "danbooru" || (source === "pixiv" && mode !== "favorites" && !!query.trim());
   const accountLabel = (accounts[source] ? "管理 " : "登录 ") + sources[source];
-  const target = allFolders.find((row) => row.folder.id === targetFolder)?.folder.name || "图库根目录";
+  const target = (targetFolder ? folderNameById.get(targetFolder) : undefined) || "图库根目录";
   const chosen = selected ? confirmed.get(artistKey(selected)) : undefined;
   return (
     <section
@@ -663,7 +684,7 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
         <Row icon={Download} run={()=>downloadPost(menu.post)}>导出原图</Row>
         <Row icon={ExternalLink} run={()=>window.open(menu.post.originalUrl,"_blank","noopener,noreferrer")}>打开原始页面</Row>
       </ContextMenu>}
-      {showTargetPicker && queuedPosts.length > 0 && <div className="online-settings-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowTargetPicker(false); }}><section className="online-settings-dialog online-target-dialog" role="dialog" aria-modal="true" aria-label="选择导入文件夹"><h2>导入到文件夹</h2><select value={targetFolder} onChange={(e) => setTargetFolder(e.target.value)}><option value="">图库根目录</option>{allFolders.map(({ folder, label }) => <option key={folder.id} value={folder.id}>{label}</option>)}</select><label><input type="checkbox" checked={creatorFolder} onChange={(e) => setCreatorFolder(e.target.checked)} />按创作者归档（确认 Artist 后创建子文件夹）</label><div><button onClick={() => setShowTargetPicker(false)}>取消</button><button onClick={() => { setShowTargetPicker(false); void importPosts(queuedPosts); setQueuedPosts([]); }}><Check size={14} />确认导入 {queuedPosts.length} 项</button></div></section></div>}
+      {showTargetPicker && queuedPosts.length > 0 && <div className="online-settings-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowTargetPicker(false); }}><section className="online-settings-dialog online-target-dialog" role="dialog" aria-modal="true" aria-label="选择导入文件夹"><h2>导入到文件夹</h2><select value={targetFolder} onChange={(e) => setTargetFolder(e.target.value)}><FolderOptions folders={allFolders} /></select><label><input type="checkbox" checked={creatorFolder} onChange={(e) => setCreatorFolder(e.target.checked)} />按创作者归档（确认 Artist 后创建子文件夹）</label><div><button onClick={() => setShowTargetPicker(false)}>取消</button><button onClick={() => { setShowTargetPicker(false); void importPosts(queuedPosts); setQueuedPosts([]); }}><Check size={14} />确认导入 {queuedPosts.length} 项</button></div></section></div>}
       {error && items.length > 0 && (
         <button className="online-gallery-message" role="status" onClick={() => setError("")}>
           {error}

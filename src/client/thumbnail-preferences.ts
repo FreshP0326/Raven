@@ -193,6 +193,10 @@ export function scheduleThumbnailInspection(
   };
 }
 
+export function needsThumbnailInspection(mode: ThumbnailBackground): boolean {
+  return mode !== "theme";
+}
+
 export function thumbnailBackgroundColor(mode: ThumbnailBackground, content: ThumbnailContent | undefined, palette: string | null): string {
   if (content !== undefined && content !== "opaque") {
     if (mode === "black") return "#000";

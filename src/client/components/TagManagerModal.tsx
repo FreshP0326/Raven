@@ -4,7 +4,11 @@ import { Check, FolderKanban, LoaderCircle, Pencil, Plus, Search, Tag, Trash2, X
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { createTagGroup, deleteTag, deleteTagGroup, fetchTagsOverview, renameTag, updateTagGroup } from "../api";
+import { getTagIndex, matchTopTags, normalizeTagKey, tagCollator, type IndexedTag } from "../tag-index";
+import { observeNonZeroRect } from "../virtual-rect";
 import type { TagGroup, TagGroupColor, TagsOverviewResponse } from "../types";
+
+const observeTagGridRect = observeNonZeroRect<HTMLDivElement, Element>({ width: 700, height: 500 });
 
 const GROUP_COLORS: Array<{ value: TagGroupColor; label: string; hex: string }> = [
   { value: "red", label: "红", hex: "#ef4444" },
@@ -19,12 +23,6 @@ const GROUP_COLORS: Array<{ value: TagGroupColor; label: string; hex: string }> 
 
 function tagGroupColorHex(color?: string): string {
   return GROUP_COLORS.find((entry) => entry.value === color)?.hex ?? "#7a8aa6";
-}
-
-const tagCollator = new Intl.Collator("zh-CN");
-
-function normalizeTagKey(value: string): string {
-  return value.normalize("NFKC").trim().toLocaleLowerCase();
 }
 
 function normalizeGroupColor(color?: string): TagGroupColor {
@@ -73,6 +71,7 @@ export function TagManagerModal({
   const [editGroupName, setEditGroupName] = useState("");
   const [editGroupColor, setEditGroupColor] = useState<TagGroupColor>("blue");
   const [groupTagDraft, setGroupTagDraft] = useState("");
+  const deferredGroupTagDraft = useDeferredValue(groupTagDraft);
 
   // Inline tag rename / assign group state
   const [renamingTag, setRenamingTag] = useState<string | null>(null);
@@ -134,76 +133,64 @@ export function TagManagerModal({
 
   const groups = useMemo(() => overview?.groups ?? [], [overview]);
   const allTags = useMemo(() => overview?.tags ?? [], [overview]);
+  const tagIndex = useMemo(() => getTagIndex(allTags), [allTags]);
 
-  const tagCountsMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const entry of allTags) map.set(normalizeTagKey(entry.tag), entry.count);
-    return map;
-  }, [allTags]);
-
-  const groupsByTag = useMemo(() => {
-    const map = new Map<string, TagGroup[]>();
+  const { groupsByTag, groupTagKeySets } = useMemo(() => {
+    const byTag = new Map<string, TagGroup[]>();
+    const keySets = new Map<string, Set<string>>();
     for (const group of groups) {
+      const set = new Set<string>();
       for (const tag of group.tags) {
         const key = normalizeTagKey(tag);
-        const list = map.get(key);
+        set.add(key);
+        const list = byTag.get(key);
         if (list) list.push(group);
-        else map.set(key, [group]);
+        else byTag.set(key, [group]);
       }
+      keySets.set(group.id, set);
     }
-    return map;
+    return { groupsByTag: byTag, groupTagKeySets: keySets };
   }, [groups]);
 
-  const ungroupedTags = useMemo(
-    () => allTags.filter((entry) => !groupsByTag.has(normalizeTagKey(entry.tag))),
-    [allTags, groupsByTag],
-  );
+  const ungroupedCount = useMemo(() => {
+    if (groupsByTag.size === 0) return tagIndex.entries.length;
+    let count = 0;
+    for (let i = 0; i < tagIndex.entries.length; i += 1) {
+      if (!groupsByTag.has(tagIndex.entries[i]!.key)) count += 1;
+    }
+    return count;
+  }, [tagIndex, groupsByTag]);
 
   const activeGroup = scope.kind === "group" ? groups.find((group) => group.id === scope.id) ?? null : null;
 
-  const normalizedTagMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const entry of allTags) map.set(entry.tag, normalizeTagKey(entry.tag));
-    return map;
-  }, [allTags]);
-
-  const visibleTags = useMemo(() => {
-    let base: Array<{ tag: string; count: number }>;
-    if (scope.kind === "all") {
-      base = allTags;
-    } else if (scope.kind === "ungrouped") {
-      base = ungroupedTags;
-    } else if (activeGroup) {
-      base = activeGroup.tags.map((tag) => ({
-        tag,
-        count: tagCountsMap.get(normalizedTagMap.get(tag) ?? normalizeTagKey(tag)) ?? 0,
-      }));
-    } else {
-      base = allTags;
-    }
+  const visibleTags: readonly IndexedTag[] = useMemo(() => {
     const needle = normalizeTagKey(deferredSearch);
-    const filtered = needle
-      ? base.filter((entry) => (normalizedTagMap.get(entry.tag) ?? normalizeTagKey(entry.tag)).includes(needle))
-      : base;
-    return [...filtered].sort((left, right) => {
-      if (sortBy === "name") return tagCollator.compare(left.tag, right.tag);
-      return right.count - left.count || tagCollator.compare(left.tag, right.tag);
-    });
-  }, [activeGroup, allTags, deferredSearch, normalizedTagMap, scope.kind, sortBy, tagCountsMap, ungroupedTags]);
-
-  const groupTagOptions = useMemo(() => {
-    const needle = normalizeTagKey(groupTagDraft);
-    if (!needle) return allTags.slice(0, 100);
-    const matches: Array<{ tag: string; count: number }> = [];
-    for (let i = 0; i < allTags.length; i += 1) {
-      const entry = allTags[i];
-      if ((normalizedTagMap.get(entry.tag) ?? normalizeTagKey(entry.tag)).includes(needle)) {
-        matches.push(entry);
-        if (matches.length >= 100) break;
+    if (scope.kind === "group" && activeGroup) {
+      const countByKey = tagIndex.getCountByKey();
+      const items: IndexedTag[] = [];
+      for (const tag of activeGroup.tags) {
+        const key = normalizeTagKey(tag);
+        if (needle && !key.includes(needle)) continue;
+        const count = countByKey.get(key) ?? 0;
+        items.push({ entry: { tag, count }, tag, count, key });
       }
+      items.sort((left, right) => {
+        if (sortBy === "name") return tagCollator.compare(left.tag, right.tag);
+        return right.count - left.count || tagCollator.compare(left.tag, right.tag);
+      });
+      return items;
     }
-    return matches;
-  }, [allTags, groupTagDraft, normalizedTagMap]);
+    const ordered = sortBy === "name" ? tagIndex.getSortedByName() : tagIndex.getSortedByCount();
+    if (scope.kind === "ungrouped") {
+      return ordered.filter((entry) => !groupsByTag.has(entry.key) && (!needle || entry.key.includes(needle)));
+    }
+    return needle ? ordered.filter((entry) => entry.key.includes(needle)) : ordered;
+  }, [activeGroup, deferredSearch, groupsByTag, scope.kind, sortBy, tagIndex]);
+
+  const groupTagOptions = useMemo(
+    () => matchTopTags(tagIndex, deferredGroupTagDraft, { mode: "includes", limit: 100 }),
+    [deferredGroupTagDraft, tagIndex],
+  );
 
   const gridRef = useRef<HTMLDivElement>(null);
   const [gridWidth, setGridWidth] = useState(0);
@@ -223,10 +210,22 @@ export function TagManagerModal({
   const rowVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => gridRef.current,
+    observeElementRect: observeTagGridRect,
     estimateSize: () => 46,
+    measureElement: (el) => {
+      const height = el.getBoundingClientRect().height;
+      return height > 0 ? height : 46;
+    },
     overscan: 8,
     initialRect: { width: 700, height: 500 },
   });
+  const activeScopeId = scope.kind === "group" ? scope.id : "";
+  const rowVirtualizerRef = useRef(rowVirtualizer);
+  rowVirtualizerRef.current = rowVirtualizer;
+  useEffect(() => {
+    if (gridRef.current) gridRef.current.scrollTop = 0;
+    rowVirtualizerRef.current.scrollToOffset(0);
+  }, [scope.kind, activeScopeId, deferredSearch, sortBy]);
 
   const applyGroupsResponse = (nextGroups: TagGroup[]): void => {
     const current = overviewRef.current;
@@ -428,7 +427,7 @@ export function TagManagerModal({
               >
                 <FolderKanban size={14} />
                 <span>未分组标签</span>
-                <em>{ungroupedTags.length}</em>
+                <em>{ungroupedCount}</em>
               </button>
             </div>
 
@@ -654,7 +653,7 @@ export function TagManagerModal({
                         }}
                       >
                         {rowTags.map((entry) => {
-                          const memberGroups = groupsByTag.get(normalizeTagKey(entry.tag)) ?? [];
+                          const memberGroups = groupsByTag.get(entry.key) ?? [];
                           const isRenaming = renamingTag === entry.tag;
                           const isAssigning = assigningTag === entry.tag;
                           return (
@@ -754,7 +753,7 @@ export function TagManagerModal({
                               {isAssigning && groups.length > 0 && (
                                 <div className="tag-card-group-picker">
                                   {groups.map((group) => {
-                                    const checked = group.tags.some((item) => normalizeTagKey(item) === normalizeTagKey(entry.tag));
+                                    const checked = groupTagKeySets.get(group.id)?.has(entry.key) ?? false;
                                     return (
                                       <label key={group.id} className="tag-card-group-option">
                                         <input

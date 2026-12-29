@@ -1,6 +1,5 @@
 import {ContextMenu,Divider,QuickBar,Row,nativeMenu,type PointMenu} from "./ContextMenu";
 import {MediaRows} from "./MediaMenu";
-import * as Icons from "lucide-react";
 import { useTimelineBookmarks } from "../use-timeline-bookmarks";
 import { formatBytes, formatDate } from "../format";
 import { Range } from "./SettingControls";
@@ -8,7 +7,7 @@ import { ArtworkSources } from "./ArtworkSources";
 import { editSingle, type Decision, type RecordChanges } from "../organize";
 import { isRenderedPreview } from "../../server/media-types";
 import { artworkTitle } from "../artwork-title";
-import { BookOpen, Ellipsis, Globe, Heart, Star, Check, ChevronLeft, ChevronRight, Columns2, Download, Eye, EyeOff, ExternalLink, Film, FolderPlus, Info, LoaderCircle, MessageSquarePlus, Minus, Plus, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
+import { BookOpen, Ellipsis, FlipHorizontal, Globe, Heart, Image as ImageIcon, Maximize, Star, Tag, UserRound, Check, ChevronLeft, ChevronRight, Columns2, Download, Eye, EyeOff, ExternalLink, Film, FolderPlus, Info, LoaderCircle, MessageSquarePlus, Minus, Plus, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { api, createRegionAnnotation, deleteRegionAnnotation, fetchRegionAnnotations, updateRegionAnnotation } from "../api";
 import { itemDetailsCache as detailsCache } from "../item-details-cache";
@@ -1117,7 +1116,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
     if (!editable || !artists?.length || !onProfileImage) return null;
     return (
       <Row
-        icon={slot === "avatar" ? Icons.UserRound : Icons.Image}
+        icon={slot === "avatar" ? UserRound : ImageIcon}
         run={() => onProfileImage(artists[0].id!, slot)}
         sub={
           artists.length > 1 ? (
@@ -1151,23 +1150,23 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
           />
           <Divider />
           <Row
-            icon={Icons.Maximize}
+            icon={Maximize}
             hint={transform.scale === 1 ? "1" : "0"}
             run={transform.scale === 1 ? actualSize : resetZoom}
           >
             {transform.scale === 1 ? "实际大小 (100%)" : "适应窗口"}
           </Row>
           <Row
-            icon={Icons.RotateCw}
+            icon={RotateCw}
             sub={
               <>
-                <Row icon={Icons.RotateCw} hint="R" run={() => rotate(90)}>
+                <Row icon={RotateCw} hint="R" run={() => rotate(90)}>
                   顺时针旋转 90°
                 </Row>
-                <Row icon={Icons.RotateCcw} run={() => rotate(-90)}>
+                <Row icon={RotateCcw} run={() => rotate(-90)}>
                   逆时针旋转 90°
                 </Row>
-                <Row icon={Icons.FlipHorizontal} active={mirror} run={() => setMirror((v) => !v)}>
+                <Row icon={FlipHorizontal} active={mirror} run={() => setMirror((v) => !v)}>
                   水平翻转
                 </Row>
               </>
@@ -1177,7 +1176,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
           </Row>
           {isAdmin && (
             <Row
-              icon={Icons.MessageSquarePlus}
+              icon={MessageSquarePlus}
               run={() => {
                 setAnnotating(true);
                 setAnnotationsVisible(true);
@@ -1187,16 +1186,16 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
             </Row>
           )}
           {onOpenCompare && (
-            <Row icon={Icons.Columns2} run={() => closeTo(() => onOpenCompare(item))}>
+            <Row icon={Columns2} run={() => closeTo(() => onOpenCompare(item))}>
               进入并排对比…
             </Row>
           )}
           <Divider />
-          <Row icon={Icons.Info} hint="I" run={toggleDetails}>
+          <Row icon={Info} hint="I" run={toggleDetails}>
             {detailsOpen ? "隐藏作品详情" : "显示作品详情"}
           </Row>
           {onClassify && (
-            <Row icon={Icons.Tag} run={() => onClassify([item.id])}>
+            <Row icon={Tag} run={() => onClassify([item.id])}>
               快速分类 / 标签…
             </Row>
           )}
@@ -1207,7 +1206,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
           {onTrash && (
             <>
               <Divider />
-              <Row icon={Icons.Trash2} danger hint="Del" run={onTrash}>
+              <Row icon={Trash2} danger hint="Del" run={onTrash}>
                 移入回收站…
               </Row>
             </>
