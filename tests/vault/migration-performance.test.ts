@@ -100,7 +100,7 @@ afterEach(() => {
 });
 
 describe("Eagle to Vault migration", () => {
-  it("preserves nested folders, tags, search, deduplication and trash across batches", async () => {
+  it("previews without writes and preserves folders, tags, search, deduplication and trash across replays", async () => {
     const root = makeTempDir("vault-migrate-bench-");
     const eagleDir = join(root, "Source.library");
     const vaultDir = join(root, "Source.vault");
@@ -108,19 +108,14 @@ describe("Eagle to Vault migration", () => {
 
     buildSyntheticEagleLibrary(eagleDir, { totalItems: 25, uniqueRatio: 0.8, trashedCount: 2 });
 
-    let progressEvents = 0;
-    const report = await migrateEagleToVault({
-      sourceEagleDir: eagleDir,
-      destVaultDir: vaultDir,
-      backupsParentDir: backupsDir,
-      concurrency: 8,
-      batchSize: 8,
-      bypassFreeSpaceCheck: true,
-      onProgress: () => {
-        progressEvents += 1;
-      },
-    });
+    const paths = { sourceEagleDir: eagleDir, destVaultDir: vaultDir, backupsParentDir: backupsDir };
+    const preview = await migrateEagleToVault({ ...paths, dryRun: true });
+    expect(preview).toMatchObject({ discoveredFolders: 7, discoveredItems: 25 });
+    expect(existsSync(vaultDir)).toBe(false);
 
+    const report = await migrateEagleToVault({
+      ...paths, concurrency: 8, batchSize: 8, bypassFreeSpaceCheck: true,
+    });
     expect(report.dryRun).toBe(false);
     expect(report.cancelled).toBe(false);
     expect(report.auditOk).toBe(true);
@@ -130,7 +125,8 @@ describe("Eagle to Vault migration", () => {
     expect(report.importedItems).toBe(25);
     expect(report.deduplicatedItems).toBe(5);
     expect(report.failedItems).toEqual([]);
-    expect(progressEvents).toBeGreaterThan(0);
+    const replay = await migrateEagleToVault({ ...paths, bypassFreeSpaceCheck: true });
+    expect(replay).toMatchObject({ importedItems: 0, skippedAlreadyMigrated: 25, failedItems: [], auditOk: true });
     // Safe-ejected cleanly at end of migration
     expect(existsSync(join(vaultDir, "library.db-shm"))).toBe(false);
 

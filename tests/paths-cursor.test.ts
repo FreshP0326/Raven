@@ -44,5 +44,7 @@ describe("cursor", () => {
     const cursor = encodeCursor({ value: 123, id: "ABC123" });
     expect(decodeCursor(cursor)).toEqual({ value: 123, id: "ABC123" });
     expect(decodeCursor("not-a-cursor")).toBeNull();
+    const malformed = Buffer.from(JSON.stringify({ value: 123, id: 42 })).toString("base64url");
+    expect(decodeCursor(malformed)).toBeNull();
   });
 });

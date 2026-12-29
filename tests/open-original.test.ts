@@ -38,6 +38,7 @@ describe("sanitizeOpenFilename", () => {
   it("replaces Windows-illegal characters in Vault titles", () => {
     const result = sanitizeOpenFilename('a:b/c\\d*e?f"g<h>i|j.png');
     expect(result).toEqual({ filename: "a_b_c_d_e_f_g_h_i_j.png", ext: ".png" });
+    expect(sanitizeOpenFilename("../../secret.png")?.filename).toBe("_.._secret.png");
   });
 
   it("handles leading-dot extension-only names", () => {
@@ -52,20 +53,7 @@ describe("sanitizeOpenFilename", () => {
 
   it("truncates long Unicode and emoji names without splitting surrogate pairs", () => {
     const emojiName = "🎨".repeat(140) + ".png";
-    const result = sanitizeOpenFilename(emojiName);
-    expect(result).not.toBeNull();
-    expect(result?.ext).toBe(".png");
-    const stem = result!.filename.slice(0, -4);
-    expect(Array.from(stem)).toHaveLength(120);
-    expect(stem).toBe("🎨".repeat(120));
-  });
-
-  it("strips path traversal separators", () => {
-    const result = sanitizeOpenFilename("../../secret.png");
-    expect(result).not.toBeNull();
-    expect(result?.filename).not.toContain("/");
-    expect(result?.filename).not.toContain("\\");
-    expect(result?.ext).toBe(".png");
+    expect(sanitizeOpenFilename(emojiName)).toEqual({ filename: "🎨".repeat(120) + ".png", ext: ".png" });
   });
 
   it("returns null for empty names", () => {
@@ -75,19 +63,17 @@ describe("sanitizeOpenFilename", () => {
 });
 
 describe("isBlockedOpenExtension", () => {
-  it.each([".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".lnk", ".url", ".msi", ".sh", ".dmg", ".EXE"])(
-    "blocks %s",
-    (ext) => {
-      expect(isBlockedOpenExtension(ext)).toBe(true);
-    },
-  );
+  it("blocks executable formats regardless of case", () => {
+    for (const ext of [".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".lnk", ".url", ".msi", ".sh", ".dmg", ".EXE"]) {
+      expect(isBlockedOpenExtension(ext), ext).toBe(true);
+    }
+  });
 
-  it.each([".png", ".jpg", ".psd", ".clip", ".mp4", ".pdf", ".txt", ".zip", ".blend", ".ttf"])(
-    "allows %s",
-    (ext) => {
-      expect(isBlockedOpenExtension(ext)).toBe(false);
-    },
-  );
+  it("allows media, documents and archives", () => {
+    for (const ext of [".png", ".jpg", ".psd", ".clip", ".mp4", ".pdf", ".txt", ".zip", ".blend", ".ttf"]) {
+      expect(isBlockedOpenExtension(ext), ext).toBe(false);
+    }
+  });
 });
 
 describe("openOriginalWith", () => {
@@ -200,35 +186,25 @@ describe("openOriginalWith", () => {
     expect(result).toEqual({ error: "无权下载此原图" });
   });
 
-  it.each(["tool.exe", "script.js", "bookmark.url"])(
-    "blocks dangerous extension %s before writing to disk or calling openPath",
-    async (filename) => {
-      const userDataDir = await makeTempDir();
-      const cancel = vi.fn(async () => undefined);
-      const body = Object.assign(makeStream(new Uint8Array([1, 2, 3])), { cancel });
-      const openPath = vi.fn(async () => "");
-
-      const result = await openOriginalWith(
-        {
-          fetch: async () => ({
-            status: 200,
-            headers: new Headers({
-              "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
-            }),
-            body,
-          }),
-          userDataDir,
-          openPath,
-        },
-        { origin: "http://127.0.0.1:4177", id: "ITEM100" },
-      );
-
-      expect(result).toEqual({ error: "出于安全原因，不支持通过默认软件直接运行此类型文件" });
-      expect(cancel).toHaveBeenCalled();
-      expect(openPath).not.toHaveBeenCalled();
-      await expect(readdir(join(userDataDir, "open-external"))).rejects.toThrow();
-    },
-  );
+  it("rejects a disguised executable before staging or launching it", async () => {
+    const userDataDir = await makeTempDir();
+    const cancel = vi.fn(async () => undefined);
+    const body = Object.assign(makeStream(new Uint8Array([1])), { cancel });
+    const openPath = vi.fn(async () => "");
+    const result = await openOriginalWith({
+      fetch: async () => ({
+        status: 200,
+        headers: new Headers({ "content-disposition": "attachment; filename*=UTF-8''photo.png%2EEXE" }),
+        body,
+      }),
+      userDataDir,
+      openPath,
+    }, { origin: "http://127.0.0.1:4177", id: "ITEM100" });
+    expect(result).toEqual({ error: "出于安全原因，不支持通过默认软件直接运行此类型文件" });
+    expect(cancel).toHaveBeenCalled();
+    expect(openPath).not.toHaveBeenCalled();
+    expect(await readdir(userDataDir)).toEqual([]);
+  });
 
   it("cleans up the staged directory when openPath returns an error string", async () => {
     const userDataDir = await makeTempDir();

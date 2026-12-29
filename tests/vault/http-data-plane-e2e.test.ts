@@ -348,9 +348,7 @@ describe("End-to-End Vault-V1 Fastify HTTP Data-Plane, Frontend Contract & Dual-
       expect(bootJson.health.index.phase).toBe("ready");
       expect(bootJson.library.folders).toEqual([]);
       expect(bootJson.page.items).toHaveLength(2);
-      expect(typeof bootJson.page.items[0].star).toBe("boolean");
-      expect(typeof bootJson.page.items[0].rating).toBe("number");
-      expect(bootJson.page.items[0].previewCapability).toBe("native-image");
+      expect(bootJson.page.items[0]).toMatchObject({ star: false, rating: 0, previewCapability: "native-image" });
       expect(bootJson.page.items[0].aspectRatio).toBeGreaterThan(0);
 
       // Search with frontend `query=` param
