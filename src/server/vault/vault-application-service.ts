@@ -184,6 +184,12 @@ export interface MediaAccessRequest {
   range?: { start: number; end?: number };
 }
 
+export interface ImageHashHint {
+  contentHash?: string;
+  ext?: string;
+  name?: string;
+}
+
 export interface LeasedMediaStream {
   stream: Readable;
   contentHash: string;
@@ -1907,32 +1913,36 @@ export class VaultApplicationService {
 
   async saveCachedPhashes(entries: readonly SimilarityCachedPhash[]): Promise<void> {
     this.assertRunning();
+    if (entries.length === 0) return;
     for (let offset = 0; offset < entries.length; offset += VaultWriterGateway.MAX_ITEMS_PER_TX) {
       const batch = entries.slice(offset, offset + VaultWriterGateway.MAX_ITEMS_PER_TX);
       await this.writer!.execute(
         (db) => {
-          const save = db.prepare(`
-          UPDATE blobs
-          SET phash_version = ?, phash_hi = ?, phash_lo = ?
-          WHERE (phash_version <> ? OR phash_hi IS NULL OR phash_lo IS NULL) AND id = (
-            SELECT a.blob_id
-            FROM assets a
-            JOIN blobs b ON b.id = a.blob_id
-            WHERE a.uid = ? AND a.is_deleted = 0 AND a.media_type = 'image'
-              AND a.modification_time = ? AND b.content_hash = ?
-          )
-        `);
+          const saveValid = db.prepare(`
+            UPDATE blobs
+            SET phash_version = ?, phash_hi = ?, phash_lo = ?
+            WHERE content_hash = ?
+              AND (phash_version <> ? OR phash_hi IS NULL OR phash_lo IS NULL)
+          `);
+          const saveFailed = db.prepare(`
+            UPDATE blobs
+            SET phash_version = ?, phash_hi = NULL, phash_lo = NULL
+            WHERE content_hash = ?
+              AND phash_version <> ?
+          `);
           for (const entry of batch) {
             if (!entry.contentHash) continue;
-            save.run(
-              VAULT_PHASH_ALGO_VERSION,
-              entry.failed ? null : entry.hashHi >>> 0,
-              entry.failed ? null : entry.hashLo >>> 0,
-              VAULT_PHASH_ALGO_VERSION,
-              entry.itemId,
-              entry.modificationTime,
-              entry.contentHash,
-            );
+            if (entry.failed) {
+              saveFailed.run(VAULT_PHASH_ALGO_VERSION, entry.contentHash, VAULT_PHASH_ALGO_VERSION);
+            } else {
+              saveValid.run(
+                VAULT_PHASH_ALGO_VERSION,
+                entry.hashHi >>> 0,
+                entry.hashLo >>> 0,
+                entry.contentHash,
+                VAULT_PHASH_ALGO_VERSION,
+              );
+            }
           }
         },
         { priority: "P2", estimatedItems: batch.length, label: "save-phash-batch" },
@@ -2433,24 +2443,39 @@ export class VaultApplicationService {
     };
   }
 
-  async openImageForHash(assetUid: string): Promise<LeasedMediaStream> {
+  async openImageForHash(assetUid: string, hint?: ImageHashHint): Promise<LeasedMediaStream> {
     this.assertRunning();
-    const cached = this.thumbnailAssets.get(assetUid);
-    const access: ReturnType<typeof resolveMediaAccess> = cached
-      ? { allowed: true, allowOriginalDownload: true, asset: { ...cached, detected_mime: null } }
-      : await this.checkMediaAccess({
-          assetUid,
-          targetKind: undefined,
-          rootFolderUid: null,
-          allowDeleted: false,
-          now: Date.now(),
-        });
-    if (!access.allowed || !access.asset) {
-      const err = new Error(access.statusCode === 404 ? "Asset not found" : "Forbidden media access");
-      Object.assign(err, { statusCode: access.statusCode ?? 403 });
-      throw err;
+    const validHint = hint?.contentHash && /^[0-9a-f]{64}$/.test(hint.contentHash) ? hint : undefined;
+    let contentHash: string;
+    let detectedMime: string;
+    let ext: string;
+    let name: string;
+    if (validHint) {
+      contentHash = validHint.contentHash!;
+      detectedMime = "";
+      ext = String(validHint.ext ?? "");
+      name = String(validHint.name ?? "");
+    } else {
+      const cached = this.thumbnailAssets.get(assetUid);
+      const access: ReturnType<typeof resolveMediaAccess> = cached
+        ? { allowed: true, allowOriginalDownload: true, asset: { ...cached, detected_mime: null } }
+        : await this.checkMediaAccess({
+            assetUid,
+            targetKind: undefined,
+            rootFolderUid: null,
+            allowDeleted: false,
+            now: Date.now(),
+          });
+      if (!access.allowed || !access.asset) {
+        const err = new Error(access.statusCode === 404 ? "Asset not found" : "Forbidden media access");
+        Object.assign(err, { statusCode: access.statusCode ?? 403 });
+        throw err;
+      }
+      contentHash = String(access.asset.content_hash);
+      detectedMime = String(access.asset.detected_mime || "");
+      ext = String(access.asset.ext || "");
+      name = String(access.asset.name || "");
     }
-    const contentHash = String(access.asset.content_hash);
     const opId = `hash:${randomUUID()}`;
     const lease: LeaseHandle = await this.leases!.acquireRead(opId, contentHash);
     let released = false;
@@ -2476,7 +2501,7 @@ export class VaultApplicationService {
       });
       if (!file) {
         const origPath = objectAbsolutePath(this.canonicalVaultRoot!, contentHash);
-        serveMime = resolveServeMime(String(access.asset.detected_mime || ""), String(access.asset.ext || ""));
+        serveMime = resolveServeMime(detectedMime, ext);
         file = await open(origPath, "r");
       }
       const st = await file.stat();
@@ -2490,8 +2515,8 @@ export class VaultApplicationService {
         size: st.size,
         totalSize: st.size,
         mime: serveMime,
-        ext: String(access.asset.ext || ""),
-        name: String(access.asset.name || ""),
+        ext,
+        name,
         release: safeRelease,
       };
     } catch (error) {

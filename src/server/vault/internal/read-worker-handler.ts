@@ -40,6 +40,23 @@ function escapeLike(raw: string): string {
   return raw.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
 }
 
+const PHASH_BLOB_SCAN_BUDGET = 1024;
+const PHASH_BLOB_SUBCHUNK_MAX = 512;
+
+function encodePhashCursor(phashVersion: number, blobId: number): string {
+  return `blob:${phashVersion}:${blobId}`;
+}
+
+function decodePhashCursor(raw: string | null): { version: number; blobId: number } | null {
+  if (!raw) return null;
+  const match = /^blob:(\d+):(\d+)$/.exec(raw);
+  if (!match) return null;
+  const version = Number(match[1]);
+  const blobId = Number(match[2]);
+  if (!Number.isSafeInteger(version) || !Number.isSafeInteger(blobId)) return null;
+  return { version, blobId };
+}
+
 function buildFts5TrigramPhrase(normalizedTerm: string): string {
   return `"${normalizedTerm.replace(/"/g, '""')}"`;
 }
@@ -567,42 +584,128 @@ export function createReadWorkerHandler(
 
     if (msg.op === "listPendingPhashItems") {
       const payload = msg.payload as { afterId: string | null; limit: number; version: number; imageExtensions: string[] };
-      const limit = Math.max(1, Math.min(100, Math.trunc(payload.limit)));
-      const extensionPlaceholders = payload.imageExtensions.map(() => "?").join(",");
-      const after = payload.afterId ?? "";
-      // Probe the version index first, including in mixed libraries where non-images stay at version 0.
-      if (!after && !db.prepare(`
-        SELECT 1 FROM blobs b INDEXED BY idx_blobs_phash_ver
-        CROSS JOIN assets a INDEXED BY idx_assets_blob ON a.blob_id = b.id
-        WHERE (b.phash_version < ? OR b.phash_version > ?)
-          AND a.media_type = 'image' AND a.is_deleted = 0
-          AND lower(ltrim(trim(a.ext), '.')) IN (${extensionPlaceholders})
-        LIMIT 1
-      `).get(payload.version, payload.version, ...payload.imageExtensions)) {
+      if (payload.imageExtensions.length === 0) {
         return { items: [], nextCursor: null };
       }
-      // Unary + excludes the media-type index, which would sort the entire library for LIMIT 1.
-      const result = db.prepare(`
-        SELECT a.uid AS id, a.name, a.ext, a.size, a.width, a.height,
-          a.modification_time AS modificationTime, a.star AS rating, a.is_deleted AS isDeleted,
-          NULL AS thumbnailPath, b.content_hash AS contentHash
-        FROM assets a
-        JOIN blobs b ON b.id = a.blob_id
-        WHERE +a.media_type = 'image' AND +a.is_deleted = 0
-          AND b.phash_version <> ?
-          AND lower(ltrim(trim(a.ext), '.')) IN (${extensionPlaceholders})
-          AND a.uid > ?
-          AND NOT EXISTS (
-            SELECT 1 FROM assets prior
-            WHERE prior.blob_id = a.blob_id AND prior.media_type = 'image' AND prior.is_deleted = 0
-              AND lower(ltrim(trim(prior.ext), '.')) IN (${extensionPlaceholders})
-              AND prior.uid < a.uid
-          )
-        ORDER BY a.uid
-        LIMIT ?
-      `).all(payload.version, ...payload.imageExtensions, after, ...payload.imageExtensions, limit) as Array<{ id: string }>;
-      const nextCursor = result.length === limit ? result[limit - 1].id : null;
-      return { items: result, nextCursor };
+      const limit = Math.max(1, Math.min(100, Math.trunc(payload.limit)));
+      const extensionPlaceholders = payload.imageExtensions.map(() => "?").join(",");
+      const decoded = decodePhashCursor(payload.afterId);
+      let curVer = decoded ? decoded.version : -1;
+      let curId = decoded ? decoded.blobId : 0;
+
+      type PendingPhashBlobRow = { id: number; phash_version: number };
+      type PendingPhashAssetRow = {
+        blobId: number;
+        id: string;
+        name: string;
+        ext: string;
+        size: number;
+        width: number;
+        height: number;
+        modificationTime: number;
+        rating: number;
+        isDeleted: number;
+        thumbnailPath: null;
+        contentHash: string;
+      };
+
+      return db.transaction(() => {
+        const fetchLower = db.prepare(`
+          SELECT b.id, b.phash_version
+          FROM blobs b INDEXED BY idx_blobs_phash_ver
+          WHERE b.phash_version < ?
+            AND (b.phash_version, b.id) > (?, ?)
+          ORDER BY b.phash_version ASC, b.id ASC
+          LIMIT ?
+        `);
+        const fetchUpper = db.prepare(`
+          SELECT b.id, b.phash_version
+          FROM blobs b INDEXED BY idx_blobs_phash_ver
+          WHERE b.phash_version > ?
+            AND (b.phash_version, b.id) > (?, ?)
+          ORDER BY b.phash_version ASC, b.id ASC
+          LIMIT ?
+        `);
+
+        const fetchBlobChunk = (maxRows: number): PendingPhashBlobRow[] => {
+          const rows = curVer < payload.version
+            ? (fetchLower.all(payload.version, curVer, curId, maxRows) as PendingPhashBlobRow[])
+            : [];
+          if (rows.length < maxRows) {
+            const upperVer = curVer > payload.version ? curVer : payload.version;
+            const upperId = curVer > payload.version ? curId : 0;
+            const upperRows = fetchUpper.all(payload.version, upperVer, upperId, maxRows - rows.length) as PendingPhashBlobRow[];
+            if (upperRows.length > 0) rows.push(...upperRows);
+          }
+          return rows;
+        };
+
+        const items: Array<Omit<PendingPhashAssetRow, "blobId">> = [];
+        let scannedBlobs = 0;
+        let exhausted = false;
+        let lastCursor: { version: number; blobId: number } | null = null;
+
+        while (items.length < limit && scannedBlobs < PHASH_BLOB_SCAN_BUDGET) {
+          const subChunkLimit = scannedBlobs === 0
+            ? Math.min(PHASH_BLOB_SCAN_BUDGET, PHASH_BLOB_SUBCHUNK_MAX, Math.max(limit * 2, 128))
+            : Math.min(PHASH_BLOB_SCAN_BUDGET - scannedBlobs, PHASH_BLOB_SUBCHUNK_MAX);
+          const blobRows = fetchBlobChunk(subChunkLimit);
+          if (blobRows.length === 0) {
+            exhausted = true;
+            break;
+          }
+          scannedBlobs += blobRows.length;
+
+          const blobPlaceholders = blobRows.map(() => "?").join(",");
+          const assetRows = db.prepare(`
+            SELECT a.blob_id AS blobId, a.uid AS id, a.name, a.ext, a.size, a.width, a.height,
+              a.modification_time AS modificationTime, a.star AS rating, a.is_deleted AS isDeleted,
+              NULL AS thumbnailPath, b.content_hash AS contentHash
+            FROM assets a INDEXED BY idx_assets_blob
+            CROSS JOIN blobs b ON b.id = a.blob_id
+            WHERE a.blob_id IN (${blobPlaceholders})
+              AND a.is_deleted = 0 AND a.media_type = 'image'
+              AND lower(ltrim(trim(a.ext), '.')) IN (${extensionPlaceholders})
+          `).all(...blobRows.map((row) => row.id), ...payload.imageExtensions) as PendingPhashAssetRow[];
+
+          const canonicalByBlob = new Map<number, PendingPhashAssetRow>();
+          for (const row of assetRows) {
+            const existing = canonicalByBlob.get(row.blobId);
+            if (!existing || row.id < existing.id) {
+              canonicalByBlob.set(row.blobId, row);
+            }
+          }
+
+          let hitLimit = false;
+          for (let i = 0; i < blobRows.length; i += 1) {
+            const blob = blobRows[i];
+            curVer = blob.phash_version;
+            curId = blob.id;
+            lastCursor = { version: blob.phash_version, blobId: blob.id };
+            const candidate = canonicalByBlob.get(blob.id);
+            if (candidate) {
+              const { blobId: _blobId, ...item } = candidate;
+              void _blobId;
+              items.push(item);
+              if (items.length >= limit) {
+                if (i === blobRows.length - 1 && blobRows.length < subChunkLimit) {
+                  exhausted = true;
+                }
+                hitLimit = true;
+                break;
+              }
+            }
+          }
+          if (hitLimit) break;
+          if (blobRows.length < subChunkLimit) {
+            exhausted = true;
+            break;
+          }
+        }
+
+        const nextCursor = exhausted || !lastCursor ? null : encodePhashCursor(lastCursor.version, lastCursor.blobId);
+        return { items, nextCursor };
+      })();
     }
 
     if (msg.op === "scanAnchor") {

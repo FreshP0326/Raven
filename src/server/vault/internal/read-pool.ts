@@ -665,6 +665,7 @@ export class VaultReadPool {
     return this.dispatch("getAssetDetail", { assetUid });
   }
 
+  /** `afterId` accepts the opaque `blob:<phashVersion>:<blobId>` cursor returned by `nextCursor`. */
   async getPendingPhashItems(afterId: string | null, limit: number, version: number, imageExtensions: readonly string[]): Promise<VaultPage<VaultPhashCandidate>> {
     return this.dispatch("listPendingPhashItems", { afterId, limit, version, imageExtensions });
   }
