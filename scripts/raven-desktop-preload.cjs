@@ -14,8 +14,10 @@ function onMaximizedChange(listener) {
 contextBridge.exposeInMainWorld("ravenDesktop", Object.freeze({
   platform: process.platform,
   arch: process.arch,
-  /** @param {string[]} ids @param {boolean} image */
-  copyOriginals: (ids, image) => ipcRenderer.invoke("raven:copy-originals", ids, image),
+  /** @param {"pixiv" | "x"} site */
+  loginSite: site => ipcRenderer.invoke("raven:login-site", site),
+  /** @param {string[]} ids @param {boolean} image @param {boolean} [asJpg] */
+  copyOriginals: (ids, image, asJpg) => ipcRenderer.invoke("raven:copy-originals", ids, image, asJpg),
   /** @param {string} id @param {boolean} [deleted] */
   openOriginal: (id, deleted) => ipcRenderer.invoke("raven:open-original", id, Boolean(deleted)),
   /** @param {string} action @param {string} [value] @param {string} [token] */

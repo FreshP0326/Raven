@@ -143,9 +143,10 @@ export function useCreatorSyncControls({ enabled, profileId, creatorId, tasksOpe
     </>;
   }
 
-  const history = enabled && state && !pending && !running && !plan && !task && <>
-    <button title="先检查新作品，确认后下载" onClick={() => { onCloseSettings(); void submit("preview"); }}>检查更新</button>
-    <button title="检查全部作品并补全缺失媒体，确认后下载" onClick={() => { onCloseSettings(); void submit("preview", true); }}><Download size={13}/>检查全部/补全缺失</button>
+  const ready = enabled && state && !pending && !running && !plan && !task;
+  const history = <>
+    <button disabled={!ready} className="profile-primary" title="先检查新作品，确认后下载" onClick={() => { onCloseSettings(); void submit("preview"); }}><RefreshCw size={15}/>检查更新</button>
+    <button disabled={!ready} title="检查全部作品并补全缺失媒体，确认后下载" onClick={() => { onCloseSettings(); void submit("preview", true); }}><Download size={15}/>补全缺失</button>
   </>;
   return { primary: primaryAction(), history, status };
 }

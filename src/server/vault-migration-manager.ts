@@ -53,7 +53,7 @@ function normalizeForCompare(p: string): string {
   const missingSegments: string[] = [];
   while (!existsSync(candidate)) {
     const parent = dirname(candidate);
-    if (parent === candidate) break;
+    if (parent === candidate) return normalizePathForCompareSync(resolve(p));
     missingSegments.unshift(candidate.slice(parent.length).replace(/^[\\/]+/, ""));
     candidate = parent;
   }

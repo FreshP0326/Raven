@@ -21,6 +21,7 @@ interface TopBarProps {
   folder: string | null;
   includeSubfolders: boolean;
   onToggleIncludeSubfolders: (value: boolean) => void;
+  supportsPublication?: boolean;
   sort: GallerySort;
   sortOrder: GallerySortOrder;
   onSortChange: (value: SortFieldOptionValue) => void;
@@ -96,6 +97,7 @@ export const TopBar = memo(function TopBar({
   folder,
   includeSubfolders,
   onToggleIncludeSubfolders,
+  supportsPublication,
   sort,
   sortOrder,
   onSortChange,
@@ -251,6 +253,7 @@ export const TopBar = memo(function TopBar({
         <ViewSettingsPopover
           viewMode={viewMode}
           onViewModeChange={onViewModeChange}
+          supportsPublication={supportsPublication}
           sort={sort}
           sortOrder={sortOrder}
           onSortChange={onSortChange}

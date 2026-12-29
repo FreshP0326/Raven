@@ -1,10 +1,13 @@
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useSlidingIndicator } from "../motion";
 
 export function Segment<T extends string | number>({ label, value, options, onChange, disabled, unavailable }: {
   label: string; value: T; options: readonly (readonly [T, string])[];
   onChange: (next: T) => void; disabled?: boolean; unavailable?: { label: string; reason: string };
 }) {
-  return <div className="pref-segment" role="group" aria-label={label}>
+  const ref = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(ref, 'button[aria-pressed="true"]', `${String(value)}:${options.length}`);
+  return <div ref={ref} className="pref-segment" role="group" aria-label={label}>
     {options.map(([key, name]) => <button type="button" key={key} disabled={disabled}
       aria-pressed={key === value} onClick={() => onChange(key)}>{name}</button>)}
     {unavailable && <button type="button" disabled title={unavailable.reason}>{unavailable.label}</button>}

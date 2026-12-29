@@ -60,9 +60,18 @@
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
-  transition: transform 0.12s ease, color 0.12s ease, background-color 0.12s ease;
+  transition: transform var(--duration-fast) var(--ease-spring), color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
 }
-.star-rating-button:hover:not(:disabled) { background: var(--surface-hover); transform: scale(1.08); }
+.star-rating-button svg { transition: fill var(--duration-fast) var(--ease-out); }
+.star-rating-button:hover:not(:disabled) { background: var(--surface-hover); transform: scale(1.12); }
+.star-rating-button.is-wave:not(:hover):not(:disabled) { transform: scale(1.06); }
+.star-rating-button:active:not(:disabled) { transform: scale(0.9); }
+.star-rating-button.is-popping { animation: star-pop 260ms var(--ease-spring); }
+@keyframes star-pop {
+  0% { transform: scale(0.9); }
+  55% { transform: scale(1.24); }
+  100% { transform: scale(1); }
+}
 .star-rating-button.is-filled { color: #f5b942; }
 .star-rating-label { margin-left: 4px; font-size: 12px; color: var(--text-secondary); }
 .star-rating-clear {

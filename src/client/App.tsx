@@ -1,5 +1,5 @@
 import "./components/setup-center.css";
-import "./components/creator-tree.css";
+import { CreatorTree } from "./components/CreatorTree";
 import "./components/quick-classify.css";
 import "./components/share-landing.css";
 import {ContextMenu,Divider,Row,SelectionHeader,QuickBar} from "./components/ContextMenu";
@@ -24,6 +24,7 @@ import {
   writeGalleryDisplayPreferences,
   type GalleryDisplayPreferences,
 } from "./gallery-display";
+import type { CreatorDetail } from "../server/vault/index";
 import { galleryPageParams } from "./gallery-query";
 import { useScreening } from "./useScreening";
 import type { ConfirmDialogState } from "./components/TrashConfirmDialog";
@@ -38,6 +39,7 @@ import { ReadFeedButton } from "./components/ReadFeedButton";
 import { useCreatorDirectory } from "./useCreatorDirectory";
 import { creatorParams, type CreatorSelection } from "./creator-selection";
 import { editBatch, restoreChanges, snapshots } from "./organize";
+import { useOpenPresence, usePresence, useSlidingIndicator } from "./motion";
 import { markStartup } from "./startup";
 import { Activity, lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FocusEvent as ReactFocusEvent } from "react";
@@ -192,12 +194,11 @@ const MobileBrowsePanel = lazy(() =>
 const MoveTargetDialog = lazy(() =>
   import("./components/MoveTargetDialog").then((module) => ({ default: module.MoveTargetDialog })),
 );
-const CreatorProfile = lazy(() =>
-  import("./components/CreatorProfile").then((module) => ({ default: module.CreatorProfile })),
-);
-const CreatorTree = lazy(() =>
-  import("./components/CreatorTree").then((module) => ({ default: module.CreatorTree })),
-);
+const loadCreatorProfile = () => import("./components/CreatorProfile");
+const CreatorProfile = lazy(() => loadCreatorProfile().then(module => ({ default: module.CreatorProfile })));
+function preloadCreatorProfile() {
+  void loadCreatorProfile().catch(() => { /* Let React handle import errors on selection. */ });
+}
 const CanvasRows = lazy(() => import("./components/CanvasRows").then(m => ({ default: m.CanvasRows })));
 const CreatorRows = lazy(() => import("./components/CreatorRows").then(m => ({ default: m.CreatorRows })));
 const CreatorEditor = lazy(() =>
@@ -294,14 +295,11 @@ export default function App() {
   const canBrowseCreators = library?.engine === "vault-v1" && library.role === "admin";
   const creatorMode = canBrowseCreators && creatorProfile === library.profileId;
   const creators = useCreatorDirectory(canBrowseCreators ? library.profileId : null, creatorMode, library?.contentRevision);
-  const preloadCreatorTree = useCallback(() => {
-    void import("./components/CreatorTree");
-    creators.prefetch();
-  }, [creators]);
-  const selectedCreator =
-    creatorMode && creatorSelection.kind === "people" && creatorSelection.ids.length === 1
-      ? creators.directory?.creators.find((person) => person.id === creatorSelection.ids[0])
-      : undefined;
+  const selectedCreatorId = creatorMode && creatorSelection.kind === "people" && creatorSelection.ids.length === 1
+    ? creatorSelection.ids[0] : null;
+  const selectedCreator = selectedCreatorId
+    ? creators.directory?.creators.find((person) => person.id === selectedCreatorId)
+    : undefined;
   const [groupWorks, setGroupWorks] = useState(false);
   const [openWork, setOpenWork] = useState<string | null>(null);
   const activeWork = creatorMode ? openWork : null;
@@ -324,7 +322,9 @@ export default function App() {
   const openingOriginalIdsRef = useRef<Set<string>>(new Set());
   const folderRef = useRef(folder);
   folderRef.current = folder;
-  const [sort, setSort] = useState<GallerySort>("newest");
+  const [selectedSort, setSort] = useState<GallerySort>("newest");
+  const supportsPublication = library?.engine === "vault-v1";
+  const sort = selectedSort === "published" && library?.engine === "eagle" ? "newest" : selectedSort;
   const [sortOrder, setSortOrder] = useState<GallerySortOrder>("desc");
   const [shuffleSeed, setShuffleSeed] = useState(randomSeed);
   const [galleryDisplay, setGalleryDisplay] = useState<GalleryDisplayPreferences>(() => readGalleryDisplayPreferences());
@@ -380,7 +380,7 @@ export default function App() {
   const lastTrashLiveRefreshAtRef = useRef(0);
   const [loadError, setLoadError] = useState("");
   const [includeSubfolders, setIncludeSubfolders] = useState(
-    () => localStorage.getItem("raven-include-subfolders") === "true",
+    () => readBooleanFlag("raven-include-subfolders"),
   );
   const [shapes, setShapes] = useState<ShapeFilterKey[]>([]);
   const [customShapeWidth, setCustomShapeWidth] = useState("");
@@ -390,14 +390,19 @@ export default function App() {
   const [appliedColor, setAppliedColor] = useState("");
   const [appliedColorAccuracy, setAppliedColorAccuracy] = useState(20);
   const [viewMode, setViewMode] = useState<ViewMode>(
-    () => (localStorage.getItem("raven-view-mode") as ViewMode) || "waterfall",
+    () => {
+      try {
+        const value = localStorage.getItem("raven-view-mode");
+        if (value === "adaptive" || value === "grid" || value === "list") return value;
+      } catch { /* Storage may be disabled. */ }
+      return "waterfall";
+    },
   );
   const folderSearchInputRef = useRef<HTMLInputElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const loadedLibrarySyncAt = useRef<number | null | undefined>(undefined);
   const skipNextInitialLoad = useRef(false);
-  const libraryTreeRequested = useRef(false);
-  const libraryTreeLoaded = useRef(false);
+  const [treeState, setTreeState] = useState<"idle" | "loading" | "waiting" | "retry" | "failed" | "ready">("idle");
   const [shareDialog, setShareDialog] = useState<{ target: ShareTarget; quick: boolean } | null>(null);
   const [shareFilter, setShareFilter] = useState<ShareTarget>();
   const openShare: ShareAction = (target, mode) => {
@@ -411,9 +416,20 @@ export default function App() {
   const {
     sidebarOpen, setSidebarOpen, browsePanelOpen, setBrowsePanelOpen,
     openSidebar, openBrowsePanel, closeDrawers,
-    handleDrawerPointerDown, handleDrawerPointerUp, cancelDrawerSwipe,
+    handleDrawerPointerDown, handleDrawerPointerMove, handleDrawerPointerUp, cancelDrawerSwipe,
   } = useMobileDrawers(selectedIndex !== null || settingsModalOpen);
   const [tagManagerOpen, setTagManagerOpen] = useState(false);
+  const railRef = useRef<HTMLElement>(null);
+  useSlidingIndicator(railRef, ".rail-button.is-active", `${onlineGalleryOpen}:${center ?? "gallery"}:${centerSection}:${reviewCount}`);
+  const creatorSwitchRef = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(creatorSwitchRef, "button.is-active", `${canBrowseCreators}:${creatorMode}`);
+  const scrimPresence = useOpenPresence(sidebarOpen || browsePanelOpen, 150);
+  const toastPresence = usePresence(toast, 150);
+  const settingsPresence = useOpenPresence(settingsModalOpen, 150);
+  const tagManagerPresence = useOpenPresence(tagManagerOpen, 150);
+  const wizardPresence = useOpenPresence(setupWizardOpen, 150);
+  const inspectorPresence = useOpenPresence(inspectorOpen, 150);
+  const lightboxOriginRef = useRef<DOMRect | undefined>(undefined);
   const [inspectorIds, setInspectorIds] = useState<string[] | null>(null);
   const openInspector = useCallback((ids: string[]) => {
     setInspectorIds(ids);
@@ -424,6 +440,7 @@ export default function App() {
     setInspectorIds(null);
   }, []);
   const [compareAnchor, setCompareAnchor] = useState<GalleryItem | null>(null);
+  const compareAnchorPresence = usePresence(compareAnchor, 150);
   const compareOrigin = useRef<DOMRect | undefined>(undefined);
   const [compareItems, setCompareItems] = useState<GalleryItem[] | null>(null);
   const [allTags, setAllTags] = useState<TagSummary[] | null>(null);
@@ -436,6 +453,7 @@ export default function App() {
   const healthRequest = useRef(0);
   const loadBootstrapRef = useRef<(() => Promise<void>) | null>(null);
   const pageRequest = useRef(0);
+  const [initialCover, setInitialCover] = useState<Pick<CreatorDetail, "banner" | "bannerPosition"> & { creatorId: string }>();
   const pageAbort = useRef<AbortController | null>(null);
   const selectRequest = useRef<AbortController | null>(null);
   const folderDeletionPending = useRef(false);
@@ -565,6 +583,7 @@ export default function App() {
   }, [center]);
 
   const [draggingFiles, setDraggingFiles] = useState(false);
+  const draggingFilesPresence = useOpenPresence(draggingFiles, 150);
   const [collectingFiles, setCollectingFiles] = useState(false);
   const collectionPending = useRef(false);
 
@@ -614,7 +633,7 @@ export default function App() {
   }, [chromeHideMode]);
 
   useEffect(() => {
-    if (appPrefsMountedRef.current) writeBooleanFlag(SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed);
+    if (appPrefsMountedRef.current && !restoreSidebarForDrag.current) writeBooleanFlag(SIDEBAR_COLLAPSED_STORAGE_KEY, sidebarCollapsed);
   }, [sidebarCollapsed]);
 
   useEffect(() => {
@@ -770,8 +789,7 @@ export default function App() {
     pageAbort.current = null;
     freshLibraryRequest.current = null;
     freshLibraryLoad.current = null;
-    libraryTreeRequested.current = false;
-    libraryTreeLoaded.current = false;
+    setTreeState("idle");
     loadedLibrarySyncAt.current = undefined;
     loadedContentRevision.current = undefined;
     refreshAttemptRevision.current = undefined;
@@ -916,11 +934,11 @@ export default function App() {
       const request = ++libraryRequest.current;
       if (fresh) {
         freshLibraryRequest.current = request;
-        const pending = api<LibraryResponse>("/api/library?fresh=1", { cache: "no-store" })
+        const pending = api<LibraryResponse>("/api/library?fresh=1&covers=defer", { cache: "no-store" })
           .then((response) => {
             if (epoch !== sessionEpoch.current || request !== libraryRequest.current) return null;
             loadedLibrarySyncAt.current = response.index.lastSyncAt;
-            libraryTreeLoaded.current = true;
+            setTreeState("ready");
             setLibrary(response);
             updateMediaAccess(response.mediaAccess);
             return response;
@@ -939,10 +957,10 @@ export default function App() {
         }
       }
       try {
-        const response = await api<LibraryResponse>("/api/library");
+        const response = await api<LibraryResponse>("/api/library?covers=defer");
         if (epoch !== sessionEpoch.current || request !== libraryRequest.current) return null;
         loadedLibrarySyncAt.current = response.index.lastSyncAt;
-        libraryTreeLoaded.current = true;
+        setTreeState("ready");
         setLibrary(response);
         updateMediaAccess(response.mediaAccess);
         return response;
@@ -1018,16 +1036,14 @@ export default function App() {
     try {
       const tier = detectClientMediaTier();
       const pageLimit = tier === "compact" ? 24 : 60;
-      const bootstrapParams = new URLSearchParams({ limit: String(pageLimit), tier });
-      const skipFolders = !isWidescreenRef.current || sidebarCollapsedRef.current;
-      if (skipFolders) bootstrapParams.set("skipFolders", "1");
+      // Let the first page use the warm reader before the sidebar requests the tree.
+      const bootstrapParams = new URLSearchParams({ limit: String(pageLimit), tier, skipFolders: "1" });
       const response = await api<BootstrapResponse>(`/api/bootstrap?${bootstrapParams}`);
       if (epoch !== sessionEpoch.current) return;
       markStartup("bootstrap");
       loadedLibrarySyncAt.current = response.library.index.lastSyncAt;
       skipNextInitialLoad.current = true;
-      libraryTreeRequested.current = false;
-      libraryTreeLoaded.current = !skipFolders || (response.library.folders?.length ?? 0) > 0;
+      setTreeState(response.library.folders?.length ? "ready" : "idle");
       setLibrary(response.library);
       loadedContentRevision.current = response.library.contentRevision;
       setItems(response.page.items);
@@ -1119,8 +1135,18 @@ export default function App() {
     if (!authenticated || !mediaAccess) return;
     const refreshBeforeExpiry = 60_000;
     const delay = Math.max(0, mediaAccess.expiresAt - Date.now() - refreshBeforeExpiry);
-    const timer = window.setTimeout(() => void refreshMediaAccess(), Math.min(delay, 2_147_000_000));
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    const refresh = async () => {
+      const result = await refreshMediaAccess();
+      if (!cancelled && (!result || result.expiresAt <= mediaAccess.expiresAt)) {
+        timer = window.setTimeout(refresh, 10_000);
+      }
+    };
+    let timer = window.setTimeout(refresh, Math.min(delay, 2_147_000_000));
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [authenticated, mediaAccess, refreshMediaAccess]);
 
   useEffect(() => {
@@ -1129,19 +1155,34 @@ export default function App() {
 
   useEffect(() => {
     if (!authenticated || !library || loadedLibrarySyncAt.current === library.index.lastSyncAt) return;
-    if (library.engine === "vault-v1" && !libraryTreeLoaded.current) return;
+    if (library.engine === "vault-v1" && treeState !== "ready") return;
     void loadLibrary(true).catch(() => undefined);
-  }, [authenticated, library, loadLibrary]);
+  }, [authenticated, library, loadLibrary, treeState]);
 
   useEffect(() => {
-    if (!authenticated || !library || libraryTreeLoaded.current || libraryTreeRequested.current) return;
+    if (treeState !== "waiting") return;
+    const timer = window.setTimeout(() => setTreeState("retry"), 2000);
+    return () => window.clearTimeout(timer);
+  }, [treeState]);
+
+  useEffect(() => {
+    if (!authenticated || !library || (treeState !== "idle" && treeState !== "retry")) return;
     const visible = (isWidescreen && !chrome.sidebarHidden) || sidebarOpen || browsePanelOpen || internalDrag;
     if (!visible && !folder && !classifyIds && !moveDialog && !settingsModalOpen) return;
-    libraryTreeRequested.current = true;
-    void loadLibrary().catch(() => {
-      libraryTreeRequested.current = false;
+    const epoch = sessionEpoch.current;
+    setTreeState("loading");
+    void loadLibrary().then((result) => {
+      if (!result && epoch === sessionEpoch.current) {
+        setTreeState(state => state === "loading" ? (freshLibraryRequest.current !== null ? "waiting" : "failed") : state);
+      }
+    }).catch((error: unknown) => {
+      if (epoch !== sessionEpoch.current) return;
+      const transient = !(error instanceof ApiError) || error.status >= 500;
+      setTreeState(state => state !== "loading" ? state :
+        treeState === "idle" && transient ? "waiting" : "failed");
     });
   }, [
+    treeState,
     authenticated,
     browsePanelOpen,
     chrome.sidebarHidden,
@@ -1163,36 +1204,30 @@ export default function App() {
   useLayoutEffect(() => {
     if (!searchStorageKey || restoredSearchKey.current === searchStorageKey) return;
     restoredSearchKey.current = searchStorageKey;
+    let saved: Partial<SavedSearchState> = {};
     try {
-      const saved = JSON.parse(localStorage.getItem(searchStorageKey) ?? "null") as Partial<SavedSearchState> | null;
-      if (!saved) return;
-      const normalized = normalizeSortAndOrder(saved.sort, saved.sortOrder);
-      const hasNonDefaultQuery = typeof saved.query === "string" && saved.query.trim().length > 0;
-      const hasNonDefaultFolder = Boolean(saved.folder);
-      const hasNonDefaultShapes = Array.isArray(saved.shapes) && saved.shapes.length > 0;
-      const hasNonDefaultColor = typeof saved.color === "string" && saved.color.length > 0;
-      const hasNonDefaultSort = normalized.sort !== "newest" || normalized.sortOrder !== defaultSortOrderFor("newest");
-      if (hasNonDefaultQuery || hasNonDefaultFolder || hasNonDefaultShapes || hasNonDefaultColor || hasNonDefaultSort) {
-        // Do not start downloading default thumbnails before the restored search commits.
-        setItems([]);
-        setHasMore(false);
-      }
-      if (typeof saved.query === "string" && saved.query !== "") {
-        setQuery(saved.query);
-        setDebouncedQuery(saved.query.trim());
-      }
-      if (typeof saved.folder === "string" && saved.folder !== null) setFolder(saved.folder);
-      if (normalized.sort !== "newest") setSort(normalized.sort);
-      if (normalized.sortOrder !== defaultSortOrderFor("newest")) setSortOrder(normalized.sortOrder);
-      if (typeof saved.includeSubfolders === "boolean") setIncludeSubfolders(saved.includeSubfolders);
-      if (hasNonDefaultShapes) setShapes(saved.shapes!);
-      if (typeof saved.customShapeWidth === "string" && saved.customShapeWidth !== "") setCustomShapeWidth(saved.customShapeWidth);
-      if (typeof saved.customShapeHeight === "string" && saved.customShapeHeight !== "") setCustomShapeHeight(saved.customShapeHeight);
-      if (hasNonDefaultColor) setColor(saved.color!);
-      if (typeof saved.colorAccuracy === "number" && saved.colorAccuracy !== 20) setColorAccuracy(saved.colorAccuracy);
-    } catch {
-      localStorage.removeItem(searchStorageKey);
+      saved = JSON.parse(localStorage.getItem(searchStorageKey) ?? "{}") ?? {};
+    } catch { /* Use defaults for unreadable preferences. */ }
+    const normalized = normalizeSortAndOrder(saved.sort, saved.sortOrder);
+    const text = typeof saved.query === "string" ? saved.query : "";
+    const folder = typeof saved.folder === "string" ? saved.folder : null;
+    const shapes = Array.isArray(saved.shapes) ? saved.shapes : [];
+    const color = typeof saved.color === "string" ? saved.color : "";
+    if (text.trim() || folder || shapes.length || color || normalized.sort !== "newest" || normalized.sortOrder !== defaultSortOrderFor("newest")) {
+      setItems([]);
+      setHasMore(false);
     }
+    setQuery(text);
+    setDebouncedQuery(text.trim());
+    setFolder(folder);
+    setSort(normalized.sort);
+    setSortOrder(normalized.sortOrder);
+    setIncludeSubfolders(typeof saved.includeSubfolders === "boolean" ? saved.includeSubfolders : readBooleanFlag("raven-include-subfolders"));
+    setShapes(shapes);
+    setCustomShapeWidth(typeof saved.customShapeWidth === "string" ? saved.customShapeWidth : "");
+    setCustomShapeHeight(typeof saved.customShapeHeight === "string" ? saved.customShapeHeight : "");
+    setColor(color);
+    setColorAccuracy(typeof saved.colorAccuracy === "number" ? saved.colorAccuracy : 20);
   }, [searchStorageKey]);
 
   useEffect(() => {
@@ -1230,11 +1265,12 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (appPrefsMountedRef.current) localStorage.setItem("raven-include-subfolders", String(includeSubfolders));
+    if (appPrefsMountedRef.current) writeBooleanFlag("raven-include-subfolders", includeSubfolders);
   }, [includeSubfolders]);
 
   useEffect(() => {
-    if (appPrefsMountedRef.current) localStorage.setItem("raven-view-mode", viewMode);
+    if (!appPrefsMountedRef.current) return;
+    try { localStorage.setItem("raven-view-mode", viewMode); } catch { /* Keep in-memory preference. */ }
   }, [viewMode]);
 
   useEffect(() => {
@@ -1303,13 +1339,17 @@ export default function App() {
           if (cached && cached.contentRevision === library?.contentRevision) {
             setSearchError(null);
             loadedContentRevision.current = cached.contentRevision;
+            setInitialCover(cached.cover && { ...cached.cover, creatorId: params.get("creators") ?? "" });
             setItems(cached.items);
             setCursor(cached.nextCursor);
             setHasMore(Boolean(cached.nextCursor));
             return;
           }
         }
-        const page = await api<ItemPage>(`/api/items?${params}`, { signal: controller.signal });
+        const page = await api<ItemPage>(`/api/items?${params}`, {
+          signal: controller.signal,
+          headers: reset && !background && creatorMode && params.has("creators") ? { "x-raven-browse": "creator" } : undefined,
+        });
         if (epoch !== sessionEpoch.current || pageRequest.current !== request) return;
         if (background && !canRefreshGallery.current) {
           refreshAttemptRevision.current = undefined;
@@ -1332,6 +1372,7 @@ export default function App() {
       } finally {
         if (pageRequest.current === request) {
           pageAbort.current = null;
+          setViewRefreshing(false);
           setLoading(false);
         }
       }
@@ -1362,6 +1403,13 @@ export default function App() {
   );
   const loadPageRef = useRef(loadPage);
   loadPageRef.current = loadPage;
+
+  const profileCreatorId = activeWork ? null : selectedCreatorId;
+  useLayoutEffect(() => {
+    // Clear stale tiles before paint. A cached page replaces them in the same commit cycle.
+    setInitialCover(undefined);
+    if (profileCreatorId) setItems([]);
+  }, [profileCreatorId]);
 
   useLayoutEffect(() => {
     if (skipNextInitialLoad.current) {
@@ -1851,45 +1899,17 @@ export default function App() {
     }
   };
 
-  const itemsEditRevRef = useRef(0);
-  const itemsByIdCacheRef = useRef<{
-    count: number;
-    editRev: number;
-    first: GalleryItem | undefined;
-    last: GalleryItem | undefined;
-    map: Map<string, GalleryItem>;
-  } | null>(null);
   const itemsById = useMemo(() => {
-    const prev = itemsByIdCacheRef.current;
-    if (
-      prev &&
-      prev.count > 0 &&
-      prev.editRev === itemsEditRevRef.current &&
-      items.length >= prev.count &&
-      items[0] === prev.first &&
-      items[prev.count - 1] === prev.last
-    ) {
-      if (items.length === prev.count) return prev.map;
-      // Append newly loaded pages incrementally in O(delta) instead of cloning all N entries.
-      for (let i = prev.count; i < items.length; i += 1) {
-        const item = items[i];
-        prev.map.set(item.id, item);
-      }
-      prev.count = items.length;
-      prev.last = items[items.length - 1];
-      return prev.map;
-    }
     const map = new Map<string, GalleryItem>();
     for (const item of items) map.set(item.id, item);
-    itemsByIdCacheRef.current = {
-      count: items.length,
-      editRev: itemsEditRevRef.current,
-      first: items[0],
-      last: items[items.length - 1],
-      map,
-    };
     return map;
   }, [items]);
+
+  const appendTagQuery = (tag: string) => {
+    const term = `标签:"${tag.replaceAll('"', '""')}"`;
+    setQuery(current => current.trim() ? `${current.trim()} ${term}` : term);
+    setSearchError(null);
+  };
 
   useEffect(() => {
     closeInspector();
@@ -1898,7 +1918,6 @@ export default function App() {
   }, [closeInspector, library?.profileId, library?.role]);
 
   const handleAnnotationCountChange = useCallback((itemId: string, count: number): void => {
-    itemsEditRevRef.current += 1;
     setItems((current) =>
       current.map((item) => (item.id === itemId ? { ...item, annotationCount: count } : item)),
     );
@@ -1930,15 +1949,10 @@ export default function App() {
   }, [setSidebarOpen]);
 
   const handleToggleInspector = useCallback(() => {
-    setInspectorOpen((current) => {
-      if (current) {
-        setInspectorIds(null);
-        return false;
-      }
-      setFocusedItemId(focusedItemIdRef.current);
-      return true;
-    });
-  }, []);
+    if (inspectorOpen) setInspectorIds(null);
+    else setFocusedItemId(focusedItemIdRef.current);
+    setInspectorOpen(!inspectorOpen);
+  }, [inspectorOpen]);
 
   const handleResetView = useCallback(() => {
     setViewMode("waterfall");
@@ -1957,7 +1971,12 @@ export default function App() {
     setViewRefreshing(true);
     firstPageCache.clear();
     clearItemDetailsCache();
-    if (sort === "random") setShuffleSeed(randomSeed());
+    if (sort === "random") {
+      setShuffleSeed(randomSeed());
+      if (creatorMode) creators.refresh();
+      void loadLibrary(true, true).catch(() => undefined);
+      return;
+    }
     if (creatorMode) creators.refresh();
     void Promise.all([
       loadLibrary(true, true).catch(() => undefined),
@@ -1976,7 +1995,6 @@ export default function App() {
 
   const handleSingleItemUpdated = useCallback(
     (updated: ItemDetails): void => {
-      itemsEditRevRef.current += 1;
       itemDetailsCache.set(updated.id, updated);
       setItems((current) =>
         current.map((item) =>
@@ -1993,7 +2011,6 @@ export default function App() {
 
   const handleBatchItemsUpdated = useCallback(
     (updatedList: BatchMetadataUpdateItem[]): void => {
-      itemsEditRevRef.current += 1;
       const byId = new Map(updatedList.map((entry) => [entry.id, entry]));
       setItems((current) =>
         current.map((item) => {
@@ -2235,6 +2252,42 @@ export default function App() {
     setCenterSection("import");
     setCenter("discovery");
   }, []);
+  const preloadCreator = useCallback((id: string, signal: AbortSignal) => {
+    if (!window.ravenDesktop || !creatorMode || !library || sort === "random" || trashView ||
+        debouncedQuery || shapes.length || appliedColor || pageAbort.current) return;
+    const params = galleryPageParams({
+      creatorQuery: creatorParams({ kind: "people", ids: [id] }) + (groupWorks ? "&grouped=1" : ""),
+      creatorMode, activeWork: null, sort, sortOrder, shuffleSeed, includeSubfolders, trashView, folder: null,
+      debouncedQuery, shapes, customShapeWidth, customShapeHeight, appliedColor, appliedColorAccuracy, cursor: null,
+    }, true);
+    const key = params.toString();
+    const epoch = sessionEpoch.current;
+    const cached = firstPageCache.get(key);
+    if (cached && cached.contentRevision === library.contentRevision) return;
+    let cover: Pick<CreatorDetail, "banner" | "bannerPosition"> | undefined;
+    void api<ItemPage>(`/api/items?${params}`, { signal }).then(page => {
+      if (signal.aborted || epoch !== sessionEpoch.current) return;
+      cacheFirstPage(key, { ...page, cover });
+      for (const item of page.items.slice(0, 12)) {
+        if (item.previewCapability !== "native-image") continue;
+        const img = new Image();
+        img.fetchPriority = "low";
+        img.src = mediaUrl(item.id, item.modificationTime, "thumbnail", page.mediaAccess, undefined, "standard", null, false);
+      }
+    }).catch(() => { /* The foreground request handles errors. */ });
+    const query = new URLSearchParams({ profileId: library.profileId, creatorId: id });
+    void api<CreatorDetail>("/api/admin/creators?" + query, { signal }).then(({ banner, bannerPosition }) => {
+      if (!banner || signal.aborted || epoch !== sessionEpoch.current) return;
+      cover = { banner, bannerPosition };
+      const page = firstPageCache.get(key);
+      if (page) page.cover = cover;
+      const img = new Image();
+      img.fetchPriority = "low";
+      img.src = mediaUrl(banner.id, banner.modificationTime, "thumbnail", latestMediaAccess.current, undefined, "standard", null, false);
+    }).catch(() => { /* A missing cover does not block navigation. */ });
+  }, [creatorMode, library, sort, sortOrder, groupWorks, trashView, debouncedQuery, shapes, appliedColor,
+    shuffleSeed, includeSubfolders, customShapeWidth, customShapeHeight, appliedColorAccuracy]);
+
   const handleCreatorSelect = useCallback((value: CreatorSelection) => {
     setOpenWork(null);
     setCreatorSelection(value);
@@ -2322,7 +2375,7 @@ export default function App() {
         <X size={18} />
       </button>
       {canBrowseCreators && (
-        <div className="view-mode-segmented creator-switch" role="group" aria-label="图库导航">
+        <div ref={creatorSwitchRef} className="view-mode-segmented creator-switch" role="group" aria-label="图库导航">
           <button
             type="button"
             className={!creatorMode ? "is-active" : ""}
@@ -2339,8 +2392,8 @@ export default function App() {
             type="button"
             className={creatorMode ? "is-active" : ""}
             aria-pressed={creatorMode}
-            onPointerEnter={preloadCreatorTree}
-            onFocus={preloadCreatorTree}
+            onPointerEnter={() => { preloadCreatorProfile(); creators.prefetch(); }}
+            onFocus={creators.prefetch}
             onClick={() => {
               setTrashView(false);
               setCreatorProfile(library.profileId);
@@ -2352,7 +2405,6 @@ export default function App() {
         </div>
       )}
       {creatorMode ? (
-        <Suspense fallback={null}>
         <CreatorTree
           key={library.profileId}
           profileId={library.profileId}
@@ -2366,6 +2418,7 @@ export default function App() {
           onAdd={handleCreatorAdd}
           selection={creatorSelection}
           onSelect={handleCreatorSelect}
+          preload={preloadCreator}
           onTitle={setCreatorTitle}
           searchRef={folderSearchInputRef}
           counts={showSidebarCounts}
@@ -2374,12 +2427,16 @@ export default function App() {
           onContextGroup={handleCreatorGroupContext}
           onChanged={handleCreatorChanged}
         />
-        </Suspense>
       ) : (
         <FolderStyleContext.Provider value={folderStyleValue}>
         <FolderContext.Provider value={folderContextValue}>
         <FolderTree onBlankMenu={library?.role==="admin"?handleFolderBlankMenu:undefined}
           folders={folderTree}
+          loadStatus={treeState === "ready" ? undefined : treeState === "failed" || treeState === "waiting" ? (
+            <button type="button" className="error-banner" onClick={() => setTreeState("idle")}>
+              {treeState === "waiting" ? "文件夹加载失败，2 秒后重试" : "文件夹加载失败 · 点击重试"}
+            </button>
+          ) : <div className="index-banner" role="status">正在加载文件夹…</div>}
           selected={trashView ? null : folder}
           totalItemCount={library?.itemCount}
           showTrash={library?.role === "admin"}
@@ -2444,11 +2501,14 @@ export default function App() {
     const image = canCopyImage(item);
     try {
       if (window.ravenDesktop?.copyOriginals) {
-        const result = await window.ravenDesktop.copyOriginals(ids, image);
+        const result = await window.ravenDesktop.copyOriginals(ids, image, controls.copyAsJpg);
         if ("error" in result) throw new Error(result.error);
-        notify("import", "success", result.pixels ? "已复制原文件和图片" : "已复制 " + result.count + " 个原文件");
+        const message = result.jpgCount
+          ? `已复制 ${result.count} 个文件（JPG 图片 ${result.jpgCount} 张）`
+          : result.pixels ? "已复制原文件和图片" : "已复制 " + result.count + " 个原文件";
+        notify("import", "success", message);
       } else if (image) {
-        await copyImage("/media/" + encodeURIComponent(item.id) + "/download");
+        await copyImage("/media/" + encodeURIComponent(item.id) + "/download" + (trashView && library?.engine === "vault-v1" ? "?deleted=1" : ""));
         notify("import", "success", "已复制原图像素");
       } else {
         notify("error", "error", "复制原文件需要使用新版桌面端");
@@ -2581,8 +2641,9 @@ export default function App() {
     }
     firstPageCache.clear();
     await loadLibrary(true);
-    await loadPage(true);
-    notify("import", "success", "素材导入已完成");
+    if (target.profileId !== libraryRef.current?.profileId) return;
+    await loadPageRef.current(true);
+    if (target.profileId === libraryRef.current?.profileId) notify("import", "success", "素材导入已完成");
   });
   const resumeSimilarityCheck = async (): Promise<void> => {
     if (library?.role !== "admin") return;
@@ -2786,6 +2847,10 @@ export default function App() {
         finalizedTrashJobIdRef.current !== prev.jobId
       ) {
         finalizedTrashJobIdRef.current = prev.jobId;
+        if (afterTrash.current?.jobId === prev.jobId) {
+          afterTrash.current = null;
+          notify("error", "error", "无法确认全部素材已移入回收站，已保留原分类或档案");
+        }
         refreshGalleryAfterTrash();
       }
 
@@ -2957,8 +3022,8 @@ export default function App() {
           history.map((item) => (item === collectionAction.receipt ? { ...item, undone: !item.undone } : item)),
         );
       }
+      setCollectionAction(null);
     }
-    setCollectionAction(null);
   }, [collectionAction, trashJob, setHistory]);
 
   const runTrashControl = useCallback(
@@ -3235,6 +3300,7 @@ export default function App() {
   const [removal, setRemoval] = useState<{ kind: "folder" | "creator" | "source"; id: string; name: string } | null>(
     null,
   );
+  const removalPresence = usePresence(removal, 150);
   function chooseRemoval(kind: "folder" | "creator" | "source", id: string, name: string) {
     setRemoval({ kind, id, name });
   }
@@ -3296,7 +3362,7 @@ export default function App() {
     else if (e.key === "Escape" && selectionMode && !contextMenu && !onlineGalleryOpen && !internalDrag &&
       !settingsModalOpen && !tagManagerOpen && !trashDialogOpen && !classifyIds && !moveDialog) clearSelection();
     else if (e.key === "F5") handleRefreshView();
-    else if (e.shiftKey && k === "n" && library?.role === "admin" && !creatorMode) void createFolder(folderId);
+    else if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && k === "n" && library?.role === "admin" && !creatorMode) void createFolder(folderId);
     else if (e.key === "F2" && folderId && library?.role === "admin") renameInline(folderId);
     else if (k === "i" && id && !e.ctrlKey && !e.metaKey && !e.altKey && library?.role === "admin")
       openInspector(selectedIds.has(id) ? [...selectedIds] : [id]);
@@ -3499,6 +3565,7 @@ export default function App() {
       r.openInspector([item.id]);
       return;
     }
+    lightboxOriginRef.current = options?.originRect;
     setQuickPreviewMode(Boolean(options?.quickPreview));
     setSelectedIndex(index);
   }, []);
@@ -3535,6 +3602,7 @@ export default function App() {
     }
   }, []);
   const handleGalleryMarqueeSelect = useCallback((ids: Set<string>) => {
+    selectRequest.current?.abort();
     setSelectedIds(ids);
     setSelectionMode(ids.size > 0);
     setContextMenu(null);
@@ -3633,6 +3701,10 @@ export default function App() {
     () => (creatorMode && !activeWork ? { grouped: groupWorks, toggle: handleToggleGroupWorks } : undefined),
     [activeWork, creatorMode, groupWorks, handleToggleGroupWorks],
   );
+  useEffect(() => {
+    if (creatorMode) preloadCreatorProfile();
+  }, [creatorMode]);
+
   const needsArtistFont = creatorMode || !!selectedCreator || onlineGalleryOpen || center !== null;
   useEffect(() => {
     if (needsArtistFont) void import("./fonts-artist.css");
@@ -3651,6 +3723,7 @@ export default function App() {
           key={selectedCreator.id}
           profileId={library.profileId}
           person={selectedCreator}
+          initialCover={initialCover?.creatorId === selectedCreator.id ? initialCover : undefined}
           refreshGroups={creators.refresh}
           groups={creators.directory?.groups ?? []}
           filter={creatorSelection.kind === "people" ? creatorSelection.filter ?? "all" : "all"}
@@ -3673,7 +3746,7 @@ export default function App() {
     }
     return null;
   }, [showCreatorHeader, showUnreadHeader, center, creatorSelection, creators.directory?.groups, creators.refresh, groupWorks,
-    headerCount, library, mediaAccess, selectedCreator, headerSelection]);
+    headerCount, library, mediaAccess, selectedCreator, headerSelection, initialCover]);
   const galleryEmptyContent = useMemo(() => {
     if (unreadView && !emptyStateAction) return false;
     if (
@@ -3765,6 +3838,7 @@ export default function App() {
       <div
         className={`app-shell ${sidebarOpen || browsePanelOpen ? "has-mobile-drawer" : ""} ${selectionMode ? "has-selection" : ""} ${chrome.isAutoMode ? "is-chrome-auto" : ""} ${screening && selected ? "has-review-bar" : ""}`}
         onPointerDown={handleDrawerPointerDown}
+        onPointerMove={handleDrawerPointerMove}
         onPointerUp={handleDrawerPointerUp}
         onPointerCancel={cancelDrawerSwipe}
         onDragStart={(event) => {
@@ -3811,7 +3885,7 @@ export default function App() {
             });
         }}
       >
-        <nav className="poteto-rail" aria-label="Poteto 导航">
+        <nav className="poteto-rail" ref={railRef} aria-label="Poteto 导航">
           <div className="rail-domain">
             <button
               className={center === null && !onlineGalleryOpen ? "rail-button is-active" : "rail-button"}
@@ -3916,6 +3990,7 @@ export default function App() {
               shapes={shapes}
               customShapeWidth={customShapeWidth}
               customShapeHeight={customShapeHeight}
+              supportsPublication={supportsPublication}
               sort={sort}
               sortOrder={sortOrder}
               viewMode={viewMode}
@@ -3955,8 +4030,8 @@ export default function App() {
             />
           </Suspense>
         )}
-        {(sidebarOpen || browsePanelOpen) && (
-          <button className="drawer-scrim" aria-label="关闭菜单" onClick={closeDrawers} />
+        {scrimPresence.mounted && (
+          <button className="drawer-scrim" data-presence={scrimPresence.state} aria-label="关闭菜单" onClick={closeDrawers} />
         )}
         <main
           className="workspace"
@@ -4053,7 +4128,7 @@ export default function App() {
             folder={folder}
             includeSubfolders={includeSubfolders}
             onToggleIncludeSubfolders={setIncludeSubfolders}
-            sort={sort}
+            supportsPublication={supportsPublication} sort={sort}
             sortOrder={sortOrder}
             onSortChange={handleSortFieldChange}
             onSortOrderChange={setSortOrder}
@@ -4134,7 +4209,7 @@ export default function App() {
               <div className="trash-banner-info">
                 <Trash2 size={15} aria-hidden="true" />
                 <span>回收站 · 共 {(library.trashCount ?? items.length).toLocaleString()} 项素材</span>
-                <small>还原或清空前请先关闭 Eagle</small>
+                {library?.engine === "eagle" && <small>还原或清空前请先关闭 Eagle</small>}
               </div>
               <button
                 type="button"
@@ -4183,6 +4258,7 @@ export default function App() {
               showAll={subfolderView}
               onShowAllChange={setShowAllSubfolders}
               folders={subfolderChildren}
+              deferredCovers={library?.deferredCovers}
               onSelect={setFolder}
               mediaAccess={mediaAccess}
               dragActive={internalDrag !== null}
@@ -4220,6 +4296,7 @@ export default function App() {
               onMiddleClickPlugin={handleGalleryMiddleClickPlugin}
               controls={controls}
               keyboardShortcutsBlocked={
+                Boolean(libraryAction || creatorEdit || removal || confirmDialog || contextMenu) ||
                 selectedIndex !== null ||
                 compareAnchor !== null || compareItems !== null ||
                 settingsModalOpen ||
@@ -4352,10 +4429,10 @@ export default function App() {
               />
             </Suspense>
           )}
-          {compareAnchor && (
-            <div className="compare-anchor" role="status">
-              <img src={mediaUrl(compareAnchor.id, compareAnchor.modificationTime, "thumbnail", mediaAccess)} alt="" />
-              <span title={compareAnchor.name}>图 1 · {compareAnchor.name}</span>
+          {compareAnchorPresence.mounted && compareAnchorPresence.value && (
+            <div className="compare-anchor" data-presence={compareAnchorPresence.state} role="status">
+              <img src={mediaUrl(compareAnchorPresence.value.id, compareAnchorPresence.value.modificationTime, "thumbnail", mediaAccess)} alt="" />
+              <span title={compareAnchorPresence.value.name}>图 1 · {compareAnchorPresence.value.name}</span>
               <strong>请选择图 2</strong>
               <button type="button" onClick={() => setCompareAnchor(null)}>取消 <kbd>Esc</kbd></button>
             </div>
@@ -4382,6 +4459,7 @@ export default function App() {
                   change={setGalleryDisplay}
                   mode={viewMode}
                   layout={setViewMode}
+                  supportsPublication={supportsPublication}
                   sort={sort}
                   order={sortOrder}
                   sortBy={handleSortFieldChange}
@@ -4674,7 +4752,7 @@ export default function App() {
                     ].slice(0, 20),
                   );
                 firstPageCache.clear();
-                void loadLibrary(true).then(() => loadPageRef.current(true));
+                void loadLibrary(true).then(() => loadPageRef.current(true)).catch(error => setLoadError(String(error)));
               }}
               onUndo={(receipt) => void toggleCollection(receipt)}
               onEdit={(receipt) => {
@@ -4699,7 +4777,6 @@ export default function App() {
                     notify("error", "error", "请先保存或关闭当前收藏");
                     return;
                   }
-                  setDraft(null);
                   openInspector(receipt.ids);
                 }}
                 records={mediaImport.records}
@@ -4713,11 +4790,11 @@ export default function App() {
               />
             </Suspense>
           )}
-          {draggingFiles && (
-            <div className="import-drop-hint" aria-live="polite">
+          {draggingFilesPresence.mounted && (
+            <div className="import-drop-hint" data-presence={draggingFilesPresence.state} aria-live="polite">
               <strong>{mediaImport.busy ? "请等待当前导入完成" : "松开即可导入"}</strong>
               <span>
-                {selectedFolder?.name ?? "全部素材"} · 保留文件夹层级 · Eagle 离线也可导入
+                {selectedFolder?.name ?? "全部素材"} · 保留文件夹层级{library?.engine === "eagle" && " · Eagle 离线也可导入"}
               </span>
             </div>
           )}
@@ -4725,6 +4802,7 @@ export default function App() {
         {selected && selectedIndex !== null && (
           <Suspense fallback={null}>
             <Lightbox
+              originRect={lightboxOriginRef.current}
               originalsAllowed={originalsAllowed}
               thumbnailWidth={thumbnailWidth}
               thumbnailQuality={galleryDisplay.thumbnailQuality}
@@ -4756,6 +4834,7 @@ export default function App() {
                 setTrashView(false);
                 setCreatorProfile(null);
                 setFolder(folderId);
+                setQuickPreviewMode(false);
                 setSelectedIndex(null);
                 setSidebarOpen(false);
                 setBrowsePanelOpen(false);
@@ -4763,6 +4842,7 @@ export default function App() {
               onRestore={
                 trashView && library?.role === "admin"
                   ? (id) => {
+                      setQuickPreviewMode(false);
                       setSelectedIndex(null);
                       restoreSelected([id]);
                     }
@@ -4778,9 +4858,8 @@ export default function App() {
                 closeDrawers();
               }}
               onSelectTag={(tag) => {
-                const tagQuery = `标签:"${tag}"`;
-                setQuery((current) => (current.trim() ? `${current.trim()} ${tagQuery}` : tagQuery));
-                setSearchError(null);
+                appendTagQuery(tag);
+                setQuickPreviewMode(false);
                 setSelectedIndex(null);
                 closeDrawers();
               }}
@@ -4891,9 +4970,11 @@ export default function App() {
             />
           </Suspense>
         )}
-        {!draft && !onlineGalleryOpen && inspectorOpen && library && (
+        {!draft && !onlineGalleryOpen && inspectorPresence.mounted && library && (
+          <div className="presence-contents" data-presence={inspectorPresence.state} inert={inspectorPresence.exiting || undefined}>
           <Suspense fallback={null}>
             <ItemInspectorPanel
+              key={effectiveInspectorIds.join(",")}
               itemIds={effectiveInspectorIds}
               thumbnailWidth={thumbnailWidth}
               supportsThumbnailVariants={library?.engine === "eagle"}
@@ -4924,9 +5005,7 @@ export default function App() {
                 closeInspector();
               }}
               onSelectTag={(tag) => {
-                const tagQuery = `标签:"${tag}"`;
-                setQuery((current) => (current.trim() ? `${current.trim()} ${tagQuery}` : tagQuery));
-                setSearchError(null);
+                appendTagQuery(tag);
                 closeInspector();
               }}
               record={record}
@@ -4936,17 +5015,17 @@ export default function App() {
               onNotify={(kind, message) => notify(kind === "error" ? "error" : "move", kind, message)}
             />
           </Suspense>
+          </div>
         )}
-        {tagManagerOpen && library && (
+        {tagManagerPresence.mounted && library && (
+          <div className="presence-contents" data-presence={tagManagerPresence.state} inert={tagManagerPresence.exiting || undefined}>
           <Suspense fallback={null}>
             <TagManagerModal
               isAdmin={library.role === "admin"}
               profileId={library.profileId}
               onClose={() => setTagManagerOpen(false)}
               onSelectTag={(tag) => {
-                const tagQuery = tag.includes('"') ? tag : `标签:"${tag}"`;
-                setQuery((current) => (current.trim() ? `${current.trim()} ${tagQuery}` : tagQuery));
-                setSearchError(null);
+                appendTagQuery(tag);
               }}
               onSelectUntagged={() => {
                 setQuery("无:标签");
@@ -4957,10 +5036,13 @@ export default function App() {
               onNotify={(kind, message) => notify(kind === "error" ? "error" : "move", kind, message)}
             />
           </Suspense>
+          </div>
         )}
-        {settingsModalOpen && library && (
+        {settingsPresence.mounted && library && (
+          <div className="presence-contents" data-presence={settingsPresence.state} inert={settingsPresence.exiting || undefined}>
           <Suspense fallback={null}>
             <SettingsModal
+              onSubscribe={canBrowseCreators ? handleCreatorAdd : undefined}
               toolTask={toolSource && toolSource.profileId === library.profileId ? {
                 title: toolSource.title, back: returnToTasks,
                 retry: async () => {
@@ -4974,6 +5056,7 @@ export default function App() {
               } : undefined}
               shareFilter={shareFilter}
               initialSection={settingsInitialSection ?? (needsLibrary && library.role === "admin" ? "index" : "general")}
+              syncProfileName={library.name}
               syncProfileId={canBrowseCreators ? library.profileId : undefined}
               thumbnailWidth={thumbnailWidth}
               thumbnailBackground={thumbnailBackground}
@@ -5022,8 +5105,10 @@ export default function App() {
               }}
             />
           </Suspense>
+          </div>
         )}
-        {setupWizardOpen && setupCenter && library?.role === "admin" && (
+        {wizardPresence.mounted && setupCenter && library?.role === "admin" && (
+          <div className="presence-contents" data-presence={wizardPresence.state} inert={wizardPresence.exiting || undefined}>
           <Suspense fallback={null}>
             <FirstRunWizard
               initialData={setupCenter}
@@ -5040,6 +5125,7 @@ export default function App() {
               onLibraryChanged={handleSettingsLibraryChanged}
             />
           </Suspense>
+          </div>
         )}
         {classifyIds && library?.role === "admin" && (
           <Suspense fallback={null}>
@@ -5105,8 +5191,10 @@ export default function App() {
             />
           </Suspense>
         )}
-        {removal && (
-          <div className="app-dialog-backdrop" onClick={() => setRemoval(null)}>
+        {removalPresence.mounted && removalPresence.value && (() => {
+          const activeRemoval = removalPresence.value;
+          return (
+          <div className="app-dialog-backdrop" data-presence={removalPresence.state} onClick={() => setRemoval(null)}>
             <section
               role="alertdialog"
               aria-modal="true"
@@ -5116,9 +5204,9 @@ export default function App() {
                 if (e.key === "Escape") setRemoval(null);
               }}
             >
-              <h2>删除「{removal.name}」？</h2>
+              <h2>删除「{activeRemoval.name}」？</h2>
               <p>
-                {removal.kind === "folder"
+                {activeRemoval.kind === "folder"
                   ? "仅删除当前分类及子文件夹会保留素材和其他归类。"
                   : "仅移除档案会保留作品。没有其他创作者的作品将归入未归属。"}
                 选择连同素材删除时，共享素材也会移入回收站。
@@ -5128,7 +5216,7 @@ export default function App() {
                   取消
                 </button>
                 <button onClick={() => void removeScope(false)}>
-                  {removal.kind === "folder" ? "仅删除分类" : "仅移除档案"}
+                  {activeRemoval.kind === "folder" ? "仅删除分类" : "仅移除档案"}
                 </button>
                 <button className="is-danger" onClick={() => void removeScope(true)}>
                   连同素材移入回收站…
@@ -5136,7 +5224,8 @@ export default function App() {
               </footer>
             </section>
           </div>
-        )}
+          );
+        })()}
         {confirmDialog && library?.role === "admin" && (
           <Suspense fallback={null}>
             <TrashConfirmDialog
@@ -5173,14 +5262,14 @@ export default function App() {
             <button type="button" disabled={comparison.busy} onClick={comparison.undo}>撤销</button>
             <button type="button" aria-label="关闭提示" onClick={comparison.dismiss}><X size={15} /></button>
           </div>
-        ) : toast && (
-          <div className={`app-toast is-${toast.kind}`} role={toast.kind === "error" ? "alert" : "status"}>
-            {toast.kind === "success" ? (
+        ) : toastPresence.mounted && toastPresence.value && (
+          <div className={`app-toast is-${toastPresence.value.kind}`} data-presence={toastPresence.state} role={toastPresence.value.kind === "error" ? "alert" : "status"}>
+            {toastPresence.value.kind === "success" ? (
               <CheckCircle2 size={16} aria-hidden="true" />
             ) : (
               <AlertTriangle size={16} aria-hidden="true" />
             )}
-            <span>{toast.message}</span>
+            <span>{toastPresence.value.message}</span>
             <button type="button" aria-label="关闭提示" onClick={() => setToast(null)}>
               <X size={15} />
             </button>

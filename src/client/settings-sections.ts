@@ -89,7 +89,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   },
   {
     id: "network", label: "网络与下载", group: "system", adminOnly: true,
-    description: "代理配置、站点连通性诊断、下载并发、请求速率与单文件上限",
+    description: "应用代理、站点连接测试、单文件上限与标签词典下载",
     keywords: ["网络", "下载", "代理", "连接", "诊断", "并发", "速率", "视频", "文件上限", "network"],
   },
   {
@@ -127,7 +127,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   },
   {
     id: "sync", label: "同步", group: "system", adminOnly: true,
-    description: "后台同步、画师头像来源与优先级、下载、限流恢复、环境诊断",
+    description: "规则与调度、画师头像、同步下载并发、重试与维护",
     keywords: ["画师", "头像", "avatar", "Pixiv", "X", "Twitter", "社交媒体", "同步", "进度", "监控", "调度", "下载", "限流", "代理", "诊断", "gallery-dl"],
   },
   {

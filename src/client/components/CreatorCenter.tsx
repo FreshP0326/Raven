@@ -1,13 +1,14 @@
 import { SourceDiagnostics, checkTime, type Diagnostics, type CheckProgress } from "./SourceDiagnostics";
 import { CreatorInbox } from "./CreatorInbox";
-import { isUnsupportedSyncUrl, parseCreatorHomepageUrl, sites, UNSUPPORTED_SYNC_MESSAGE } from "../../server/subscription";
+import { CreatorLookup } from "./CreatorLookup";
+import { sites } from "../../server/subscription";
 import type { CreatorReviews } from "../../server/vault/index";
 import "./subscriptions.css";
 import type { CreatorDirectory, CreatorTaskList, CreatorDiscovery } from "../../server/vault/index";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowLeft, Ellipsis, Info, Link2, Plus, RefreshCw, Search, X } from "lucide-react";
+import { ArrowLeft, Ellipsis, Info, Plus, RefreshCw, Search, X } from "lucide-react";
 import { CreatorMaintenance } from "./CreatorMaintenance";
 import { useCreatorPreview } from "./CreatorPreview";
 import { api } from "../api";
@@ -426,22 +427,14 @@ export function CreatorCenter({
         hadPending.current = true;
         notifySyncActivityChanged();
         if (tab === "convert") setTab("tasks");
-      } else if (action === "create") {
-        const record = await post<{ id: string }>("create", { name: payload.name, topic: payload.topic }, "creators");
-        if (payload.provider && payload.tag) {
-          await post("setSource", {
-            id: record.id,
-            provider: payload.provider,
-            tag: payload.tag,
-            autoSubscribe: payload.autoSubscribe === true,
-          }, "creators");
-        }
+      } else if (action === "create" || action === "addHomepage") {
+        const record = await post<{ id: string }>(action, payload, "creators");
         onSelect(record.id);
         changed.current();
         setAdding(false);
         setLookup("");
         setFound(undefined);
-        setMessage(payload.provider ? "已绑定主页并订阅" : payload.topic ? "已创建独立来源" : "已创建本地档案");
+        setMessage(action === "create" || payload.intent === "archive" ? "已创建本地归档" : "已添加画师并订阅");
         setRefresh((v) => v + 1);
         return;
       } else if (
@@ -726,7 +719,7 @@ export function CreatorCenter({
         outside.current =
           e.target === e.currentTarget &&
           (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom);
-        for (const d of e.currentTarget.querySelectorAll<HTMLDetailsElement>(".sc-menu[open],.skip-menu[open]"))
+        for (const d of e.currentTarget.querySelectorAll<HTMLDetailsElement>(".sc-menu[open],.skip-menu[open],.sc-methods[open]"))
           if (!d.contains(e.target as Node)) d.open = false;
       }}
       onClick={(e) => {
@@ -736,7 +729,7 @@ export function CreatorCenter({
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === "Escape") {
-          const pop = e.currentTarget.querySelector<HTMLDetailsElement>(".sc-menu[open],.skip-menu[open]");
+          const pop = e.currentTarget.querySelector<HTMLDetailsElement>(".sc-menu[open],.skip-menu[open],.sc-methods[open]");
           if (pop) {
             e.preventDefault();
             pop.open = false;
@@ -837,74 +830,23 @@ export function CreatorCenter({
           <>
             {adding && (
               <div className="sc-add">
-                <form
-                  className="sc-tools"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!busy && lookup.trim()) {
-                      setFound(undefined);
-                      void run("lookup", { name: lookup.trim() });
-                    }
+                <CreatorLookup
+                  input={input}
+                  value={lookup}
+                  profileId={profileId}
+                  busy={busy}
+                  onChange={(value) => {
+                    setLookup(value);
+                    setFound(undefined);
+                    setMessage("");
                   }}
-                >
-                  <label className="sc-lookup">
-                    <Link2 size={16} />
-                    <input
-                      ref={input}
-                      disabled={busy}
-                      aria-label="画师名称或主页"
-                      value={lookup}
-                      onChange={(e) => {
-                        setLookup(e.target.value);
-                        setFound(undefined);
-                        setMessage("");
-                      }}
-                      placeholder="粘贴创作者主页链接（Pixiv/X/Misskey/Mastodon/Bluesky/Bilibili/Danbooru）或输入名称"
-                    />
-                  </label>
-                  <button className="sc-primary" disabled={busy || !lookup.trim()}>
-                    查找画师
-                  </button>
-                </form>
-                <div className="sc-tools">
-                  {(() => {
-                    const trimmed = lookup.trim();
-                    const unsupported = isUnsupportedSyncUrl(trimmed);
-                    const homepage = !unsupported ? parseCreatorHomepageUrl(trimmed) : null;
-                    return <>
-                      {homepage && (
-                        <button
-                          className="sc-primary"
-                          disabled={busy}
-                          onClick={() => void run("create", {
-                            name: homepage.label,
-                            provider: homepage.provider,
-                            tag: homepage.tag,
-                            autoSubscribe: true,
-                          })}
-                        >
-                          按 {sites[homepage.provider]} 主页添加并订阅
-                        </button>
-                      )}
-                      {unsupported && <small role="alert">{UNSUPPORTED_SYNC_MESSAGE}</small>}
-                    </>;
-                  })()}
-                  <button
-                    className="sc-link"
-                    disabled={busy || !lookup.trim()}
-                    onClick={() => void run("create", { name: lookup.trim() })}
-                  >
-                    仅建本地档案
-                  </button>
-                  <button
-                    className="sc-link"
-                    disabled={busy || !lookup.trim()}
-                    onClick={() => void run("create", { name: lookup.trim(), topic: true })}
-                  >
-                    创建独立来源
-                  </button>
-                  <small>粘贴主页链接可直接添加并订阅，或通过 Danbooru 自动匹配其他站点</small>
-                </div>
+                  onSearch={() => {
+                    setFound(undefined);
+                    void run("lookup", { name: lookup.trim() });
+                  }}
+                  onArchive={() => void run("create", { name: lookup.trim() })}
+                  onAdd={(choice) => void run("addHomepage", { homepage: lookup.trim(), ...choice })}
+                />
                 {found && (
                   <>
                     {candidateRows}

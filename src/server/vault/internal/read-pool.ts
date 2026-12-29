@@ -4,15 +4,19 @@ import { cpus } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
+import { findKnownSyncItems } from "./creator-sync.js";
+import { taskActivity, type LiveSync } from "./creator-tasks.js";
 import { parseSocialAvatarUrl } from "../../avatar-sites.js";
 import type { RgbTuple } from "../color-core.js";
 import type { ColorScanEngine } from "./color-scan-worker.js";
 import {
+  creatorSortStats,
   computeCreatorUsage,
   creatorDetail,
   creatorPreviews,
   listCreators,
-  readCreatorAvatarBlobFromDb,
+  listCreatorsSummary,
+  readCreatorAvatarBlobBytesFromDb,
   resolveCreatorAvatarFromDb,
 } from "./creators.js";
 import type { DbConnectionRegistry } from "./db-registry.js";
@@ -51,7 +55,7 @@ export interface VaultSearchQuery {
   isDeleted?: boolean;
   updatedAfter?: number;
   updatedBefore?: number;
-  sort?: "updated" | "btime" | "name" | "size" | "rating" | "ext" | "random";
+  sort?: "updated" | "btime" | "published" | "name" | "size" | "rating" | "ext" | "random";
   sortOrder?: "asc" | "desc";
   randomSeed?: number;
   cursor?: string | null;
@@ -337,10 +341,14 @@ export class VaultReadPool {
         releaseQueryIndex,
         folderSql,
         listCreators,
+        listCreatorsSummary,
+        creatorSortStats,
         computeCreatorUsage,
         creatorPreviews,
         creatorDetail,
-        readCreatorAvatarBlobFromDb,
+        findKnownSyncItems,
+        taskActivity,
+        readCreatorAvatarBlobBytesFromDb,
         resolveCreatorAvatarFromDb,
         parseSocialAvatarUrl,
         resolveMediaAccess,
@@ -356,7 +364,8 @@ export class VaultReadPool {
     const entry = resolveWorkerEntryPath();
     let stderr = "";
 
-    const child = spawn(process.execPath, [entry, this.dbPath, this.opts?.indexPath ?? ""], {
+    const loader = entry.endsWith(".ts") ? ["--import", "tsx"] : [];
+    const child = spawn(process.execPath, [...loader, entry, this.dbPath, this.opts?.indexPath ?? ""], {
       windowsHide: true,
       serialization: "advanced",
       env: {
@@ -542,8 +551,8 @@ export class VaultReadPool {
       });
     }
     // Start a second reader only when a request would otherwise wait.
-    const background = ["getFolderTree", "statsBaseline", "listTags", "refreshIndex", "getShapeCounts",
-      "scanAnchor", "listPendingPhashItems", "getCachedPhashes", "listCatalogPage", "computeCreatorUsage"].includes(op);
+    const background = ["findKnownSyncItems", "creatorActivity", "getFolderTree", "getFolderCovers", "statsBaseline", "listTags", "refreshIndex", "getShapeCounts",
+      "scanAnchor", "listPendingPhashItems", "getCachedPhashes", "listCatalogPage", "computeCreatorUsage", "creatorSortStats", "pendingCreatorOriginals"].includes(op);
     const readers = this.opts?.indexPath ? this.slots.slice(0, -1) : this.slots;
     const candidates = target ? [target] : op === "refreshIndex" ? this.slots.slice(-1)
       : readers;
@@ -687,12 +696,37 @@ export class VaultReadPool {
     return result;
   }
 
+  findKnownSyncItems(creatorId: string, keys: readonly string[], md5s: readonly string[], full: boolean) {
+    return this.dispatch<ReturnType<typeof findKnownSyncItems>>("findKnownSyncItems", { creatorId, keys, md5s, full }, 120_000);
+  }
+
+  creatorActivity(since: number, live?: LiveSync) {
+    return this.dispatch<ReturnType<typeof taskActivity>>("creatorActivity", { since, live }, 30_000);
+  }
+
   creatorDetail(creatorId: string) {
-    return this.dispatch<ReturnType<typeof import("./creators.js").creatorDetail>>("creatorDetail", { creatorId }, 60_000);
+    return this.dispatch<{
+      detail: ReturnType<typeof creatorDetail>;
+      cover?: Pick<VaultAssetSummary, "uid" | "ext" | "name" | "content_hash" | "size"> | null;
+    }>("creatorDetail", { creatorId }, 60_000);
   }
 
   listCreators(timeoutMs = 30_000) {
     return this.dispatch<ReturnType<typeof import("./creators.js").listCreators>>("listCreators", {}, timeoutMs);
+  }
+
+  creatorSortStats() {
+    return this.dispatch<ReturnType<typeof creatorSortStats>>("creatorSortStats", {}, 30_000);
+  }
+
+  listCreatorsSummary() {
+    return this.dispatch<ReturnType<typeof listCreatorsSummary>>("listCreatorsSummary", {}, 30_000);
+  }
+
+  pendingCreatorOriginals(id: string) {
+    return this.dispatch<Array<{ uid: string; id: number; blob: number; hash: string }>>(
+      "pendingCreatorOriginals", { id }, 60_000,
+    );
   }
 
   computeCreatorUsage(timeoutMs = 180_000) {
@@ -703,22 +737,24 @@ export class VaultReadPool {
     return this.dispatch<Record<string, import("./creators.js").CreatorPreview[]>>("creatorPreviews", { creatorIds }, 30_000);
   }
 
-  readCreatorAvatarBlob(hash: string) {
-    return this.dispatch<ReturnType<typeof import("./creator-avatars.js").readCreatorAvatarBlob>>("readCreatorAvatarBlob", { hash }, 15_000);
+  readCreatorAvatarBlobBytes(hash: string) {
+    return this.dispatch<ReturnType<typeof readCreatorAvatarBlobBytesFromDb>>("readCreatorAvatarBlobBytes", { hash }, 15_000);
   }
 
-  async getFolderTree(): Promise<Array<Record<string, unknown>>> {
-    return this.dispatch("getFolderTree", {}, this.opts?.defaultTimeoutMs ?? 60_000);
+  async getFolderTree(mode: "full" | "structure" = "full"): Promise<Array<Record<string, unknown>>> {
+    return this.dispatch("getFolderTree", mode, this.opts?.defaultTimeoutMs ?? 60_000);
   }
 
-  async resolveMediaAccess(req: {
-    assetUid: string;
-    shareTokenHash?: string;
-    rootFolderUid?: string | null;
-    allowDeleted?: boolean;
-    now: number;
-  }): Promise<{ allowed: boolean; statusCode?: number; allowOriginalDownload?: boolean; asset?: Record<string, unknown> }> {
+  getFolderCovers(ids: string[], root: string | null): Promise<Array<{ uid: string; cover: string | null }>> {
+    return this.dispatch("getFolderCovers", { ids, root });
+  }
+
+  resolveMediaAccess(req: Parameters<typeof resolveMediaAccess>[1]): Promise<ReturnType<typeof resolveMediaAccess>> {
     return this.dispatch("resolveMediaAccess", req);
+  }
+
+  countTaggedItems(): Promise<number> {
+    return this.dispatch("countTaggedItems", {}, 30_000);
   }
 
   async listTags(timeoutMs?: number): Promise<Array<{ id: number; name: string; count: number }>> {

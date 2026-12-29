@@ -290,7 +290,6 @@ export async function updateItemMetadata(
   });
 }
 
-/** Batch-update tags, rating, annotation, or sourceUrl across multiple items. */
 export async function batchUpdateItemsMetadata(params: {
   itemIds: string[];
   profileId: string;
@@ -346,7 +345,6 @@ export async function createTagGroup(
   });
 }
 
-/** Update a tag group's name, tags, or color. */
 export async function updateTagGroup(
   id: string,
   params: { name?: string; tags?: string[]; color?: string | null },
@@ -368,7 +366,6 @@ export async function deleteTagGroup(id: string, profileId: string): Promise<{ o
   });
 }
 
-// ── Region Annotations ──────────────────────────────────────────
 
 export async function fetchRegionAnnotations(itemId: string, signal?: AbortSignal): Promise<RegionAnnotation[]> {
   const result = await api<{ annotations: RegionAnnotation[] }>(`/api/items/${encodeURIComponent(itemId)}/annotations`, { signal });
@@ -410,7 +407,6 @@ export async function deleteRegionAnnotation(itemId: string, annotationId: strin
   });
 }
 
-// ── Timeline Bookmarks ──────────────────────────────────────────
 
 export async function fetchTimelineBookmarks(itemId: string, signal?: AbortSignal): Promise<TimelineBookmark[]> {
   const result = await api<{ bookmarks: TimelineBookmark[] }>(`/api/items/${encodeURIComponent(itemId)}/timeline-bookmarks`, { signal });
@@ -491,7 +487,7 @@ export async function waitForLibraryRestart(profileId: string): Promise<void> {
   while (Date.now() < deadline) {
     await new Promise((resolve) => window.setTimeout(resolve, 700));
     try {
-      const active = await api<LibraryResponse>("/api/library?fresh=1", { cache: "no-store" });
+      const active = await api<LibraryResponse>("/api/library?fresh=1&covers=defer", { cache: "no-store" });
       if (active.profileId === profileId) {
         window.location.reload();
         return;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Search, Tag, X } from "lucide-react";
+import { Tag, X } from "lucide-react";
 import { api } from "../api";
 import type { TagsOverviewResponse } from "../types";
 import type { TagMatch } from "../../server/gallery-tag-dictionary";
@@ -26,7 +26,7 @@ function useMatches(source: OnlineGallerySource | "dictionary", q: string): Resu
     }, source === "dictionary" ? 60 : 250);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [key, q, source]);
-  return result?.key === key ? result.rows : "loading";
+  return !q ? [] : result?.key === key ? result.rows : "loading";
 }
 
 interface Props {
@@ -99,8 +99,7 @@ export function GalleryTagInput({ source, label, query, onChange, fuzzy = false,
   const pending = (suggestions.local && library === "loading") || dictionary === "loading" || online === "loading";
   return <>
     <span className="online-gallery-query">
-      <Search size={15} />
-      <input ref={input} aria-label="关键词或标签" placeholder="关键词 / 标签" autoComplete="off"
+      <input ref={input} aria-label="关键词或标签" placeholder="关键词 / 标签…" autoComplete="off"
         role="combobox" aria-autocomplete="list" aria-expanded={!!q}
         aria-controls={q ? "gallery-tag-list" : undefined}
         aria-activedescendant={q && index >= 0 ? "gallery-tag-" + index : undefined}

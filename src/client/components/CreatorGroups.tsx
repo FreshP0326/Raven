@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Grid2X2, Plus, Settings, X } from "lucide-react";
+import { sortLabels, type CreatorOrder, type SortField } from "../creator-order";
+import { ArrowDown, ArrowUp, ArrowDownWideNarrow, ArrowUpNarrowWide, Check, Plus, Settings, X } from "lucide-react";
 import type { MediaAccess } from "../types";
 import type { CreatorDirectory } from "../../server/vault/index";
 import { creatorAction } from "../menu-actions";
@@ -23,7 +24,8 @@ type Sidebar = Common & {
   deleted: (id: string) => void;
 };
 
-function GroupPanel({ anchor, close, children, side }: {
+function GroupPanel({ anchor, close, children, side, sort }: {
+  sort?: boolean;
   anchor: RefObject<HTMLElement | null>; close: () => void; children: React.ReactNode; side: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -74,7 +76,7 @@ function GroupPanel({ anchor, close, children, side }: {
       document.removeEventListener("keydown", escape, true);
     };
   }, [anchor, close]);
-  return createPortal(<div ref={panel} className="cg cg-panel" role="dialog" aria-label={side ? "筛选分组" : "设置所属分组"}>
+  return createPortal(<div ref={panel} className={sort ? "cg cg-panel creator-sort" : "cg cg-panel"} role="dialog" aria-label={sort ? "创作者排序" : side ? "筛选分组" : "设置所属分组"}>
     {children}
   </div>, document.body);
 }
@@ -136,40 +138,58 @@ function GroupPicker({ profileId, groups, refresh, selected, toggle, memberId, s
   </>;
 }
 
-export function CreatorGroupBar(props: Sidebar) {
+type SortProps = { order: CreatorOrder; onOrder: (patch: Partial<CreatorOrder>) => void };
+
+function CreatorSortMenu({ order, onOrder }: SortProps) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLDivElement>(null);
+  const Icon = order.descending ? ArrowDownWideNarrow : ArrowUpNarrowWide;
+  const title = "创作者排序 · " + sortLabels[order.field] + (order.descending ? "降序" : "升序");
+  return <div ref={anchor} className="creator-sort-anchor">
+    <button type="button" className="cg-manage" aria-label="创作者排序" title={title}
+      aria-expanded={open} onClick={() => setOpen(!open)}><Icon size={17}/></button>
+    {open && <GroupPanel anchor={anchor} close={() => setOpen(false)} side={false} sort>
+      {(Object.keys(sortLabels) as SortField[]).map(field =>
+        <button key={field} aria-pressed={order.field === field}
+          onClick={() => { if (order.field !== field) onOrder({ field, descending: field !== "name" }); }}>
+          <Check size={15} visibility={order.field === field ? "visible" : "hidden"}/>{sortLabels[field]}
+        </button>)}
+      <hr/>
+      <button aria-pressed={!order.descending} onClick={() => onOrder({ descending: false })}><ArrowUp size={15}/>升序</button>
+      <button aria-pressed={order.descending} onClick={() => onOrder({ descending: true })}><ArrowDown size={15}/>降序</button>
+      <hr/>
+      <label><input type="checkbox" checked={order.favorites} onChange={e => onOrder({ favorites: e.target.checked })}/>收藏优先</label>
+      <label><input type="checkbox" checked={order.subscriptions} onChange={e => onOrder({ subscriptions: e.target.checked })}/>订阅优先</label>
+    </GroupPanel>}
+  </div>;
+}
+
+export function CreatorGroupBar(props: Sidebar & SortProps) {
   const { groups, filter, change, count } = props;
   const [open, setOpen] = useState(false);
   const [managing, setManaging] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
-  const measure = useRef<HTMLSpanElement>(null);
-  const [compact, setCompact] = useState(false);
   const names = filter.ids.map(id => groups.find(g => g.id === id)?.name).filter(Boolean);
-  const label = filter.ungrouped ? "未分组" : names.join(" + ") || "全部";
+  const label = filter.ungrouped ? "未分组" : names.join(" + ") || "全部分组";
   const active = filter.ungrouped || !!names.length;
-  useLayoutEffect(() => {
-    const el = measure.current!;
-    const resize = () => setCompact(el.scrollWidth > el.clientWidth);
-    resize();
-    const observer = new ResizeObserver(resize);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [label]);
+  const formattedCount = count.toLocaleString("zh-CN");
   function manage() { setOpen(false); setManaging(true); }
   return <div className="cg cg-bar">
     <div ref={anchor} className="cg-pill" data-active={active}>
-      <button aria-expanded={open} aria-label={"分组: " + label} title={"分组: " + label} onClick={() => setOpen(!open)}>
-        <Grid2X2 size={13}/>
-        <span className="cg-caption">
-          <span aria-hidden ref={measure}><span>分组: </span>{label}</span>
-          <span><span>分组: </span>{compact && names.length > 1 ? names[0] : label}</span>
-          {compact && names.length > 1 && <small>+{names.length - 1}</small>}
-        </span>
-        <ChevronDown size={13}/>
+      <button className="cg-trigger" aria-expanded={open} aria-label={label + "，" + formattedCount + " 位创作者"}
+        title={label} onClick={() => setOpen(!open)}>
+        <span className="cg-caption">{label}</span>
       </button>
-      {active && <button className="cg-clear" aria-label="清空分组筛选" onClick={() => change({...filter, ids: [], ungrouped: false})}><X size={13}/></button>}
+      <span className="cg-info">
+        <small>{formattedCount}</small>
+        {active && <button className="cg-clear" aria-label="清空分组筛选" onClick={() => {
+          change({...filter, ids: [], ungrouped: false});
+          anchor.current?.querySelector("button")?.focus({ preventScroll: true });
+        }}><X size={13}/></button>}
+      </span>
     </div>
-    <small>{count}人</small>
-    <button title="管理分组与批量整理" aria-label="管理分组与批量整理" onClick={manage}><Settings size={15}/></button>
+    <CreatorSortMenu order={props.order} onOrder={props.onOrder}/>
+    <button className="cg-manage" title="管理分组与批量整理" aria-label="管理分组与批量整理" onClick={manage}><Settings size={19}/></button>
     {open && <GroupPanel anchor={anchor} close={() => setOpen(false)} side>
       <GroupPicker {...props} sidebar={{...props, context: (g,x,y) => { setOpen(false); props.context?.(g,x,y); }}}
         selected={filter.ids} manage={manage} toggle={(id, checked) => change({...filter, ungrouped: false,

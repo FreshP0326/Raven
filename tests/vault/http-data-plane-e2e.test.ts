@@ -1,11 +1,11 @@
+import { makeTempDir } from "../temp-directory.js";
 import { vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import cookie from "@fastify/cookie";
 import Fastify, { type FastifyInstance } from "fastify";
 import sharp from "sharp";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { CreatorSync } from "../../src/server/creator-sync.js";
 import { mediaUrl } from "../../src/client/media.js";
 import { LibraryEngineManager } from "../../src/server/library-engine-manager.js";
@@ -37,13 +37,6 @@ async function waitForTrashJob(
   }
 }
 
-const tempDirs: string[] = [];
-function makeTempDir(prefix: string): string {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(d);
-  return d;
-}
-
 function createMockEagleDir(dir: string): void {
   mkdirSync(join(dir, "images"), { recursive: true });
   writeFileSync(join(dir, "metadata.json"), JSON.stringify({ folders: [] }));
@@ -61,13 +54,6 @@ function createTestAuth(app: ReturnType<typeof Fastify>, dataDirectory: string) 
     setAuthCookie: routes.setCookie,
   };
 }
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const d = tempDirs.pop()!;
-    rmSync(d, { recursive: true, force: true });
-  }
-});
 
 describe("End-to-End Vault-V1 Fastify HTTP Data-Plane, Frontend Contract & Dual-Engine Switch", () => {
   it("serves 100% frontend-contract-aligned /api/health, /api/library, /api/bootstrap, /api/items, shapes, suggestions, region annotations, admin aliases, /media/*, shares & Safe-Eject-first switch", async () => {
@@ -232,6 +218,11 @@ describe("End-to-End Vault-V1 Fastify HTTP Data-Plane, Frontend Contract & Dual-
         app.inject({ method: "POST", url: creatorsUrl, headers: adminHeaders, payload: { profileId: vaultProfile.id, action, ...data } });
       const creatorGet = (url: string) => app.inject({ method: "GET", url, headers: adminHeaders });
       expect((await creatorPost("create", { profileId: "stale", name: "wrong" })).statusCode).toBe(409);
+      expect((await creatorPost("publicationStart", { profileId: "stale" })).statusCode).toBe(409);
+      expect((await creatorPost("publicationStart")).json().state).toBe("running");
+      await vi.waitFor(async () => {
+        expect((await creatorPost("publicationStatus")).json()).toMatchObject({ state: "completed", checked: 2, updated: 0 });
+      });
       const listUrl = creatorsUrl + "?profileId=" + vaultProfile.id;
       expect((await creatorGet(listUrl)).json().creators).toEqual([]);
       const prints = (await creatorPost("create", { name: "Prints" })).json().id;
@@ -325,6 +316,19 @@ describe("End-to-End Vault-V1 Fastify HTTP Data-Plane, Frontend Contract & Dual-
       expect(libJson.folders.find((folder) => folder.id === privateFolderId)?.coverItemId).toBe(asset2Uid);
       expect(libJson.index.indexed).toBe(2);
       expect(libJson.mediaAccess?.token).toBeTruthy();
+
+      const structure = await app.inject({ url: "/api/library?covers=defer", headers: { cookie: adminCookie } });
+      expect(structure.json()).toMatchObject({
+        deferredCovers: true,
+        folders: libJson.folders.map(({ id, path, itemCount, totalCount }) => ({ id, path, itemCount, totalCount })),
+      });
+      expect(structure.json().folders.every((folder: { coverItemId?: string }) => !folder.coverItemId)).toBe(true);
+      const coverUrl = `/api/folder-covers?id=${sharedFolderId}&id=${privateFolderId}`;
+      const covers = await app.inject({ url: coverUrl, headers: { cookie: adminCookie } });
+      expect(covers.json()).toEqual(expect.arrayContaining([
+        { uid: sharedFolderId, cover: asset1Uid }, { uid: privateFolderId, cover: asset2Uid },
+      ]));
+      expect((await app.inject({ url: "/api/folder-covers", headers: { cookie: adminCookie } })).statusCode).toBe(400);
 
       const foldersBoot = await app.inject({ url: "/api/bootstrap?limit=1", headers: { cookie: adminCookie } });
       expect(foldersBoot.statusCode).toBe(200);
@@ -427,7 +431,6 @@ describe("End-to-End Vault-V1 Fastify HTTP Data-Plane, Frontend Contract & Dual-
       const tagsRes = await app.inject({ method: "GET", url: "/api/tags", headers: { cookie: adminCookie } });
       expect(tagsRes.statusCode).toBe(200);
       expect((tagsRes.json() as { tags: Array<{ tag: string; count: number }> }).tags.map((t) => t.tag)).toContain("hero");
-
 
       const annotationsUrl = `/api/admin/items/${asset1Uid}/annotations`;
       const readRegions = async () => (await creatorGet(`/api/items/${asset1Uid}/annotations`)).json().annotations;
@@ -575,6 +578,8 @@ describe("End-to-End Vault-V1 Fastify HTTP Data-Plane, Frontend Contract & Dual-
       expect(shareLogin.statusCode).toBe(200);
       const shareCookie = shareLogin.headers["set-cookie"] as string;
       expect(shareCookie).toContain("raven_share_session=");
+      const scopedCovers = await app.inject({ url: coverUrl, headers: { cookie: shareCookie } });
+      expect(scopedCovers.json()).toEqual([{ uid: sharedFolderId, cover: asset1Uid }]);
       const shareSessions = await app.inject({ method: "GET", url: "/api/auth/sessions", headers: { cookie: shareCookie } });
       expect(shareSessions.statusCode).toBe(403);
       const adminStillActive = await app.inject({ method: "GET", url: "/api/health", headers: { cookie: adminCookie } });

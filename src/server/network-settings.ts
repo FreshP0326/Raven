@@ -99,10 +99,6 @@ export function clearSystemProxyCache(): void {
   systemProxyCache = null;
 }
 
-export function clearWindowsProxyCache(): void {
-  clearSystemProxyCache();
-}
-
 function isValidPort(raw: string | undefined): number | null {
   if (!raw) return null;
   const port = Number(raw.trim());
@@ -454,7 +450,7 @@ export async function saveNetworkSettings(dataDir: string, value: unknown): Prom
   await writeFile(temporary, JSON.stringify(settings, null, 2), { mode: 0o600 });
   await rename(temporary, path);
   settingsCache.delete(dataDir);
-  clearWindowsProxyCache();
+  clearSystemProxyCache();
   if (settings.proxyMode === "manual" && settings.proxyUrl) {
     getPooledDispatcher(settings.proxyUrl);
   }

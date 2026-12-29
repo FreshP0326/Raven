@@ -74,10 +74,11 @@ function makePerson(overrides: Partial<CreatorDirectory["creators"][number]> = {
   };
 }
 
-function setRangeValue(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-  setter?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+function dragCover(wrap: HTMLElement, deltaY: number) {
+  wrap.setPointerCapture = vi.fn();
+  for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+    wrap.dispatchEvent(new MouseEvent(type, { bubbles: true, clientY: type === "pointerdown" ? 0 : deltaY }));
+  }
 }
 
 function flushPromises() {
@@ -124,7 +125,7 @@ describe("creator cover metrics", () => {
 });
 
 describe("CreatorArtworkPicker banner framing", () => {
-  it("matches coverMetrics aspect ratio, proportional avatar overlay, and reports slider changes", async () => {
+  it("matches coverMetrics aspect ratio, proportional avatar overlay, and reports drag changes", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ items: [], nextCursor: null, mediaAccess: null }), {
       headers: { "content-type": "application/json" },
@@ -154,7 +155,6 @@ describe("CreatorArtworkPicker banner framing", () => {
       const sample = host.querySelector<HTMLImageElement>(".cover-sample");
       const wrap = host.querySelector<HTMLDivElement>(".cover-preview-wrap");
       const overlay = host.querySelector<HTMLImageElement>(".cover-avatar-overlay");
-      const range = host.querySelector<HTMLInputElement>('input[type="range"]');
 
       expect(sample).not.toBeNull();
       expect(Number(sample!.style.aspectRatio)).toBeCloseTo(metrics.aspectRatio, 5);
@@ -163,10 +163,10 @@ describe("CreatorArtworkPicker banner framing", () => {
       expect([expectedOverlay.top, reducedTop]).toContain(overlay?.style.top);
       expect(overlay?.style.width).toBe(expectedOverlay.width);
       expect(wrap?.style.marginBottom).toBe(expectedOverlay.marginBottom);
-      expect(range).not.toBeNull();
+      expect(wrap).not.toBeNull();
 
       await act(async () => {
-        setRangeValue(range!, "72");
+        dragCover(wrap!, 30);
       });
 
       expect(sample!.style.objectPosition).toBe("center 72%");
@@ -180,7 +180,7 @@ describe("CreatorArtworkPicker banner framing", () => {
 });
 
 describe("CreatorProfile banner framing integration", () => {
-  it("tracks live cover aspect ratio on resize, live-previews slider changes, and reverts on cancel", async () => {
+  it("tracks live cover aspect ratio on resize, live-previews drag changes, and reverts on cancel", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const detail = makeDetail({ bannerPosition: 47 });
     const person = makePerson({ provider: null });
@@ -270,6 +270,15 @@ describe("CreatorProfile banner framing integration", () => {
       const editButton = host.querySelector<HTMLButtonElement>(".creator-cover-edit");
       expect(cover).not.toBeNull();
       expect(editButton).not.toBeNull();
+      const thumbnail = cover!.querySelector('img[src*="/thumbnail"]');
+      expect(cover!.querySelector('img[src*="/preview"]')).toBeNull();
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 550)); });
+      const preview = cover!.querySelector<HTMLImageElement>('img[src*="/preview"]');
+      expect(thumbnail).not.toBeNull();
+      expect(preview!.style.visibility).toBe("hidden");
+      await act(async () => { preview!.dispatchEvent(new Event("load")); });
+      expect(cover!.contains(thumbnail)).toBe(false);
+      expect(preview!.style.visibility).toBe("visible");
       expect(cover!.style.objectPosition).toBe("center 47%");
 
       await act(async () => {
@@ -288,9 +297,9 @@ describe("CreatorProfile banner framing integration", () => {
       });
       expect(Number(sample!.style.aspectRatio)).toBeCloseTo(1160 / 162.4, 4);
 
-      const range = host.querySelector<HTMLInputElement>('input[type="range"]');
+      const wrap = host.querySelector<HTMLDivElement>(".cover-preview-wrap");
       await act(async () => {
-        setRangeValue(range!, "80");
+        dragCover(wrap!, 40);
       });
       expect(cover!.style.objectPosition).toBe("center 80%");
 

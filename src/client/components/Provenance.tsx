@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Copy, Info } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy, Info } from "lucide-react";
+import { useTransientFlag } from "../motion";
 import { emptySourceProvenance, validSource, type SourceProvenance } from "../../server/source-provenance";
 import type { ItemDetails } from "../types";
 import { ArtworkSources } from "./ArtworkSources";
@@ -36,6 +37,7 @@ export function SourceCard({item, admin, saving, save, notify}: Single) {
   const filled = Object.values(values).some(Boolean) || Boolean(item.sourceKeys?.length);
   const [open, setOpen] = useState(filled);
   const [editing, setEditing] = useState(false);
+  const [copied, flashCopied] = useTransientFlag(1500);
   const site = platform(values.sourceUrl);
   const label = values.sourceType || site;
   const date = values.collectedAt || importDate(item);
@@ -44,6 +46,7 @@ export function SourceCard({item, admin, saving, save, notify}: Single) {
   async function copy() {
     try {
       await navigator.clipboard.writeText(values.sourceUrl);
+      flashCopied();
       notify("success", "已复制来源链接");
     } catch { notify("error", "无法访问剪贴板，请右键复制链接"); }
   }
@@ -67,7 +70,7 @@ export function SourceCard({item, admin, saving, save, notify}: Single) {
         <dt>作者 / 创作者</dt><dd>{values.author || "—"}</dd>
         <dt>来源页面</dt><dd className="rights-link">{site ? <>
           <a href={values.sourceUrl} target="_blank" rel="noopener noreferrer">{label} · 查看原帖 ↗</a>
-          <button type="button" aria-label="复制来源链接" title="复制来源链接" onClick={copy}><Copy size={14}/></button>
+          <button type="button" aria-label={copied ? "已复制来源链接" : "复制来源链接"} title={copied ? "已复制" : "复制来源链接"} onClick={copy}>{copied ? <Check size={14}/> : <Copy size={14}/>}</button>
         </> : values.sourceUrl || label || "—"}</dd>
         <dt>许可范围</dt><dd>{values.license ? <span className={"rights-pill " + tone}>{values.license}</span> : "—"}</dd>
         <dt>使用限制</dt><dd>{values.restrictions || "—"}</dd>

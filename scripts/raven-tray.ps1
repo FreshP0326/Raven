@@ -16,10 +16,6 @@ $stdoutPath = Join-Path $dataDirectory "server.stdout.log"
 $stderrPath = Join-Path $dataDirectory "server.stderr.log"
 $envPath = Join-Path $projectRoot ".env"
 
-if (-not (Test-Path -LiteralPath $dataDirectory)) {
-  New-Item -ItemType Directory -Path $dataDirectory | Out-Null
-}
-
 function Get-DotEnvValue {
   param([Parameter(Mandatory)][string]$Name)
   if (-not (Test-Path -LiteralPath $envPath)) { return $null }
@@ -56,6 +52,8 @@ function Sync-PortFromDotEnv {
 
 Sync-PortFromDotEnv
 
+New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
+
 $createdNew = $false
 $mutex = [System.Threading.Mutex]::new($true, "Local\RavenTray", [ref]$createdNew)
 if (-not $createdNew) {
@@ -63,7 +61,7 @@ if (-not $createdNew) {
   $serverPid = Get-Content -LiteralPath $pidPath -ErrorAction SilentlyContinue
   $server = if ($serverPid -match '^\d+$') { Get-Process -Id $serverPid -ErrorAction SilentlyContinue }
   $inputs = Get-Item -LiteralPath "$projectRoot\dist-server\index.js", "$projectRoot\dist-client\index.html", $envPath -ErrorAction SilentlyContinue
-  if (-not $server -or ($inputs | Where-Object { $_.LastWriteTimeUtc -gt $server.StartTime.ToUniversalTime() })) {
+  if ($server -and ($inputs | Where-Object { $_.LastWriteTimeUtc -gt $server.StartTime.ToUniversalTime() })) {
     Set-Content -LiteralPath $restartRequestPath -Value ([DateTimeOffset]::Now.ToUnixTimeMilliseconds()) -Encoding ascii
   }
   Start-Process -FilePath $(if ($publicUrl) { $publicUrl } else { $localUrl })
@@ -374,6 +372,7 @@ $monitor.add_Tick({
       }
     } elseif (Test-Path -LiteralPath $restartRequestPath) {
       Remove-Item -LiteralPath $restartRequestPath -Force -ErrorAction SilentlyContinue
+      if (-not $script:serviceManaged) { return }
       try {
         Start-ViewerService
         $notifyIcon.ShowBalloonTip(1500, "Raven", "新版本已应用，服务正在启动", [System.Windows.Forms.ToolTipIcon]::Info)

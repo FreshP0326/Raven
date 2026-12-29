@@ -1,3 +1,4 @@
+import { readCreatorAvatarBlobFromDb as readCreatorAvatarBlob, resolveCreatorAvatarFromDb as resolveCreatorAvatar, resolveAllCreatorAvatarsFromDb as resolveAllCreatorAvatars } from "../../src/server/vault/internal/creators.js";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,9 +21,6 @@ import { registerVaultHttpServer } from "../../src/server/vault-http-adapter.js"
 import {
   creatorAvatarState,
   creatorIdsForAvatarBackfill,
-  readCreatorAvatarBlob,
-  resolveAllCreatorAvatars,
-  resolveCreatorAvatar,
   saveCreatorAvatarLinks,
   saveCreatorAvatarResult,
   selectCreatorAvatar,

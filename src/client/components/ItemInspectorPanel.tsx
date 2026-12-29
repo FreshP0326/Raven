@@ -246,7 +246,7 @@ export function ItemInspectorPanel({
         {!isEmpty && onMove && <button className="inspector-mini-save" type="button" onClick={onMove}>移动到文件夹…</button>}
         {!isBatch && singleId && (
           <>
-            {loading && <div className="lightbox-info-loading"><LoaderCircle size={18} /><span>正在读取元信息</span></div>}
+            {loading && <div className="lightbox-info-loading"><LoaderCircle size={18} className="spin" /><span>正在读取元信息</span></div>}
             {loadError && (
               <div className="lightbox-info-error">
                 <span>{loadError}</span>

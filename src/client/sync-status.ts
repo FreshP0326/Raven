@@ -105,37 +105,21 @@ export function deriveIndexSyncActivity(index: IndexStatus | null): IndexSyncAct
         indeterminate: true,
       };
     }
-    if (index.palette.state === "building") {
-      const hasTotal = index.palette.total > 0;
-      const percent = hasTotal ? Math.min(100, Math.round((index.palette.processed / index.palette.total) * 100)) : undefined;
+    for (const kind of ["palette", "metadata"] as const) {
+      const { state, total, processed, itemsPerSecond } = index[kind];
+      if (state !== "building") continue;
+      const hasTotal = total > 0;
       return {
-        kind: "palette",
+        kind,
         tone: "running",
-        label: "调色板索引",
+        label: kind === "palette" ? "调色板索引" : "元数据索引",
         detail: hasTotal
-          ? `已处理 ${index.palette.processed.toLocaleString()} / ${index.palette.total.toLocaleString()} 项`
-          : "正在提取调色板",
-        processed: index.palette.processed,
-        total: hasTotal ? index.palette.total : undefined,
-        percent,
-        itemsPerSecond: index.palette.itemsPerSecond,
-        indeterminate: !hasTotal,
-      };
-    }
-    if (index.metadata.state === "building") {
-      const hasTotal = index.metadata.total > 0;
-      const percent = hasTotal ? Math.min(100, Math.round((index.metadata.processed / index.metadata.total) * 100)) : undefined;
-      return {
-        kind: "metadata",
-        tone: "running",
-        label: "元数据索引",
-        detail: hasTotal
-          ? `已处理 ${index.metadata.processed.toLocaleString()} / ${index.metadata.total.toLocaleString()} 项`
-          : "正在更新元数据索引",
-        processed: index.metadata.processed,
-        total: hasTotal ? index.metadata.total : undefined,
-        percent,
-        itemsPerSecond: index.metadata.itemsPerSecond,
+          ? `已处理 ${processed.toLocaleString()} / ${total.toLocaleString()} 项`
+          : kind === "palette" ? "正在提取调色板" : "正在更新元数据索引",
+        processed,
+        total: hasTotal ? total : undefined,
+        percent: hasTotal ? Math.min(100, Math.round((processed / total) * 100)) : undefined,
+        itemsPerSecond,
         indeterminate: !hasTotal,
       };
     }
@@ -242,8 +226,8 @@ export function deriveStatusBarModel({
         : "同步中",
       subject: creatorSync.name,
       percent,
-      indeterminate: creatorSync.total === undefined,
-      metric: creatorSync.total === undefined
+      indeterminate: !creatorSync.total,
+      metric: !creatorSync.total
         ? `已发现 ${creatorSync.discovered} 张`
         : `${percent}% · ${creatorSync.processed}/${creatorSync.total}`,
       phaseShort: describeCreatorSyncPhase(creatorSync).short,

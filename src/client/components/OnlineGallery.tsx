@@ -1,29 +1,47 @@
 import {ContextMenu,Row,Divider} from "./ContextMenu";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Download, ExternalLink, FolderInput, Search, Flame, Heart, Shuffle, RefreshCw, LogIn, Eye, EyeOff, KeyRound, CalendarDays, Tags, ScanSearch, X, Globe2, RotateCw, ArrowLeft, UserRound, Check } from "lucide-react";
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Download, ExternalLink, FolderInput, Search, Heart, Shuffle, RefreshCw, Eye, EyeOff, KeyRound,
+  CalendarDays, Tags, X, ArrowLeft, UserRound, Check, LayoutGrid, SquareCheck, ArrowUp, Play } from "lucide-react";
 import { buildWaterfallLayout, getVisibleTiles } from "../layouts";
 import { useGalleryZoom } from "../useGalleryZoom";
 import type { Candidate } from "../../server/vault/index";
 import { api, cancelImportBatch, completeImportBatch, createImportBatch, uploadImportFile } from "../api";
 import type { Folder } from "../types";
-import type { OnlineGalleryPost, OnlineGallerySource, GalleryMode, GallerySettings } from "../../server/online-gallery";
+import type { OnlineGalleryPost, OnlineGallerySource, GalleryMode, GallerySettings, GalleryPeriod, GalleryPage } from "../../server/online-gallery";
+import { galleryChannels, isChannel, isPixivFeed, requiresAccount } from "../../server/gallery-channels";
 import { GalleryTagInput } from "./GalleryTagInput";
+import { markImageLoaded, onFadeImageLoad } from "../motion";
 
 const sources: Record<OnlineGallerySource, string> = { pixiv: "Pixiv", danbooru: "Danbooru", gelbooru: "Gelbooru" };
-const modes = [
-  { id: "search", label: "搜索", Icon: Search },
-  { id: "popular", label: "热门", Icon: Flame },
-  { id: "favorites", label: "收藏", Icon: Heart },
-] as const;
+function defaultQuery(source: OnlineGallerySource): GalleryQuery {
+  return { ...initialQuery, source, mode: source === "pixiv" ? "popular" : "latest" };
+}
+const feedDescriptions: Partial<Record<GalleryMode, string>> = {
+  recommended: "根据你的喜好推荐", discovery: "探索更多作品", following: "已关注画师的最新投稿", latest: "全站最新插画",
+};
+const periods = { daily: "日榜", weekly: "周榜", monthly: "月榜" } as const;
+const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+function enabledSources() {
+  const ids = Object.keys(sources) as OnlineGallerySource[];
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem("eagle.enabledSites") ?? "null");
+    if (Array.isArray(saved)) return ids.filter(id => saved.includes(id));
+  } catch { /* Use the supported sites when storage is unavailable. */ }
+  return ids;
+}
+function readBlocked() {
+  try { return localStorage.getItem("raven.online.blockedTags") ?? ""; } catch { return ""; }
+}
+const splitTags = (value: string) => value.trim().toLowerCase().split(/[\s,，]+/).filter(Boolean);
 type GalleryQuery = {
   source: OnlineGallerySource; mode: GalleryMode; q: string; random: boolean;
-  from: string; to: string; userId?: string;
+  sort: "popular" | "latest"; period: Exclude<GalleryPeriod, "hot">; date: string; from: string; to: string; userId?: string;
 };
-const initialQuery: GalleryQuery = { source: "danbooru", mode: "search", q: "", random: false, from: "", to: "" };
+const initialQuery: GalleryQuery = { source: "pixiv", mode: "popular", sort: "popular", period: "daily", date: "", q: "", random: false, from: "", to: "" };
 const settingsUrl = "/api/admin/online-gallery/settings";
 
-function GalleryLogin({ source, configured, onClose, onSaved }: {
-  source: OnlineGallerySource; configured: boolean; onClose: () => void; onSaved: (settings: GallerySettings) => void;
+function GalleryLogin({ source, configured, galleryDl, onClose, onSaved }: {
+  source: OnlineGallerySource; configured: boolean; galleryDl: boolean; onClose: () => void; onSaved: (settings: GallerySettings) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [visible, setVisible] = useState(false);
@@ -38,19 +56,32 @@ function GalleryLogin({ source, configured, onClose, onSaved }: {
     node.showModal();
     return () => node.close();
   }, []);
-  async function save(data?: FormData) {
+  async function save(data?: FormData | "web" | "gallery-dl") {
     if (saving) return;
     setSaving(true);
     setError("");
-    const secret = String(data?.get("secret") ?? "").trim();
-    const body = !data ? { source, clear: true } : pixiv ? { source, pixivSessionId: secret }
-      : { source, login: String(data.get("login")).trim(), apiKey: secret };
     try {
+      if (data === "gallery-dl") {
+        onSaved(await api<GallerySettings>(settingsUrl, {
+          method: "PUT", headers: { "x-raven-admin": "1" }, body: JSON.stringify({ source, pixivGalleryDl: !galleryDl }),
+        }));
+        return;
+      }
+      if (data === "web") {
+        const result = await window.ravenDesktop?.loginSite?.("pixiv");
+        if (result?.error) throw new Error(result.error);
+        if (result?.saved) onSaved(await api<GallerySettings>(settingsUrl, { cache: "no-store" }));
+        return;
+      }
+      const secret = String(data?.get("secret") ?? "").trim();
+      const body = !data ? { source, clear: true } : pixiv ? { source, pixivSessionId: secret }
+        : { source, login: String(data.get("login")).trim(), apiKey: secret };
       onSaved(await api<GallerySettings>(settingsUrl, {
         method: "PUT", headers: { "x-raven-admin": "1" }, body: JSON.stringify(body),
       }));
     } catch (e) {
       setError(e instanceof Error ? e.message : "登录失败");
+    } finally {
       setSaving(false);
     }
   }
@@ -62,7 +93,14 @@ function GalleryLogin({ source, configured, onClose, onSaved }: {
       <header><strong>{configured ? "管理 " : "登录 "}{name}</strong>
         <button type="button" disabled={saving} onClick={onClose} aria-label="关闭登录"><X size={18} /></button>
       </header>
-      <p>{configured ? "已登录，可更换账号或退出。" : "登录后可查看站内收藏。"}凭据经加密后持久化保存，与「设置 → 站点与账号」及画师同步共用。</p>
+      <p>{galleryDl ? "在线画廊正在使用本机 gallery-dl 授权。「发现」展示推荐作品的相关插画。" :
+        (configured ? "已登录，可更换账号或退出。" : "登录后可查看个人频道和站内收藏。") + "凭据经加密后持久化保存，与「设置 → 站点与账号」及画师同步共用。"}</p>
+      {pixiv && window.ravenDesktop && <button type="button" className="online-web-login" disabled={saving}
+        onClick={() => void save("gallery-dl")}>{galleryDl ? "断开 gallery-dl" : "使用本机 gallery-dl 授权"}</button>}
+      {pixiv && window.ravenDesktop?.loginSite &&
+        <button type="button" className="online-web-login" disabled={saving} onClick={() => void save("web")}>
+          <ExternalLink size={16} />{configured ? "重新登录 Pixiv" : "网页登录 Pixiv"}
+        </button>}
       {!pixiv && <label><UserRound size={16}/><input required name="login" aria-label={loginLabel} placeholder={loginLabel + " *"}
         autoComplete="off" maxLength={100} inputMode={source === "gelbooru" ? "numeric" : "text"} /></label>}
       <label><KeyRound size={16}/><input required name="secret" aria-label={secretLabel} placeholder={secretLabel + " *"}
@@ -76,12 +114,25 @@ function GalleryLogin({ source, configured, onClose, onSaved }: {
           target="_blank" rel="noreferrer">如何获取 API Key？</a>}
       {error && <p role="alert">{error}</p>}
       <footer>
-        {configured && <button type="button" disabled={saving} onClick={() => void save()}>退出登录</button>}
+        {configured && <button type="button" disabled={saving} onClick={() => void save()}>{galleryDl ? "退出网页登录" : "退出登录"}</button>}
         <button type="button" disabled={saving} onClick={onClose}>取消</button>
         <button disabled={saving}>{saving ? "处理中…" : "登录"}</button>
       </footer>
     </form>
   </dialog>;
+}
+
+function PostBadge({ post }: { post: OnlineGalleryPost }) {
+  const value = post.likes ?? post.favorites ?? post.score;
+  const pages = post.pages && post.pages > 1 ? post.pages : null;
+  const playable = post.video || post.animated;
+  if (value == null && !pages && !playable) return null;
+  return <span className="online-badge">
+    {value != null && <>{post.likes != null || post.favorites != null ? <Heart size={12} fill="currentColor"/> : <ArrowUp size={12}/>}
+      {compact.format(value).toLowerCase()}</>}
+    {pages && <>{value != null && " · "}{pages}P</>}
+    {playable && <Play size={12} fill="currentColor"/>}
+  </span>;
 }
 
 function originalImageUrl(post: OnlineGalleryPost) {
@@ -109,14 +160,35 @@ function flattenFolders(folders: Folder[], depth = 0): Array<{ folder: Folder; l
 
 export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, folders, onClose, onImported }: OnlineGalleryProps) {
   const zoom = useGalleryZoom();
-  const [draft, setDraft] = useState(initialQuery);
-  const { source, q: query, mode, random } = draft;
+  const [enabled] = useState(enabledSources);
+  const [draft, setDraft] = useState<GalleryQuery>(() => defaultQuery(enabled[0] ?? "pixiv"));
+  const [multi, setMulti] = useState(false);
+  const [rating, setRating] = useState("all");
+  const [blocked, setBlocked] = useState(readBlocked);
+  const [rankingDate, setRankingDate] = useState("");
+  const lastPick = useRef<number | null>(null);
+  const searchForm = useRef<HTMLFormElement>(null);
+  const root = useRef<HTMLElement>(null);
+  const detail = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const { source, mode, random } = draft;
+  const [query, setQuery] = useState("");
+  const [feedPages, setFeedPages] = useState<GalleryPage[]>([]);
+  const feed = isPixivFeed(source, mode);
+  const channels = galleryChannels[source];
+  const channelName = Object.entries(channels).find(([id]) => id === mode)?.[1] ?? "搜索";
   const [applied, setApplied] = useState(initialQuery);
   const [fuzzy, setFuzzy] = useState(false);
   const [suggestions, setSuggestions] = useState({ online: true, dictionary: true, local: true });
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => pending.current?.abort(), []);
-  const [items, setItems] = useState<OnlineGalleryPost[]>([]);
+  const [results, setItems] = useState<OnlineGalleryPost[]>([]);
+  const blocks = useMemo(() => new Set(splitTags(blocked)), [blocked]);
+  const items = useMemo(() => results.filter(post => {
+    if (rating !== "all" && post.rating !== rating) return false;
+    const tags = post.tags.map(tag => tag.toLowerCase());
+    return !tags.some(tag => blocks.has(tag));
+  }), [results, rating, blocks]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<OnlineGalleryPost | null>(null);
@@ -124,7 +196,8 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
   const [tagTranslationLoading, setTagTranslationLoading] = useState(false);
   const [targetFolder, setTargetFolder] = useState("");
   const [creatorFolder, setCreatorFolder] = useState(false);
-  const [accounts, setAccounts] = useState<GallerySettings["configured"]>({ pixiv: false, danbooru: false, gelbooru: false });
+  const [settings, setSettings] = useState<GallerySettings>({ configured: { pixiv: false, danbooru: false, gelbooru: false } });
+  const accounts = settings.configured;
   const [showSettings, setShowSettings] = useState(false);
   const [busy, setBusy] = useState(false);
   const [page, setPage] = useState(0);
@@ -137,14 +210,19 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
   const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [scrollTop, setScrollTop] = useState(0);
   const [menu, setMenu] = useState<{ post: OnlineGalleryPost; x: number; y: number } | null>(null);
-  const [artistReturn, setArtistReturn] = useState<{ items: OnlineGalleryPost[]; query: GalleryQuery; page: number; scrollTop: number } | null>(null);
+  const [artistReturn, setArtistReturn] = useState<{ items: OnlineGalleryPost[]; query: GalleryQuery; history: GalleryPage[]; date: string; page: number; scrollTop: number } | null>(null);
   const [artistView, setArtistView] = useState("");
   const [showTargetPicker, setShowTargetPicker] = useState(false);
   const [queuedPosts, setQueuedPosts] = useState<OnlineGalleryPost[]>([]);
   const viewport = useRef<HTMLDivElement>(null);
   const allFolders = useMemo(() => flattenFolders(folders), [folders]);
+  const available = (Object.keys(sources) as OnlineGallerySource[]).filter(id => enabled.includes(id) || accounts[id]);
   const layout = useMemo(
-    () => buildWaterfallLayout(items, viewportSize.width, { targetSize: (196 * zoom) / 100 }),
+    () => buildWaterfallLayout(items, viewportSize.width, {
+      targetSize: ((viewportSize.width < 540 ? 142 : 226) * zoom) / 100,
+      gap: viewportSize.width < 540 ? 9 : 16, padding: viewportSize.width < 540 ? 10 : 20,
+      preserveRatio: true,
+    }),
     [items, viewportSize.width, zoom],
   );
   const overscan = Math.max(600, viewportSize.height || 900);
@@ -186,7 +264,7 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
   useEffect(() => {
     const controller = new AbortController();
     void api<GallerySettings>(settingsUrl, { signal: controller.signal })
-      .then(r => { if (r.configured) setAccounts(r.configured); })
+      .then(r => { if (r.configured) setSettings(r); })
       .catch(() => { if (!controller.signal.aborted) setError("无法读取站点登录状态"); });
     return () => controller.abort();
   }, []);
@@ -213,7 +291,24 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
       });
     return () => controller.abort();
   }, [selected]);
+  useLayoutEffect(() => {
+    if (selected) detail.current?.focus({ preventScroll: true });
+  }, [selected]);
+  useEffect(() => {
+    const node = root.current;
+    const closeMenus = (event: PointerEvent) => {
+      for (const menu of node?.querySelectorAll("details[open]") ?? []) {
+        if (event.target instanceof Node && !menu.contains(event.target)) menu.removeAttribute("open");
+      }
+    };
+    document.addEventListener("pointerdown", closeMenus);
+    return () => document.removeEventListener("pointerdown", closeMenus);
+  }, []);
   function openPost(post: OnlineGalleryPost | null) {
+    if (!post && selected) {
+      const trigger = opener.current?.isConnected ? opener.current : root.current;
+      trigger?.focus({ preventScroll: true });
+    }
     setSelected(post);
     setCandidates([]);
     setFull(false);
@@ -253,19 +348,23 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
   function resetResults() {
     pending.current?.abort();
     setLoading(false);
+    setFeedPages([]);
     setPage(0);
+    lastPick.current = null;
     setItems([]);
     setSelectedKeys(new Set());
     setError("");
     openPost(null);
     setMenu(null);
   }
-  async function runSearch(next = 1, filters = draft, configured = accounts) {
-    if (busy) return;
+  async function runSearch(next = 1, filters = draft, current = settings, refresh = false) {
+    if (busy || !available.includes(filters.source)) return;
     const { source, mode, random, userId } = filters;
     const q = filters.q.trim();
-    if (next === 1) resetResults();
-    if (mode === "favorites" && !configured[source]) return;
+    const feed = isPixivFeed(source, mode) || (source === "pixiv" && current.pixivGalleryDl);
+    const cached = feed && next !== page && filters === applied && !refresh ? feedPages[next - 1] : undefined;
+    if (next === 1 && !cached) resetResults();
+    if (requiresAccount(source, mode) && !current.configured[source]) return;
     if (source === "pixiv" && mode === "search" && !q && !random) {
       setError("请输入 Pixiv 关键词，或点「随机」浏览周榜");
       return;
@@ -281,15 +380,29 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
     setError("");
     openPost(null);
     const params = new URLSearchParams({ source, mode, q, page: String(next) });
+    if (feed && mode === "latest" && next > 1) {
+      const lastId = feedPages[next - 2]?.nextId;
+      if (lastId) params.set("lastId", lastId);
+    }
+    if (mode === "popular" && source !== "gelbooru" && !q) {
+      params.set("period", filters.period);
+      if (filters.date) params.set("date", filters.date);
+    }
+    if (mode === "search" && filters.sort === "popular" && !random) params.set("sort", "popular");
     if (random) params.set("random", "1");
     if (userId) params.set("userId", userId);
     if (filters.from) params.set("from", filters.from);
     if (filters.to) params.set("to", filters.to);
     try {
-      const result = await api<{ items: OnlineGalleryPost[] }>(
+      const result = cached ?? await api<GalleryPage>(
         "/api/admin/online-gallery/search?" + params, { signal: controller.signal },
       );
       if (controller.signal.aborted) return;
+      if (feed && !cached) {
+        setFeedPages([...feedPages.slice(0, next - 1), result]);
+      }
+      setRankingDate(result.date ?? filters.date);
+      lastPick.current = null;
       setApplied(filters);
       setPage(next);
       setItems(result.items);
@@ -301,24 +414,39 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
       if (!controller.signal.aborted) setLoading(false);
     }
   }
+  const loadInitial = useEffectEvent(() => {
+    if (!available.length) return;
+    const next = defaultQuery(available[0]);
+    setDraft(next);
+    void runSearch(1, next);
+  });
+  const hasSites = available.length > 0;
+  // Only load on entry or when the first configured site becomes available.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (hasSites) loadInitial(); }, [hasSites]);
   function changeMode(next: GalleryQuery) {
+    setQuery(next.q);
     setArtistReturn(null);
     setDraft(next);
     void runSearch(1, next);
   }
   function browseArtist(post: OnlineGalleryPost) {
     if (!post.author.trim()) return;
-    setArtistReturn({ items, query: applied, page, scrollTop: viewport.current?.scrollTop ?? 0 });
+    setArtistReturn({ items: results, query: applied, history: feedPages, date: rankingDate, page, scrollTop: viewport.current?.scrollTop ?? 0 });
     setArtistView(post.author);
-    const next = { ...initialQuery, source, q: source === "pixiv" ? post.author : post.author.replaceAll(" ", "_"),
+    const next: GalleryQuery = { ...initialQuery, source, mode: "search", sort: "latest", q: source === "pixiv" ? post.author : post.author.replaceAll(" ", "_"),
       userId: source === "pixiv" ? post.authorId : undefined };
+    setQuery(next.q);
     setDraft(next);
     void runSearch(1, next);
   }
   function returnFromArtist() {
     if (!artistReturn) return;
     resetResults();
+    setFeedPages(artistReturn.history);
+    setQuery(artistReturn.query.q);
     setItems(artistReturn.items);
+    setRankingDate(artistReturn.date);
     setApplied(artistReturn.query);
     setDraft(artistReturn.query);
     setPage(artistReturn.page);
@@ -343,7 +471,7 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
     if (!response.ok) throw new Error((await response.json()).error || "图片下载失败");
     const blob = await response.blob();
     const ext = blob.type.split("/")[1]?.replace("jpeg", "jpg");
-    if (!["jpg", "png", "gif", "webp", "tiff"].includes(ext)) throw new Error("不支持的图片格式");
+    if (!["jpg", "png", "gif", "webp", "tiff", "mp4", "webm"].includes(ext)) throw new Error("不支持的媒体格式");
     const file = new File([blob], post.source + "-" + post.id + "." + ext, { type: blob.type });
     const folder = creatorFolder ? confirmed.get(artistKey(post)) : "";
     const path = folder ? folder.replace(/[\\/:*?"<>|]/g, "_") + "/" + file.name : file.name;
@@ -368,10 +496,12 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
     if (busy) return;
     const pending = posts.find((post) => creatorFolder && !confirmed.has(artistKey(post)));
     if (pending) {
+      opener.current = root.current;
       openPost(pending);
       setError("请确认创作者，或选择直接导入目标目录");
       return;
     }
+    if (!selected) root.current?.focus({ preventScroll: true });
     setBusy(true);
     setError("");
     const done = new Set<string>();
@@ -402,80 +532,155 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
     setCandidates([]);
     setError("");
     const pending = items.find((post) => selectedKeys.has(keyOf(post)) && !next.has(artistKey(post)));
-    if (pending && selectedKeys.has(keyOf(selected))) openPost(pending);
+    if (selectedKeys.has(keyOf(selected))) openPost(pending ?? null);
   }
-  const needsLogin = mode === "favorites" && !accounts[source];
+  const needsLogin = requiresAccount(source, mode) && !accounts[source];
+  const endOfFeed = feedPages[page - 1]?.more === false || feed && page > 0 && (mode === "latest"
+    ? !feedPages[page - 1]?.nextId
+    : mode === "following" && !results.length);
   const randomSearch = mode === "search" && random && (source !== "pixiv" || !query.trim());
-  const dateSupported = source === "danbooru" || (source === "pixiv" && mode !== "favorites" && !!query.trim());
+  const dateSupported = mode === "search" && source !== "gelbooru";
   const accountLabel = (accounts[source] ? "管理 " : "登录 ") + sources[source];
-  const target = allFolders.find((row) => row.folder.id === targetFolder)?.folder.name || "图库根目录";
+  const folderSelect = <select aria-label="目标文件夹" disabled={busy} value={targetFolder} onChange={e => setTargetFolder(e.target.value)}>
+    <option value="">图库根目录</option>
+    {allFolders.map(({folder, label}) => <option key={folder.id} value={folder.id}>{label}</option>)}
+  </select>;
+  const archiveOption = <label className="online-artist-button"><input type="checkbox" disabled={busy} checked={creatorFolder}
+    onChange={e => setCreatorFolder(e.target.checked)} />按画师归档</label>;
+  function clearSelection() {
+    lastPick.current = null;
+    setSelectedKeys(new Set());
+    if (root.current?.querySelector(".online-gallery-selection")?.contains(document.activeElement)) root.current.focus();
+  }
+  function resetFilters() {
+    clearSelection();
+    openPost(null);
+    viewport.current?.scrollTo(0, 0);
+  }
+  function switchMode(id: string, site = source) {
+    if (!isChannel(site, id) || (site === source && id === mode)) return;
+    setRating("all");
+    setRankingDate("");
+    changeMode({ ...defaultQuery(site), mode: id });
+  }
+  function togglePost(index: number, range: boolean) {
+    const next = new Set(selectedKeys);
+    const start = range ? lastPick.current ?? index : index;
+    const key = keyOf(items[index]);
+    if (!range && next.has(key)) next.delete(key);
+    else for (let i = Math.min(start, index); i <= Math.max(start, index); i++) next.add(keyOf(items[i]));
+    lastPick.current = index;
+    setSelectedKeys(next);
+    setMulti(true);
+    openPost(null);
+  }
+  function submitQuery(q: string) {
+    if (!q.trim()) {
+      changeMode(defaultQuery(source));
+      return;
+    }
+    changeMode({ ...initialQuery, ...(mode === "search" ? draft : {}), source, mode: "search", q: q.trim(),
+      userId: q === draft.q ? draft.userId : undefined, random: false });
+  }
   const chosen = selected ? confirmed.get(artistKey(selected)) : undefined;
   return (
     <section
+      tabIndex={-1}
+      ref={root}
       className="online-gallery"
       onKeyDown={(e) => {
         e.stopPropagation();
         if (e.key === "Escape") {
+          const menu = root.current?.querySelector("details[open]");
           if (showSettings) return;
+          if (menu) menu.removeAttribute("open");
+          else if (showTargetPicker) setShowTargetPicker(false);
           else if (full) setFull(false);
           else if (selected) openPost(null);
+          else if (multi) { setMulti(false); clearSelection(); }
           else onClose();
         }
       }}
     >
       <div className="online-content">
         <header className="online-gallery-toolbar">
-          {artistReturn ? (
-            <button className="online-gallery-icon online-artist-back" onClick={returnFromArtist}><ArrowLeft size={14} /><span>画师 · <span className="artist-name">{artistView}</span></span></button>
-          ) : (
-            <div className="online-gallery-title"><Globe2 size={16} /><strong>在线画廊</strong></div>
-          )}
-          <select aria-label="搜索来源" disabled={busy} value={source} onChange={e => {
-            const next = { ...draft, source: e.target.value as OnlineGallerySource, from: "", to: "", userId: undefined };
-            setArtistReturn(null);
-            setDraft(next);
-            resetResults();
-            if (mode !== "search" || page) void runSearch(1, next);
-          }}>
-            {Object.entries(sources).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+          <div className="online-gallery-title"><LayoutGrid size={18}/><strong>在线画廊</strong></div>
+          <select aria-label="搜索来源" disabled={busy || !available.length} value={source}
+            onChange={e => {
+              const site = e.target.value as OnlineGallerySource;
+              switchMode(defaultQuery(site).mode, site);
+            }}>
+            {available.map(id => <option value={id} key={id}>{sources[id]}</option>)}
           </select>
-          <div className="online-modes" role="group" aria-label="浏览模式">
-            {modes.map(({ id, label, Icon }) => (
-              <button key={id} data-mode={id} disabled={busy} aria-pressed={mode === id}
-                onClick={() => changeMode({ ...draft, mode: id, userId: undefined,
-                  ...(source === "pixiv" && id === "favorites" ? { from: "", to: "" } : {}) })}>
-                <Icon size={15} />{label}
-              </button>
-            ))}
+          <div className="online-modes online-channels" role="group" aria-label="浏览模式">
+            {Object.entries(channels).map(([id, label]) =>
+              <button key={id} disabled={busy} aria-pressed={mode === id} onClick={() => switchMode(id)}>{label}</button>)}
           </div>
-          <form className="online-gallery-search" onSubmit={e => { e.preventDefault(); void runSearch(); }}>
+          <form className="online-gallery-search" ref={searchForm} onSubmit={e => { e.preventDefault(); submitQuery(query); }}>
+            <button type="submit" disabled={busy || !hasSites} aria-label="执行搜索"><Search size={15}/></button>
             <GalleryTagInput source={source} label={sources[source]} query={query} fuzzy={fuzzy} suggestions={suggestions}
-              onChange={q => setDraft({ ...draft, q, userId: undefined,
-                ...(!q.trim() && source === "pixiv" ? { from: "", to: "" } : {}) })} />
-            {query && <button type="button" aria-label="清空搜索" onClick={() => setDraft({ ...draft, q: "", userId: undefined,
-              ...(source === "pixiv" ? { from: "", to: "" } : {}) })}><X size={14}/></button>}
-            <button type="submit" disabled={busy || loading || needsLogin} aria-label="执行搜索"><Search size={15}/></button>
+              onChange={setQuery} />
+            {query && <button type="button" aria-label="清空搜索" onClick={() => { setQuery(""); if (mode === "search") changeMode(defaultQuery(source)); }}><X size={14}/></button>}
           </form>
-          <div className="online-batch">
-            <button disabled={busy || needsLogin} aria-pressed={random}
-              title={source === "pixiv" && !query.trim() && mode === "search" ? "随机查看 Pixiv 周榜" : "随机排序，保留当前搜索条件"} onClick={() => {
-                const next = { ...draft, random: !random };
-                setDraft(next);
-                void runSearch(1, next);
-              }}><Shuffle size={15}/>随机</button>
-            <button disabled={busy || loading || needsLogin} onClick={() =>
-              void runSearch(page && draft === applied && page < 100 && items.length ? page + 1 : 1)}>
-              <RefreshCw size={15}/>再来一组
-            </button>
-          </div>
+          <button className="online-tool" aria-label="随机" title="随机" disabled={busy || needsLogin} aria-pressed={random} onClick={() => {
+            changeMode({ ...draft, random: !random });
+          }}><Shuffle size={14}/>随机</button>
+          <button className="online-tool" aria-label="换一批" title={endOfFeed ? "已经到底" : "换一批"} disabled={busy || loading || needsLogin || endOfFeed} onClick={() => {
+            if (query !== draft.q && query.trim()) submitQuery(query);
+            else void runSearch(!randomSearch && page && page < 100 && (results.length || feed) ? page + 1 : 1, page ? applied : draft);
+          }}><RefreshCw size={14}/>换一批</button>
+          <button className="online-multi online-tool" aria-label="多选" title="多选" disabled={busy} aria-pressed={multi} onClick={() => {
+            if (multi) clearSelection();
+            setMulti(!multi);
+            openPost(null);
+          }}><SquareCheck size={15}/>多选</button>
           <button className="online-avatar" disabled={busy} aria-label={accountLabel} title={accountLabel}
-            onClick={() => setShowSettings(true)}>
-            <UserRound size={17}/><span>{accounts[source] ? <Check size={10}/> : <LogIn size={10}/>}</span>
-          </button>
+            onClick={() => setShowSettings(true)}><UserRound size={17}/><span data-online={accounts[source]}/></button>
         </header>
         <div className="online-gallery-controls">
-          <button className="online-filter" title="标签补全也匹配本地标签中间的文字" aria-pressed={fuzzy}
-            onClick={() => setFuzzy(!fuzzy)}><ScanSearch size={14}/>模糊匹配</button>
+          {artistReturn && <button onClick={returnFromArtist}><ArrowLeft size={14}/>{artistView}</button>}
+          {mode === "hot" && <span>近 48 小时</span>}
+          {feed && <span>{feedDescriptions[mode]}</span>}
+          {mode === "search" && <>
+            <button aria-pressed={fuzzy} title="标签补全也匹配本地标签中间的文字" onClick={() => setFuzzy(!fuzzy)}>
+              {fuzzy && <Check size={13}/>}模糊匹配
+            </button>
+          <details className="online-filter-menu">
+            <summary><Tags size={14}/>标签类型 · {Object.values(suggestions).filter(Boolean).length}</summary>
+            <div>{(["online", "dictionary", "local"] as const).map(key => <label key={key}>
+              <input type="checkbox" checked={suggestions[key]} onChange={() => setSuggestions({ ...suggestions, [key]: !suggestions[key] })}/>
+              {{ online: sources[source], dictionary: "中英词典", local: "本地图库" }[key]}
+            </label>)}</div>
+          </details>
+          </>}
+          {mode === "popular" && (source === "gelbooru" ? <span>高分排序</span> : <>
+            <div className="online-modes" role="group" aria-label="榜单周期">
+              {(Object.keys(periods) as (keyof typeof periods)[]).map(id =>
+                <button key={id} disabled={busy} aria-pressed={draft.period === id}
+                  onClick={() => changeMode({ ...draft, period: id, q: "", random: false })}>{periods[id]}</button>)}
+            </div>
+            <input type="date" aria-label="榜单日期" disabled={busy} value={draft.date || rankingDate}
+                onChange={e => changeMode({ ...draft, date: e.target.value, q: "", random: false })}/>
+          </>)}
+          <details className="online-filter-menu">
+            <summary>屏蔽 · {blocks.size}</summary>
+            <div><label>屏蔽标签，空格分隔
+              <input aria-label="屏蔽标签" disabled={busy} value={blocked} onChange={e => {
+                resetFilters();
+                setBlocked(e.target.value);
+                try { localStorage.setItem("raven.online.blockedTags", e.target.value); } catch { setError("仅本次生效"); }
+              }}/>
+            </label></div>
+          </details>
+          {mode === "search" && <select aria-label="搜索排序" value={draft.sort} disabled={busy} onChange={e => {
+            const next: GalleryQuery = { ...draft, sort: e.target.value === "popular" ? "popular" : "latest", random: false };
+            if (source !== "pixiv" || draft.q) changeMode(next);
+            else setDraft(next);
+          }}><option value="popular">按热度</option><option value="latest">按最新</option></select>}
+          <select aria-label="分级过滤" value={rating} disabled={busy} onChange={e => { resetFilters(); setRating(e.target.value); }}>
+            <option value="all">全部</option><option value="general">一般</option>
+            {source !== "pixiv" && <option value="sensitive">敏感</option>}<option value="restricted">限制级</option>
+          </select>
           {dateSupported && <details className="online-filter-menu">
             <summary><CalendarDays size={14}/>{draft.from || draft.to ? (draft.from || "最早") + " 至 " + (draft.to || "今天") : "日期范围"}</summary>
             <div>
@@ -490,27 +695,22 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
               <button onClick={e => { e.currentTarget.closest("details")?.removeAttribute("open"); void runSearch(); }}>应用</button>
             </div>
           </details>}
-          <details className="online-filter-menu">
-            <summary><Tags size={14}/>标签类型 · {Object.values(suggestions).filter(Boolean).length}</summary>
-            <div>{(["online", "dictionary", "local"] as const).map(key => <label key={key}>
-              <input type="checkbox" checked={suggestions[key]} onChange={() => setSuggestions({ ...suggestions, [key]: !suggestions[key] })}/>
-              {{ online: sources[source], dictionary: "中英词典", local: "本地图库" }[key]}
-            </label>)}</div>
-          </details>
           <div className="online-gallery-page">
             <span role="status">{loading ? "加载中…" : needsLogin ? "未登录" : page ? `第 ${page} 组 · ${items.length} 张` : "等待搜索"}</span>
-            {page > 0 && !randomSearch && <>
-              <button disabled={busy || loading || page === 1} onClick={() => void runSearch(page - 1, applied)}>上一页</button>
-              <button disabled={busy || loading || !items.length || page === 100} onClick={() => void runSearch(page + 1, applied)}>下一页</button>
-              <button aria-label="刷新搜索结果" disabled={busy || loading} onClick={() => void runSearch(page, applied)}><RotateCw size={14}/></button>
-            </>}
+            {page > 1 && !randomSearch && <button disabled={busy || loading} onClick={() => void runSearch(page - 1, applied)}>上一组</button>}
+            {page > 0 && <button aria-label="刷新搜索结果" disabled={busy || loading} onClick={() => void runSearch(page, applied, settings, true)}><RefreshCw size={13}/></button>}
           </div>
-          <button className="online-filter online-return" disabled={busy} onClick={onClose} aria-label="返回图库"><ArrowLeft size={14}/>图库</button>
         </div>
-        <div className="online-gallery-results" ref={viewport}>
+        <div className="online-gallery-results" data-multi={multi} ref={viewport}>
           {!items.length && !loading && (
-            <div className="online-gallery-empty">{needsLogin ? <button className="online-gallery-icon" onClick={() => setShowSettings(true)}>{accountLabel} 查看收藏</button>
-              : error || (page ? "没有更多作品" : "输入关键词或标签，按回车搜索")}</div>
+            <div className="online-gallery-empty">
+              {!hasSites ? "请在站点与账号中启用画廊站点" : needsLogin ?
+                <button onClick={() => setShowSettings(true)}>{accountLabel} 查看{channelName}</button>
+                : error ? <div role="alert">{error}
+                  <button onClick={() => void runSearch(page || 1, draft, settings, true)}>重试</button>
+                  {requiresAccount(source, mode) && <button onClick={() => setShowSettings(true)}>管理登录</button>}
+                </div> : results.length ? "当前筛选没有匹配作品" : page ? "没有更多作品" : "输入关键词或标签，按回车搜索"}
+            </div>
           )}
           <div style={{ position: "relative", height: layout.height }}>
             {visibleTiles.map((tile) => {
@@ -524,27 +724,16 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
                   style={{ transform: `translate3d(${tile.x}px, ${tile.y}px, 0)`, width: tile.width, height: tile.height }}
                   onContextMenu={(e) => { e.preventDefault(); setMenu({ post, x:e.clientX,y:e.clientY }); }}
                 >
-                  <button className="online-gallery-tile-open" onClick={() => openPost(post)}>
-                    <img loading="lazy" decoding="async" src={post.thumbnailUrl} alt={post.title} />
-                    <span>
-                      <b>{post.title}</b>
-                      {post.author !== post.title && <small className="artist-name">{post.author}</small>}
-                    </span>
+                  <button className="online-gallery-tile-open" disabled={busy} title={[post.title, post.author].filter(Boolean).join(" · ")}
+                    aria-pressed={multi ? checked : undefined}
+                    onClick={e => {
+                      if (multi || e.ctrlKey || e.metaKey || e.shiftKey) togglePost(tile.index, e.shiftKey);
+                      else { opener.current = e.currentTarget; openPost(post); }
+                    }}>
+                    <img ref={el => { if (el?.complete && el.naturalWidth > 0) markImageLoaded(el); }} data-fade-img="" onLoad={onFadeImageLoad} loading="lazy" decoding="async" src={post.thumbnailUrl} alt={post.title} />
+                    <PostBadge post={post}/>
+                    {checked && <span className="online-check"><Check size={15} strokeWidth={3}/></span>}
                   </button>
-                  <label className="online-tile-select">
-                    <input
-                      aria-label={"选择 " + post.title}
-                      type="checkbox"
-                      disabled={busy}
-                      checked={checked}
-                      onChange={() => {
-                        const next = new Set(selectedKeys);
-                        if (checked) next.delete(key);
-                        else next.add(key);
-                        setSelectedKeys(next);
-                      }}
-                    />
-                  </label>
                 </article>
               );
             })}
@@ -552,45 +741,42 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
         </div>
         {selectedKeys.size > 0 && (
           <div className="online-gallery-selection">
-            已选 {selectedKeys.size} 张 · {target}
-            <button disabled={busy} onClick={() => setSelectedKeys(new Set())}>
-              清除选择
-            </button>
-            <button
-              disabled={busy || loading}
-              onClick={() => chooseTarget(items.filter((p) => selectedKeys.has(keyOf(p))))}
-            >
-              <Download size={14} />
-              {busy ? "正在导入…" : "导入所选"}
+            <div><strong>已选 {selectedKeys.size} 项</strong>
+              <button disabled={busy || loading} onClick={() => setSelectedKeys(new Set(items.map(keyOf)))}>全选本页</button>
+              <button disabled={busy} aria-label="清除选择" onClick={clearSelection}><X size={15}/></button>
+            </div>
+            <div><label>目标：{folderSelect}</label>{archiveOption}</div>
+            <button className="online-primary" disabled={busy || loading}
+              onClick={() => void importPosts(items.filter(p => selectedKeys.has(keyOf(p))))}>
+              <Download size={15}/>{busy ? "正在导入…" : `批量导入 ${selectedKeys.size} 项`}
             </button>
           </div>
         )}
       </div>
       {selected && (
-        <aside className="online-gallery-detail" aria-label="作品详情">
+        <aside ref={detail} tabIndex={-1} className="online-gallery-detail" aria-label="作品详情">
           <button className="online-gallery-detail-close" onClick={() => openPost(null)} aria-label="关闭详情">
             <X size={16} />
           </button>
+          {selected.video ? <video className="online-video" controls preload="metadata" poster={selected.thumbnailUrl} src={selected.imageUrl}/> :
           <button className="online-preview" aria-label="查看大图" onClick={() => setFull(true)}>
             <img src={selected.imageUrl} alt={selected.title} />
-          </button>
-          <h2>{selected.title}</h2>
-          <p>作者 · <button className="online-author-link" disabled={!selected.author} onClick={() => void browseArtist(selected)}><span className="artist-name">{selected.author || "未知"}</span><UserRound size={13} /></button></p>
-          <p>
-            来源 · {sources[source]} · #{selected.id} · {selected.width} × {selected.height}
-          </p>
-          <a href={selected.originalUrl} target="_blank" rel="noreferrer">
-            打开原始页面 <ExternalLink size={13} />
-          </a>
-          <label className="online-artist-button">
-            <input
-              disabled={busy}
-              type="checkbox"
-              checked={creatorFolder}
-              onChange={(e) => setCreatorFolder(e.target.checked)}
-            />
-            按创作者归档
-          </label>
+          </button>}
+          <h2>{selected.rank ? "#" + selected.rank + " " : ""}{selected.title}</h2>
+          <div className="online-artist">
+            <span>{selected.author.slice(0, 1) || <UserRound size={14}/>}</span>
+            <div><strong className="artist-name">{selected.author || "未知画师"}</strong>
+              <small>{sources[source]} · {selected.width} × {selected.height}</small></div>
+            <button disabled={!selected.author || busy} onClick={() => browseArtist(selected)}>画师作品</button>
+            <a href={selected.originalUrl} target="_blank" rel="noreferrer">原页 <ExternalLink size={12}/></a>
+          </div>
+          <div className="online-tags">
+            {selected.tags.map(tag => <button key={tag} title={tag} disabled={busy} onClick={() => {
+              changeMode({ ...initialQuery, source, mode: "search", q: tag });
+            }}>#{tagTranslations[tag] || tag}</button>)}
+            {tagTranslationLoading && <small>正在读取译名…</small>}
+          </div>
+          {archiveOption}
           {creatorFolder && (
             <div className="online-candidate-list">
               {chosen !== undefined ? (
@@ -631,16 +817,11 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
               )}
             </div>
           )}
-          <button className="online-import-button" disabled={busy} onClick={() => chooseTarget([selected])}>
-            <Download size={14} />
-            {busy ? "正在导入…" : "导入到 " + target}
-          </button>
-          <p>
-            标签 · {selected.tags.length
-              ? selected.tags.map((tag) => tagTranslations[tag] ? `${tag}（${tagTranslations[tag]}）` : tag).join(" · ")
-              : "无"}
-            {tagTranslationLoading && <span> · 正在读取译名…</span>}
-          </p>
+          <div className="online-single"><label>导入至：{folderSelect}</label>
+            <button className={selectedKeys.size ? "" : "online-primary"} disabled={busy} onClick={() => void importPosts([selected])}>
+              {busy ? "正在导入…" : selectedKeys.size ? "仅导入此作品" : "导入此作品"}
+            </button>
+          </div>
           {full && (
             <button className="online-full" aria-label="关闭大图" onClick={() => setFull(false)}>
               <img src={selected.imageUrl} alt={selected.title} />
@@ -648,13 +829,14 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
           )}
         </aside>
       )}
-      {showSettings && <GalleryLogin source={source} configured={accounts[source]} onClose={() => setShowSettings(false)}
-        onSaved={({ configured }) => {
-          setAccounts(configured);
+      {showSettings && <GalleryLogin source={source} configured={source === "pixiv" ? settings.pixivWeb ?? accounts.pixiv : accounts[source]}
+        galleryDl={source === "pixiv" && !!settings.pixivGalleryDl} onClose={() => setShowSettings(false)}
+        onSaved={updated => {
+          setSettings(updated);
           setShowSettings(false);
           setArtistReturn(null);
           resetResults();
-          if (mode === "favorites" || page) void runSearch(1, draft, configured);
+          if (requiresAccount(source, mode) || page || loading) void runSearch(1, draft, updated, true);
         }} />}
       {menu && <ContextMenu x={menu.x} y={menu.y} onClose={()=>setMenu(null)}>
         <Row icon={Eye} run={()=>openPost(menu.post)}>查看详情</Row>
@@ -663,7 +845,21 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
         <Row icon={Download} run={()=>downloadPost(menu.post)}>导出原图</Row>
         <Row icon={ExternalLink} run={()=>window.open(menu.post.originalUrl,"_blank","noopener,noreferrer")}>打开原始页面</Row>
       </ContextMenu>}
-      {showTargetPicker && queuedPosts.length > 0 && <div className="online-settings-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowTargetPicker(false); }}><section className="online-settings-dialog online-target-dialog" role="dialog" aria-modal="true" aria-label="选择导入文件夹"><h2>导入到文件夹</h2><select value={targetFolder} onChange={(e) => setTargetFolder(e.target.value)}><option value="">图库根目录</option>{allFolders.map(({ folder, label }) => <option key={folder.id} value={folder.id}>{label}</option>)}</select><label><input type="checkbox" checked={creatorFolder} onChange={(e) => setCreatorFolder(e.target.checked)} />按创作者归档（确认 Artist 后创建子文件夹）</label><div><button onClick={() => setShowTargetPicker(false)}>取消</button><button onClick={() => { setShowTargetPicker(false); void importPosts(queuedPosts); setQueuedPosts([]); }}><Check size={14} />确认导入 {queuedPosts.length} 项</button></div></section></div>}
+      {showTargetPicker && queuedPosts.length > 0 && (
+        <div className="online-settings-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setShowTargetPicker(false); }}>
+          <section className="online-settings-dialog online-target-dialog" role="dialog" aria-modal="true" aria-label="选择导入文件夹">
+            <h2>导入到文件夹</h2>
+            {folderSelect}
+            {archiveOption}
+            <div>
+              <button onClick={() => setShowTargetPicker(false)}>取消</button>
+              <button onClick={() => { setShowTargetPicker(false); void importPosts(queuedPosts); setQueuedPosts([]); }}>
+                <Check size={14}/>确认导入 {queuedPosts.length} 项
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
       {error && items.length > 0 && (
         <button className="online-gallery-message" role="status" onClick={() => setError("")}>
           {error}

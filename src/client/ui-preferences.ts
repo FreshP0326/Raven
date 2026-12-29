@@ -124,6 +124,7 @@ export interface ControlPreferences {
   wheelAction: WheelAction;
   hoverZoom: boolean;
   doubleClickFile: DoubleClickFileAction;
+  copyAsJpg: boolean;
   middleClickAction: MiddleClickAction;
   spacebarAction: SpacebarAction;
 }
@@ -132,6 +133,7 @@ export const DEFAULT_CONTROL_PREFERENCES: ControlPreferences = {
   wheelAction: "navigate",
   hoverZoom: true,
   doubleClickFile: "viewer",
+  copyAsJpg: false,
   middleClickAction: "new-window",
   spacebarAction: "quick-preview",
 };
@@ -158,7 +160,7 @@ export function normalizeControlPreferences(raw: unknown): ControlPreferences {
     record.spacebarAction === "quick-preview" || record.spacebarAction === "scroll"
       ? record.spacebarAction
       : DEFAULT_CONTROL_PREFERENCES.spacebarAction;
-  return { wheelAction, hoverZoom, doubleClickFile, middleClickAction, spacebarAction };
+  return { wheelAction, hoverZoom, doubleClickFile, middleClickAction, spacebarAction, copyAsJpg: record.copyAsJpg === true };
 }
 
 export function readControlPreferences(): ControlPreferences {

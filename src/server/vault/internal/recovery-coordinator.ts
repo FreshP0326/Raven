@@ -454,6 +454,7 @@ export class RecoveryCoordinator {
     const restoringDbPath = join(stagingDir, "library.db.restoring");
     const jPath = recoveryJournalPath(this.canonicalVaultRoot);
 
+    let rolledBack = false;
     let dbTouched = false;
     let clientsStopped = false;
 
@@ -468,14 +469,12 @@ export class RecoveryCoordinator {
           libraryDbPath,
           { readonly: true },
           (db) => {
-            const qc = String(db.pragma("quick_check", { simple: true }));
             const get = (k: string) =>
               (db.prepare("SELECT value FROM meta WHERE key = ?").get(k) as { value: string } | undefined)?.value ?? "";
             return {
               vaultId: get("vault_id"),
               incarnationId: get("incarnation_id"),
               vaultEpoch: Number(get("vault_epoch") || "0"),
-              quickCheckOk: qc === "ok",
             };
           },
           "restore-read-current",
@@ -626,6 +625,7 @@ export class RecoveryCoordinator {
           await durableUnlink(jPath, { ignoreMissing: true });
           await this.restartClientsAfterRestore();
           this.setLifecycleState("RUNNING");
+          rolledBack = true;
           throw new Error(`Restored library.db failed verification; automatically rolled back to previous DB`);
         }
 
@@ -659,6 +659,7 @@ export class RecoveryCoordinator {
         this.setLifecycleState("EJECTING_FAILED");
         throw error;
       }
+      if (rolledBack) throw error;
       if (!clientsStopped && !dbTouched) {
         // Pre-swap failure: cleanly revert to RUNNING
         await durableUnlink(restoringDbPath, { ignoreMissing: true }).catch(() => {});

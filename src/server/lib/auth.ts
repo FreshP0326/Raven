@@ -89,17 +89,6 @@ export function readSessionPrincipal(token: string | undefined, secret: string, 
   }
 }
 
-export function readSessionRole(token: string | undefined, secret: string, now = Date.now()): SessionRole | null {
-  const principal = readSessionPrincipal(token, secret, now);
-  if (principal?.kind === "admin") return "admin";
-  if (principal?.kind === "legacyGuest") return "guest";
-  return null;
-}
-
-export function verifySession(token: string | undefined, secret: string, now = Date.now()): boolean {
-  return readSessionPrincipal(token, secret, now) !== null;
-}
-
 export function passwordsMatch(received: string, expected: string): boolean {
   const left = createHmac("sha256", "raven-password").update(received).digest();
   const right = createHmac("sha256", "raven-password").update(expected).digest();
@@ -122,32 +111,4 @@ export function verifySharePassword(password: string, salt: string, expectedHash
   const received = scryptSync(password, salt, 32);
   const expected = Buffer.from(expectedHash, "base64url");
   return received.length === expected.length && timingSafeEqual(received, expected);
-}
-
-export function rotateSession(
-  oldToken: string,
-  secret: string,
-  ttlSeconds: number,
-  now = Date.now(),
-): string | null {
-  const principal = readSessionPrincipal(oldToken, secret, now);
-  if (!principal) return null;
-
-  // 重新签发新token
-  if (principal.kind === "admin") {
-    return createSession(secret, ttlSeconds, now, "admin");
-  }
-  if (principal.kind === "legacyGuest") {
-    return createSession(secret, ttlSeconds, now, "guest");
-  }
-  if (principal.kind === "share") {
-    return createShareSession(
-      secret,
-      ttlSeconds,
-      principal.shareId,
-      principal.sessionVersion,
-      now,
-    );
-  }
-  return null;
 }

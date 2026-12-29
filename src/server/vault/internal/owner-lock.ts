@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { durableRename } from "./portability-fs.js";
-import { normalizePathForCompareSync } from "../../lib/paths.js";
 
 export class VaultOwnerLockError extends Error {
   constructor(
@@ -192,14 +191,3 @@ export class VaultOwnerLock {
     }
   }
 }
-
-export function isSubPathInsideRoot(canonicalRoot: string, candidatePath: string): boolean {
-  const normRoot = normalizePathForCompareSync(canonicalRoot);
-  const normCandidate = normalizePathForCompareSync(candidatePath);
-  const rootWithSep = normRoot.endsWith("\\") || normRoot.endsWith("/")
-    ? normRoot
-    : `${normRoot}${process.platform === "win32" ? "\\" : "/"}`;
-  return normCandidate === normRoot || normCandidate.startsWith(rootWithSep);
-}
-
-export { dirname };

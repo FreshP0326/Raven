@@ -1,0 +1,26 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>同步遇到连续失败时 · 三种展示方式</title>
+<style>
+:root{color-scheme:dark;background:#000;color:#fff;--dim:#aaaeb7;--line:#303136;--wait:#ffca70;--ok:#72deb5}*{box-sizing:border-box}body{max-width:910px;margin:auto;padding:24px 4%;font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}h1{font-size:21px;margin:0}h2{font-size:16px;margin:25px 0 9px}p,small,time{color:var(--dim);font-size:13px;margin:5px 0}h2 span{margin-right:14px;color:var(--ok);font-family:monospace}article{background:#0e0e10;border:1px solid var(--line);border-radius:9px;padding:13px 15px}.row,header{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}.fill{flex:1 1 auto}header{font-weight:650}em{color:var(--wait);font-style:normal}button{font:inherit;font-size:12px;color:#eee;background:transparent;border:1px solid #414247;border-radius:5px;padding:4px 9px}aside{background:#19191c;padding:7px 10px;margin-top:8px;border-left:2px solid var(--wait);font-size:13px}.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:14px 0 9px}.steps div{border-top:3px solid var(--line);padding-top:6px;color:var(--dim)}.steps div:first-child{border-color:var(--ok);color:var(--ok)}.steps div:nth-child(2){border-color:var(--wait);color:var(--wait)}small{display:block;margin:0}.grid{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;gap:6px 12px;align-items:center;border-block:1px solid var(--line);margin:11px 0;padding:9px 0}.grid strong{font-size:17px}details{margin-top:10px;font-size:13px}summary{cursor:pointer;color:var(--dim)}footer{margin-top:24px;border-top:1px solid var(--line)}footer h2{margin-top:16px}dl{display:grid;grid-template-columns:max-content 1fr;gap:9px 16px;font-size:13px}dd{margin:0;color:#ccc}dt{font-weight:bold}@media(max-width:540px){body{padding:12px}article{padding:10px}.grid,.steps{grid-template-columns:1fr 1fr}header time{display:none}.row .fill{flex-basis:100%}dl{gap:8px}}
+</style><main><h1>同步遇到连续失败时</h1><p>同一批次的三种展示方式。示例假设 Gelbooru 下载超时，原并发为 8。按钮为静态示意。</p>
+<h2><span>A</span>单行提醒 · 推荐</h2>
+<article><header>›　手动同步 · 1949 位画师 <em class="fill">等待重试</em><time>12/25 01:05</time><button>取消剩余</button></header>
+<p>3 成功 · 1946 待同步 · 新增 40 张</p>
+<aside class="row"><div class="fill"><b>Gelbooru</b> 连续超时 3 次 · <em>24 秒后自动重试</em> · 下载并发 8 → 1</div><button>立即重试</button><button>暂停</button></aside></article>
+<p>重试成功后显示「Gelbooru 已恢复 · 当前并发 2/8」，恢复原速后自动收起。</p>
+<h2><span>B</span>恢复进度</h2>
+<article><header>⌄　手动同步 · 1949 位画师 <span class="fill"></span><button>取消剩余</button></header>
+<p>Gelbooru · 3 成功 · 1946 待同步 · 新增 40 张</p>
+<div class="steps"><div>触发降速<small>连续 3 次超时</small></div><div>等待重试<small>还剩 24 秒</small></div><div>单次试连<small>只发 1 个请求</small></div><div>逐步提速<small>并发 1 → 8</small></div></div>
+<div class="row"><small class="fill">试连失败则等待 1 分钟再试</small><button>立即重试</button><button>暂停</button></div></article>
+<h2><span>C</span>按来源查看</h2>
+<article><header>⌄　手动同步 · 1949 位画师<span class="fill"></span><button>取消剩余</button></header>
+<div class="grid"><div><b>Gelbooru</b><small>1946 待同步</small></div><div><small>下次重试</small><strong><em>00:24</em></strong></div><div><small>试连并发</small><strong>1 / 8</strong></div><div><small>已新增</small><strong>40 张</strong></div></div>
+<div class="row"><small class="fill">下载超时 · 连续 3 次 · 首轮冷却</small><button>立即重试</button><button>暂停来源</button></div>
+<details><summary>查看重试记录</summary><p>01:05:06　进入冷却，计划于 01:05:36 试连<br>01:05:06　第 3 个任务下载超时，已保留进度</p></details></article>
+<footer><h2>三版共用的自动恢复规则</h2><dl>
+<dt>触发</dt><dd>同一来源连续 3 个任务因超时、限流或服务端临时故障失败，保留进度并重新排队。其他来源继续同步。</dd>
+<dt>等待</dt><dd>首次等 30 秒，再失败依次等 1、2、4、8、15 分钟，之后每 15 分钟试一次。服务器要求等更久时遵守 Retry-After，期间禁用立即重试。</dd>
+<dt>试连</dt><dd>停止该来源的预取，用一个待办请求试连。成功就复用结果，从并发 1 继续。先补跑失败项，已入库图片跳过。</dd>
+<dt>提速</dt><dd>每连续成功 5 个请求，并发加 1，逐步恢复请求频率，不超过用户设置和站点上限。再次限流立即退回冷却。临时降速不改全局设置。</dd>
+<dt>例外</dt><dd>单张图片失效只记录该项。确认凭据失效或缺少工具时提示处理。手动暂停或取消优先，重启后仍保留等待时间和手动暂停状态。</dd>
+</dl></footer></main></html>

@@ -341,12 +341,12 @@ export async function computeSetupCenter(
       "网络与代理",
       "统一管理直连、系统代理或手动代理及下载限速",
       network.proxyMode === "manual"
-        ? `已启用手动代理（${network.proxyUrl}），并发 ${network.downloads}。`
+        ? `已启用手动代理（${network.proxyUrl}）。`
         : network.proxyMode === "system"
           ? hasNetworkFile
-            ? `已启用系统代理模式，并发 ${network.downloads}。`
-            : `默认跟随系统代理（无系统代理时自动直连），并发 ${network.downloads}。`
-          : `直连模式（下载并发 ${network.downloads}，速率 ${network.requestsPerSecond}/秒）。`,
+            ? `已启用系统代理模式。`
+            : `默认跟随系统代理（无系统代理时自动直连）。`
+          : `直连模式。`,
       network.proxyMode !== "direct" || hasNetworkFile
         ? "ready"
         : goalSet.has("online-gallery") || goalSet.has("creator-sync")
@@ -387,9 +387,7 @@ export async function computeSetupCenter(
         ? "attention"
         : configuredSites.length > 0
           ? "ready"
-          : goalSet.has("online-gallery") || goalSet.has("creator-sync")
-            ? "needs-setup"
-            : "needs-setup",
+          : "needs-setup",
       "sites",
       ["online-gallery", "creator-sync"],
       true,

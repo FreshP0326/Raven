@@ -1,10 +1,10 @@
-.quick-classify { margin:auto; padding:0; width:min(576px,94vw); max-width:94vw; max-height:86dvh; border:1px solid var(--line-strong); border-radius: var(--radius-lg); color: var(--text); background:color-mix(in srgb,var(--bg) 76%,transparent); -webkit-backdrop-filter:blur(24px); backdrop-filter:blur(24px); box-shadow: var(--shadow-dialog),var(--glass-highlight) }
-.quick-classify[open] { display:flex; flex-direction:column }
-.quick-classify::backdrop { background:var(--scrim) }
+.quick-classify { margin:auto; padding:0; width:min(576px,94vw); max-width:94vw; max-height:86dvh; border:1px solid var(--line-strong); border-radius: var(--radius-lg); color: var(--text); background: var(--surface); box-shadow: var(--shadow-dialog) }
+.quick-classify[open] { display:flex; flex-direction:column; animation: dialog-in var(--duration-base) var(--ease-out) both }
+.quick-classify::backdrop { background:var(--scrim); animation: scrim-in var(--duration-fast) var(--ease-out) both }
 .quick-classify header,.quick-classify footer,.qc-list button { display:flex; align-items:center; gap:8px; padding:10px 14px }
 .quick-classify input { flex:1; min-width:0; color:inherit; border:none; background:transparent; outline:none; font-size:14px }
 .quick-classify small,.quick-classify footer { font-size:12px; color: var(--text-secondary); font-weight:400 }
-.qc-list { min-height:0; height:min(320px,54dvh); overflow:auto; overscroll-behavior:contain; padding:0 7px 5px }
+.qc-list { background: var(--surface); min-height:0; height:min(320px,54dvh); overflow:auto; overscroll-behavior:contain; padding:0 7px 5px }
 .qc-list>div>small { display:block; padding:10px 9px 5px }
 .qc-list button { font:inherit; font-size:14px; font-weight:550; text-align:left; width:100%; padding:6px 9px; color:inherit; border:0; border-radius: var(--radius-sm); background:transparent; cursor:pointer }
 .qc-list button:hover,.qc-list .is-current,.quick-classify kbd { background: var(--surface-hover) }
@@ -25,7 +25,7 @@
 .qc-entry > button:first-child { flex: 1; min-width: 0; }
 .qc-entry .qc-pin { width: 34px; height: 36px; justify-content: center; }
 .qc-entry .qc-pin svg[fill="none"] { color: var(--text-tertiary); }
-.quick-classify.creator-center { width:min(720px,94vw); backdrop-filter:none; -webkit-backdrop-filter:none; background:var(--bg); font-size:var(--text-base) }
+.quick-classify.creator-center { width:min(720px,94vw); backdrop-filter:none; -webkit-backdrop-filter:none; background:var(--bg); box-shadow: var(--shadow-dialog),var(--glass-highlight); font-size:var(--text-base) }
 .creator-center header { border-bottom:1px solid var(--line) }
 .creator-center textarea,.creator-center button,.creator-center select,.creator-center input:not([type=checkbox]) { color:inherit; padding:6px 9px; border:1px solid var(--line); background:var(--surface); border-radius:var(--radius-sm); font:inherit }
 .creator-center button { cursor:pointer }

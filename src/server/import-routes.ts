@@ -8,7 +8,7 @@ import { IMPORT_MAX_FILE_BYTES, ImportService, PartialMetadataUpdateError } from
 import { EmptyTrashPartialError, type OfflineItemMetadataPatch, type OfflineItemMetadataResult } from "./offline-import.js";
 import type { ViewerDatabase } from "./db.js";
 import { normalizeTag } from "./media-types.js";
-import { parseTrashDeletion, TrashJobManager } from "./trash-job-manager.js";
+import { parseTrashDeletion, parseTrashItemIds, trashBatchJob, TrashJobManager } from "./trash-job-manager.js";
 
 type RequireAdmin = (request: FastifyRequest, reply: FastifyReply) => Promise<boolean>;
 
@@ -227,84 +227,30 @@ export function registerImportRoutes(
     return reply.code(result.outcome === "completed" ? 200 : 422).send(result);
   });
   const trashJobs = new TrashJobManager();
-  const MAX_TRASH_JOB_ITEMS = 50_000;
-  const TRASH_SLICE_SIZE = 100;
-  const TRASH_SLICE_YIELD_MS = 15;
-  const yieldTrashSlice = (ms = TRASH_SLICE_YIELD_MS): Promise<void> =>
-    ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : new Promise((resolve) => setImmediate(resolve));
-
-  const parseEagleTrashItemIds = (raw: unknown): string[] | null => {
-    if (!Array.isArray(raw) || raw.length === 0) return null;
-    const unique: string[] = [];
-    const seen = new Set<string>();
-    for (const entry of raw) {
-      if (typeof entry !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(entry)) return null;
-      if (seen.has(entry)) continue;
-      seen.add(entry);
-      unique.push(entry);
-      if (unique.length > MAX_TRASH_JOB_ITEMS) return null;
-    }
-    return unique.length > 0 ? unique : null;
-  };
 
   app.post<{ Body: { itemIds?: unknown; profileId?: unknown } }>("/api/admin/items/trash", async (request, reply) => {
     if (!await requireAdmin(request, reply)) return;
     const itemIds = request.body && typeof request.body === "object" ? Reflect.get(request.body, "itemIds") : null;
     const profileId = request.body && typeof request.body === "object" ? Reflect.get(request.body, "profileId") : null;
     if (typeof profileId !== "string" || profileId !== activeProfileId()) return reply.code(409).send({ error: "活动库已切换，请刷新后重试" });
-    const uniqueIds = parseEagleTrashItemIds(itemIds);
+    const uniqueIds = parseTrashItemIds(itemIds, "eagle");
     if (!uniqueIds) return reply.code(400).send({ error: "素材选择无效" });
 
     if (request.headers["x-require-idle"] === "1" && trashJobs.isActive()) {
       return reply.code(409).send({ error: "回收站正在处理其他任务，请稍后重试" });
     }
-    const enqueued = trashJobs.enqueue({
-      kind: "trash",
-      profileId,
-      total: uniqueIds.length,
-      run: async (control) => {
-        let processed = 0;
-        let succeeded = 0;
-        control.update({
-          phase: "moving",
-          total: uniqueIds.length,
-          processed: 0,
-          succeeded: 0,
-          skipped: 0,
-          message: `正在移入回收站 (0/${uniqueIds.length})`,
-        });
-
-        for (let offset = 0; offset < uniqueIds.length; offset += TRASH_SLICE_SIZE) {
-          if (control.isStopped()) return;
-          if (!(await control.waitIfPaused())) return;
-          const chunk = uniqueIds.slice(offset, offset + TRASH_SLICE_SIZE);
-          await service.moveItemsToTrash(chunk, profileId);
-          if (profileId !== activeProfileId()) {
-            throw new Error("活动库已切换，未更新画廊，请刷新素材库检查");
-          }
-          try {
-            db.markDeletedMany(chunk);
-          } catch {
-            throw new Error("素材已移入回收站，但画廊索引更新失败，请同步索引");
-          }
-          processed += chunk.length;
-          succeeded += chunk.length;
-          control.update({
-            processed,
-            succeeded,
-            skipped: 0,
-            message: `正在移入回收站 (${processed}/${uniqueIds.length})`,
-          });
-          if (offset + TRASH_SLICE_SIZE < uniqueIds.length && !control.isStopped()) {
-            await yieldTrashSlice();
-          }
-        }
-
-        if (!control.isStopped()) {
-          control.update({ message: `已将 ${succeeded} 项素材移入回收站` });
-        }
-      },
-    });
+    const enqueued = trashJobs.enqueue(trashBatchJob(profileId, uniqueIds, "trash", 100, async chunk => {
+      await service.moveItemsToTrash(chunk, profileId);
+      if (profileId !== activeProfileId()) {
+        throw new Error("活动库已切换，未更新画廊，请刷新素材库检查");
+      }
+      try {
+        db.markDeletedMany(chunk);
+      } catch {
+        throw new Error("素材已移入回收站，但画廊索引更新失败，请同步索引");
+      }
+      return chunk.length;
+    }));
     return reply.code(202).send({ ok: true, accepted: true, count: uniqueIds.length, job: enqueued.job });
   });
   app.post<{ Body: { itemIds?: unknown; profileId?: unknown } }>("/api/admin/items/restore", async (request, reply) => {
@@ -312,61 +258,24 @@ export function registerImportRoutes(
     const itemIds = request.body && typeof request.body === "object" ? Reflect.get(request.body, "itemIds") : null;
     const profileId = request.body && typeof request.body === "object" ? Reflect.get(request.body, "profileId") : null;
     if (typeof profileId !== "string" || profileId !== activeProfileId()) return reply.code(409).send({ error: "活动库已切换，请刷新后重试" });
-    const uniqueIds = parseEagleTrashItemIds(itemIds);
+    const uniqueIds = parseTrashItemIds(itemIds, "eagle");
     if (!uniqueIds) return reply.code(400).send({ error: "素材选择无效" });
 
     if (request.headers["x-require-idle"] === "1" && trashJobs.isActive()) {
       return reply.code(409).send({ error: "回收站正在处理其他任务，请稍后重试" });
     }
-    const enqueued = trashJobs.enqueue({
-      kind: "restore",
-      profileId,
-      total: uniqueIds.length,
-      run: async (control) => {
-        let processed = 0;
-        let succeeded = 0;
-        let skipped = 0;
-        control.update({
-          phase: "restoring",
-          total: uniqueIds.length,
-          processed: 0,
-          succeeded: 0,
-          skipped: 0,
-          message: `正在还原素材 (0/${uniqueIds.length})`,
-        });
-
-        for (let offset = 0; offset < uniqueIds.length; offset += TRASH_SLICE_SIZE) {
-          if (control.isStopped()) return;
-          if (!(await control.waitIfPaused())) return;
-          const chunk = uniqueIds.slice(offset, offset + TRASH_SLICE_SIZE);
-          const result = await service.restoreItems(chunk, profileId);
-          if (profileId !== activeProfileId()) {
-            throw new Error("活动库已切换，未更新画廊，请刷新素材库检查");
-          }
-          try {
-            if (result.restoredItems.length > 0) db.restoreItemsMany(result.restoredItems);
-          } catch {
-            throw new Error("素材已还原，但画廊索引更新失败，请同步索引");
-          }
-          processed += chunk.length;
-          succeeded += result.restored;
-          skipped += Math.max(0, chunk.length - result.restored);
-          control.update({
-            processed,
-            succeeded,
-            skipped,
-            message: `正在还原素材 (${processed}/${uniqueIds.length})`,
-          });
-          if (offset + TRASH_SLICE_SIZE < uniqueIds.length && !control.isStopped()) {
-            await yieldTrashSlice();
-          }
-        }
-
-        if (!control.isStopped()) {
-          control.update({ message: `已还原 ${succeeded} 项素材` });
-        }
-      },
-    });
+    const enqueued = trashJobs.enqueue(trashBatchJob(profileId, uniqueIds, "restore", 100, async chunk => {
+      const result = await service.restoreItems(chunk, profileId);
+      if (profileId !== activeProfileId()) {
+        throw new Error("活动库已切换，未更新画廊，请刷新素材库检查");
+      }
+      try {
+        if (result.restoredItems.length > 0) db.restoreItemsMany(result.restoredItems);
+      } catch {
+        throw new Error("素材已还原，但画廊索引更新失败，请同步索引");
+      }
+      return result.restored;
+    }));
     return reply.code(202).send({ ok: true, accepted: true, count: uniqueIds.length, job: enqueued.job });
   });
   app.post<{ Body: { profileId?: unknown; confirmation?: unknown; itemIds?: unknown } }>("/api/admin/trash/empty", async (request, reply) => {

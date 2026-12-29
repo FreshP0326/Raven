@@ -42,9 +42,6 @@ export class ObjectLeaseManager {
   constructor(private readonly strictOrderCheck = process.env.NODE_ENV !== "production") {}
 
   private getOrCreate(hash: string): HashState {
-    if (!HEX64_RE.test(hash)) {
-      throw new Error(`Invalid content_hash for lease: ${hash}`);
-    }
     let st = this.states.get(hash);
     if (!st) {
       st = {
@@ -159,9 +156,10 @@ export class ObjectLeaseManager {
     const acquired: string[] = [];
     try {
       for (const h of hashes) {
-        const st = this.getOrCreate(h);
+        let st = this.getOrCreate(h);
         while (st.deletingOp !== null) {
           await new Promise<void>((resolve) => st.deleteDoneWaiters.push(resolve));
+          st = this.getOrCreate(h);
         }
         st.readers += 1;
         acquired.push(h);
@@ -205,13 +203,14 @@ export class ObjectLeaseManager {
     const acquired: string[] = [];
     try {
       for (const h of hashes) {
-        const st = this.getOrCreate(h);
+        let st = this.getOrCreate(h);
         while (st.deletingOp !== null || st.activePublishOp !== null) {
           if (st.deletingOp !== null) {
             await new Promise<void>((resolve) => st.deleteDoneWaiters.push(resolve));
           } else {
             await new Promise<void>((resolve) => st.publishWaiters.push(resolve));
           }
+          st = this.getOrCreate(h);
         }
         st.activePublishOp = operationId;
         acquired.push(h);

@@ -13,9 +13,8 @@ async function dismiss(button: HTMLButtonElement, unreadOnly: boolean) {
   const gallery = button.closest(".gallery-scroll");
   if (!gallery || matchMedia("(prefers-reduced-motion: reduce)").matches) return [];
   const bounds = gallery.getBoundingClientRect();
-  const targets = [...gallery.querySelectorAll<HTMLElement>(
-    unreadOnly ? ".image-tile, [data-unread-count]" : "[data-unread-count]",
-  )].filter(element => {
+  const selector = unreadOnly ? ".image-tile, [data-unread-count]" : "[data-unread-count]";
+  const targets = [...gallery.querySelectorAll<HTMLElement>(selector)].filter(element => {
     const rect = element.getBoundingClientRect();
     return rect.bottom > bounds.top && rect.top < bounds.bottom;
   });
@@ -23,13 +22,23 @@ async function dismiss(button: HTMLButtonElement, unreadOnly: boolean) {
   const animations = targets.map((element, index) => element.animate([
     { scale: 1, rotate: "0deg", opacity: 1 },
     { scale: 1.04, offset: 0.2 },
-    { scale: 0, rotate: "14deg", opacity: 0 },
-  ], { duration: 360, delay: index * Math.min(45, 230 / targets.length), easing: "ease-in-out", fill: "forwards" }));
+    { scale: 0, rotate: unreadOnly ? "10deg" : "0deg", opacity: 0 },
+  ], {
+    duration: unreadOnly ? 320 : 220,
+    delay: index * Math.min(36, 180 / Math.max(1, targets.length)),
+    easing: "cubic-bezier(0.32, 0, 0.67, 0)",
+    fill: "forwards",
+  }));
   animations.push(button.animate([
     { transform: "none" },
-    { transform: "translateY(-8px) rotate(9deg)", offset: 0.3 },
-    { transform: "translateY(30px) scale(0)" },
-  ], { duration: 350, delay: Math.min(280, targets.length * 45), fill: "forwards" }));
+    { transform: "translateY(-6px) rotate(8deg)", offset: 0.3 },
+    { transform: "translateY(24px) scale(0)", opacity: 0 },
+  ], {
+    duration: 280,
+    delay: unreadOnly ? Math.min(200, targets.length * 36) : 60,
+    easing: "cubic-bezier(0.32, 0, 0.67, 0)",
+    fill: "forwards",
+  }));
   await Promise.allSettled(animations.map(animation => animation.finished));
   return animations;
 }
@@ -48,11 +57,16 @@ export function ReadFeedButton({ profileId, creatorId, unreadOnly, onChanged }: 
       await api("/api/admin/creators", {
         method: "POST", headers: { "x-raven-admin": "1" }, body: JSON.stringify({ profileId, ...scope }),
       });
-      const animations = await dismiss(button, unreadOnly);
-      try {
-        await onChanged();
-      } finally {
-        animations.forEach(animation => animation.cancel());
+      // Kick off count/state refresh immediately in parallel with the exit animation when not clearing tiles.
+      if (!unreadOnly) {
+        await Promise.all([dismiss(button, false), Promise.resolve(onChanged())]);
+      } else {
+        const animations = await dismiss(button, true);
+        try {
+          await onChanged();
+        } finally {
+          animations.forEach(animation => animation.cancel());
+        }
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "标记已读失败");

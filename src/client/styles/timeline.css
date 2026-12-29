@@ -36,7 +36,7 @@
   color: rgba(255, 255, 255, 0.9);
   font-size: 12px;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
 
 .media-ctrl-btn:hover {
@@ -102,11 +102,14 @@
   height: 5px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.18);
-  transition: height 120ms ease;
+  transform-origin: center;
+  transition: transform var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out);
 }
 
-.timeline-scrubber:hover .timeline-track-bg {
-  height: 7px;
+.timeline-scrubber:hover .timeline-track-bg,
+.timeline-scrubber.is-scrubbing .timeline-track-bg {
+  transform: scaleY(1.4);
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .timeline-track-fill {
@@ -126,8 +129,16 @@
   border-radius: 50%;
   background: #ffffff;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, -50%) scale(1);
   pointer-events: none;
+  transition: transform var(--duration-fast) var(--ease-spring), box-shadow var(--duration-fast) var(--ease-out);
+}
+.timeline-scrubber:hover .timeline-track-thumb {
+  transform: translate(-50%, -50%) scale(1.16);
+}
+.timeline-scrubber.is-scrubbing .timeline-track-thumb {
+  transform: translate(-50%, -50%) scale(1.3);
+  box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.28), 0 1px 4px rgba(0, 0, 0, 0.55);
 }
 
 .timeline-hover-tooltip,
@@ -146,6 +157,18 @@
   pointer-events: none;
   z-index: 6;
 }
+.timeline-hover-tooltip {
+  animation: popover-in var(--duration-fast) var(--ease-out) both;
+}
+.audio-hover-tooltip {
+  opacity: 0;
+  transform: translate(-50%, 3px);
+  transition: opacity var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
+}
+.audio-hover-tooltip[data-visible="true"] {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
 
 .timeline-marker-pin {
   position: absolute;
@@ -159,11 +182,11 @@
   transform: translate(-50%, -50%);
   cursor: pointer;
   z-index: 4;
-  transition: transform 120ms ease;
+  transition: transform var(--duration-fast) var(--ease-spring);
 }
 
 .timeline-marker-pin:hover {
-  transform: translate(-50%, -50%) scale(1.22);
+  transform: translate(-50%, -50%) scale(1.24);
   z-index: 5;
 }
 
@@ -184,6 +207,7 @@
   color: #f3f4f6;
   pointer-events: none;
   z-index: 8;
+  animation: popover-in var(--duration-fast) var(--ease-out) both;
 }
 
 .timeline-marker-popover strong {
@@ -209,6 +233,7 @@
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(110, 231, 183, 0.35);
+  animation: content-fade-in var(--duration-base) var(--ease-out) both;
 }
 
 .timeline-bookmark-editor-meta {
@@ -256,6 +281,10 @@
   border: 2px solid transparent;
   padding: 0;
   cursor: pointer;
+  transition: transform var(--duration-fast) var(--ease-spring), border-color var(--duration-fast) var(--ease-out);
+}
+.timeline-color-dot:hover {
+  transform: scale(1.18);
 }
 
 .timeline-color-dot.is-selected {
@@ -307,6 +336,7 @@
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid rgba(255, 255, 255, 0.12);
   overflow: hidden;
+  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
 }
 
 .timeline-bookmark-chip.is-active {

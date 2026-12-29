@@ -114,6 +114,7 @@ CREATE TABLE IF NOT EXISTS assets (
   height INTEGER NOT NULL DEFAULT 0 CHECK(height >= 0),
   has_thumbnail INTEGER NOT NULL DEFAULT 0 CHECK(has_thumbnail IN (0, 1)),
   source_url TEXT NOT NULL DEFAULT '',
+  published_at INTEGER,
   provenance_json TEXT NOT NULL DEFAULT '{}',
   source_domain TEXT NOT NULL DEFAULT '',
   btime INTEGER NOT NULL,
@@ -135,6 +136,7 @@ CREATE INDEX IF NOT EXISTS idx_assets_media_type ON assets(is_deleted, media_typ
 CREATE INDEX IF NOT EXISTS idx_assets_star ON assets(is_deleted, star, modification_time DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_size ON assets(is_deleted, size);
 CREATE INDEX IF NOT EXISTS idx_assets_dims ON assets(is_deleted, width, height);
+CREATE INDEX IF NOT EXISTS idx_assets_published ON assets(is_deleted, published_at);
 CREATE INDEX IF NOT EXISTS idx_assets_btime ON assets(is_deleted, btime);
 CREATE INDEX IF NOT EXISTS idx_assets_mtime ON assets(is_deleted, mtime);
 CREATE INDEX IF NOT EXISTS idx_assets_domain ON assets(is_deleted, source_domain) WHERE source_domain <> '';
@@ -419,6 +421,8 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
     const assetColumns = db.prepare("PRAGMA table_info(assets)").all() as Array<{ name: string }>;
     if (assetColumns.length && !assetColumns.some((column) => column.name === "provenance_json"))
       db.exec("ALTER TABLE assets ADD COLUMN provenance_json TEXT NOT NULL DEFAULT '{}'");
+    if (assetColumns.length && !assetColumns.some(column => column.name === "published_at"))
+      db.exec("ALTER TABLE assets ADD COLUMN published_at INTEGER");
     const legacy = ["creator_extra_sources","creator_source_health"].filter(table =>
       db.prepare("SELECT count(*) FROM pragma_table_info(?) WHERE pk>0").pluck().get(table) === 2);
     for (const table of legacy) db.exec(`ALTER TABLE ${table} RENAME TO ${table}_single`);

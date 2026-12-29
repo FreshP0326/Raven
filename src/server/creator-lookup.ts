@@ -1,3 +1,4 @@
+import { parseCreatorHomepageUrl, type ArtistMatch, type HomepageMatches, type Provider } from "./subscription.js";
 import {
   type Probe,
   type Finding,
@@ -205,7 +206,7 @@ export async function findArtistCandidates(names: Set<string>, exact = false) {
   for (const name of names) {
     const direct = name.match(/^https:\/\/danbooru\.donmai\.us\/artists\/(\d+)\/?$/);
     const url = /^https?:\/\//i.test(name);
-    if (url && /[?#@]/.test(name)) throw new CreatorInputError("请使用不含查询参数的公开主页链接");
+    if (url && (/[?#]/.test(name) || (name.includes("@") && !parseCreatorHomepageUrl(name)))) throw new CreatorInputError("请使用不含查询参数的公开主页链接");
     const artists = direct
       ? await query("/artists/" + direct[1] + ".json", {})
       : await query("/artists.json", {
@@ -253,6 +254,7 @@ async function gelbooruArtist(tag: string, signal?: AbortSignal) {
     const response = await request({ page: "dapi", s: "tag", q: "index", json: "1", name_pattern: tag, limit: "20", api_key: apiKey, user_id: userId });
     if (response.ok) {
       const data: unknown = await response.json();
+      if (isRecord(data) && isRecord(data["@attributes"]) && Number(data["@attributes"].count) === 0) return false;
       if (!isRecord(data) || !Array.isArray(data.tag)) throw new Error();
       return data.tag.some(t => isRecord(t) && Number(t.type) === 1 && t.name === tag);
     }
@@ -404,4 +406,36 @@ export async function checkRemoteBatch(probes: Probe[], signal?: AbortSignal): P
     }
   }
   return results;
+}
+
+// Preview only. Never populate the persistent discovery inbox while the user types.
+export async function matchHomepage(raw: unknown, order: Provider[]): Promise<HomepageMatches> {
+  const home = typeof raw === "string" && parseCreatorHomepageUrl(raw);
+  if (!home) throw new CreatorInputError("请输入有效的公开主页链接");
+  if (home.provider === "gelbooru" || home.provider === "danbooru") {
+    return { candidates: [], preferred: null };
+  }
+  const url = home.provider === "pixiv"
+    ? "https://www.pixiv.net/users/" + home.tag.match(/\d+/)?.[0]
+    : home.tag;
+  let artists = await findArtistCandidates(new Set([url]));
+  if (!artists.length && home.provider === "x") {
+    artists = await findArtistCandidates(new Set([url.replace("https://x.com/", "https://twitter.com/")]));
+  }
+  const tags = [...new Set(artists.map(a => a.name))];
+  const candidates: ArtistMatch[] = tags.map(tag => ({ provider: "danbooru", tag }));
+  let warning: string | undefined;
+  if (tags.length) {
+    const batch = await gelbooruArtistsBatch(tags).catch(() => null);
+    for (const tag of tags) {
+      try {
+        if (batch?.get(tag) ?? await gelbooruArtist(tag)) candidates.push({ provider: "gelbooru", tag });
+      } catch {
+        warning = "Gelbooru 核验失败";
+      }
+    }
+  }
+  const rank = (provider: Provider) => order.includes(provider) ? order.indexOf(provider) : order.length;
+  candidates.sort((a,b) => rank(a.provider) - rank(b.provider));
+  return { candidates, preferred: candidates.find(c => order.includes(c.provider)) ?? null, warning };
 }

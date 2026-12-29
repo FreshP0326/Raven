@@ -39,6 +39,46 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  transition: box-shadow var(--duration-base) var(--ease-out), border-color var(--duration-base) var(--ease-out);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .audio-player-disc {
+    animation: raven-spin 12s linear infinite;
+    animation-play-state: paused;
+  }
+  .audio-player-stage.is-playing .audio-player-disc {
+    animation-play-state: running;
+    border-color: rgba(110, 231, 183, 0.78);
+    box-shadow: 0 0 18px rgba(110, 231, 183, 0.25);
+  }
+}
+@keyframes media-hud-pop {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.84); }
+  22% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  75% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(1.06); }
+}
+@keyframes dock-center-up {
+  from { opacity: 0; transform: translate(-50%, 10px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+.media-feedback-hud {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 9;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 18px;
+  border-radius: 999px;
+  background: rgba(14, 16, 22, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f9fafb;
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+  animation: media-hud-pop 520ms var(--ease-out) forwards;
 }
 
 .audio-player-meta {
@@ -148,6 +188,7 @@
 }
 
 .video-viewport {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -205,6 +246,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  animation: dock-center-up var(--duration-base) var(--ease-out) both;
 }
 
 .gif-dock-status {
@@ -234,6 +276,11 @@
   width: 100%;
   height: 100%;
   cursor: grab;
+  opacity: 0;
+  transition: opacity var(--duration-base) var(--ease-out);
+}
+.model3d-stage.is-ready .model3d-canvas-host {
+  opacity: 1;
 }
 
 .model3d-canvas-host:active {
@@ -251,6 +298,7 @@
   color: #f3f4f6;
   font-size: 14px;
   pointer-events: none;
+  animation: content-fade-in var(--duration-fast) var(--ease-out) both;
 }
 
 .model3d-overlay-status.is-error {
@@ -272,6 +320,7 @@
   color: rgba(255, 255, 255, 0.9);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+  animation: content-fade-in var(--duration-base) var(--ease-out) both;
 }
 
 .model3d-toolbar {
@@ -289,6 +338,7 @@
   border-radius: 14px;
   background: rgba(14, 16, 22, 0.94);
   border: 1px solid rgba(255, 255, 255, 0.14);
+  animation: dock-center-up var(--duration-base) var(--ease-out) both;
 }
 
 .model3d-anim-controls {

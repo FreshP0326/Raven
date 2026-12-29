@@ -1,17 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeTempDir } from "../temp-directory.js";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { LibraryEngineManager } from "../../src/server/library-engine-manager.js";
 import { LibraryProfileStore } from "../../src/server/library-profiles.js";
 import { migrateEagleToVault, VaultApplicationService } from "../../src/server/vault/index.js";
-
-const tempDirs: string[] = [];
-function makeTempDir(prefix: string): string {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(d);
-  return d;
-}
 
 function createMockEagleLibrary(dir: string): void {
   mkdirSync(join(dir, "images", "ITEM001.info"), { recursive: true });
@@ -52,13 +45,6 @@ function createMockEagleLibrary(dir: string): void {
   );
   writeFileSync(join(dir, "images", "ITEM002.info", "Deleted Sketch.jpg"), Buffer.from("fake-jpg-bytes-2"));
 }
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const d = tempDirs.pop()!;
-    rmSync(d, { recursive: true, force: true });
-  }
-});
 
 describe("Eagle <-> Vault-V1 Dual-Engine Switcher & Lossless Migration CLI", () => {
   it("supports registering, validating, creating, and switching cleanly between Eagle and Vault-V1 libraries (with Safe Eject)", async () => {

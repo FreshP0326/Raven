@@ -1,5 +1,6 @@
 import { ChevronDown, Folder as FolderIcon, Layers3 } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { api } from "../api";
 import type { DragEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Folder } from "../types";
@@ -10,6 +11,7 @@ import type { InternalDrag, MoveDrop, StartInternalDrag } from "../drag-move";
 
 interface SubfolderGalleryProps {
   folders: Folder[];
+  deferredCovers?: boolean;
   showAll: boolean;
   onShowAllChange: (showAll: boolean) => void;
   onSelect: (id: string) => void;
@@ -26,15 +28,70 @@ const CARD_WIDTH = 116;
 const CARD_HEIGHT = 112;
 const CARD_GAP = 8;
 
+const DeferredCovers = createContext(false);
+// A refreshed library replaces its Folder objects, including on access or vault changes.
+const covers = new WeakMap<Folder, Promise<string | null>>();
+const pending = new Map<Folder, (cover: string | null) => void>();
+
+async function flushCovers() {
+  const batch = Array.from(pending).slice(0, 32);
+  const query = new URLSearchParams();
+  for (const [folder] of batch) {
+    pending.delete(folder);
+    query.append("id", folder.id);
+  }
+  if (pending.size) requestAnimationFrame(flushCovers);
+  try {
+    const rows = await api<Array<{ uid: string; cover: string | null }>>(`/api/folder-covers?${query}`);
+    const byId = new Map(rows.map(row => [row.uid, row.cover]));
+    for (const [folder, resolve] of batch) resolve(byId.get(folder.id) ?? null);
+  } catch {
+    for (const [folder, resolve] of batch) {
+      covers.delete(folder);
+      resolve(null);
+    }
+  }
+}
+
+function loadCover(folder: Folder) {
+  const cached = covers.get(folder);
+  if (cached) return cached;
+  const result = new Promise<string | null>(resolve => {
+    if (!pending.size) requestAnimationFrame(flushCovers);
+    pending.set(folder, resolve);
+  });
+  covers.set(folder, result);
+  return result;
+}
+
 const FolderCover = memo(function FolderCover({ folder, mediaAccess, mediaTier }: { folder: Folder; mediaAccess: MediaAccess | null; mediaTier: MediaTier }) {
+  const deferred = useContext(DeferredCovers);
+  const placeholder = useRef<HTMLDivElement>(null);
+  const [loaded, setLoaded] = useState<{ folder: Folder; id: string | null }>();
+  const coverId = folder.coverItemId ?? (loaded?.folder === folder ? loaded.id : undefined);
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [folder.coverItemId, mediaAccess?.token]);
-  if (!folder.coverItemId || failed) {
-    return <div className="subfolder-cover fallback"><FolderIcon size={25} strokeWidth={1.35} /></div>;
+  useEffect(() => setFailed(false), [coverId, mediaAccess?.token]);
+  useEffect(() => {
+    if (!deferred || coverId !== undefined || !placeholder.current || folder.itemCount === 0) return;
+    let active = true;
+    const load = () => void loadCover(folder).then(id => {
+      if (active) setLoaded({ folder, id });
+    });
+    const observer = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer?.disconnect();
+      load();
+    });
+    if (observer) observer.observe(placeholder.current);
+    else load();
+    return () => { active = false; observer?.disconnect(); };
+  }, [deferred, folder, coverId]);
+  if (!coverId || failed) {
+    return <div ref={placeholder} className="subfolder-cover fallback"><FolderIcon size={25} strokeWidth={1.35} /></div>;
   }
   return (
     <div className="subfolder-cover">
-      <img src={mediaUrl(folder.coverItemId, 0, "thumbnail", mediaAccess, undefined, mediaTier)} alt="" draggable={false} loading="lazy" decoding="async" onError={() => setFailed(true)} />
+      <img src={mediaUrl(coverId, 0, "thumbnail", mediaAccess, undefined, mediaTier)} alt="" draggable={false} loading="lazy" decoding="async" onError={() => setFailed(true)} />
     </div>
   );
 });
@@ -92,7 +149,7 @@ const SubfolderCard = memo(function SubfolderCard({ folder, mediaAccess, mediaTi
   );
 });
 
-export const SubfolderGallery = memo(function SubfolderGallery({ folders, showAll, onShowAllChange, onSelect, mediaAccess, dragActive, forbiddenIds, onFolderDragStart, onFolderDragEnd, onMoveDrop }: SubfolderGalleryProps) {
+export const SubfolderGallery = memo(function SubfolderGallery({ folders, deferredCovers, showAll, onShowAllChange, onSelect, mediaAccess, dragActive, forbiddenIds, onFolderDragStart, onFolderDragEnd, onMoveDrop }: SubfolderGalleryProps) {
   const [collapsed, setCollapsed] = useState(false);
   const gridRef = useRef<HTMLDivElement>(null);
   const [gridWidth, setGridWidth] = useState(0);
@@ -147,6 +204,7 @@ export const SubfolderGallery = memo(function SubfolderGallery({ folders, showAl
     </>
   );
   return (
+    <DeferredCovers.Provider value={Boolean(deferredCovers && !folded)}>
     <section className={`subfolder-section ${showAll ? "is-full" : folded ? "is-collapsed" : ""}`} aria-labelledby="subfolder-heading">
       <div className="subfolder-heading-row">
         {showAll ? <div className="subfolder-heading">{heading}</div> : (
@@ -159,39 +217,69 @@ export const SubfolderGallery = memo(function SubfolderGallery({ folders, showAl
           {showAll ? "← 返回素材" : "查看全部 →"}
         </button>
       </div>
-      {!folded && (
+      {!showAll && (
+        <div className={`subfolder-collapse-body${folded ? " is-collapsed" : ""}`} inert={folded || undefined}>
+          <div className="subfolder-collapse-inner">
+            {virtualized ? (
+              <div
+                ref={gridRef}
+                className="subfolder-grid"
+                style={{ position: "relative" }}
+              >
+                <div style={{ position: "relative", flexShrink: 0, width: virtualizer.getTotalSize(), height: CARD_HEIGHT }}>
+                  {virtualizer.getVirtualItems().map((entry) => {
+                    const folder = folders[entry.index];
+                    if (!folder) return null;
+                    return (
+                      <SubfolderCard
+                        key={folder.id}
+                        folder={folder}
+                        mediaAccess={mediaAccess}
+                        mediaTier={mediaTier}
+                        canDrag={canDrag}
+                        dragActive={dragActive}
+                        forbidden={forbiddenIds.has(folder.id)}
+                        onSelect={onSelect}
+                        onFolderDragStart={onFolderDragStart}
+                        onFolderDragEnd={onFolderDragEnd}
+                        onMoveDrop={onMoveDrop}
+                        style={{ position: "absolute", left: 0, top: 0, transform: `translateX(${entry.start}px)` }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="subfolder-grid" ref={gridRef}>
+                {folders.map((folder) => (
+                  <SubfolderCard
+                    key={folder.id}
+                    folder={folder}
+                    mediaAccess={mediaAccess}
+                    mediaTier={mediaTier}
+                    canDrag={canDrag}
+                    dragActive={dragActive}
+                    forbidden={forbiddenIds.has(folder.id)}
+                    onSelect={onSelect}
+                    onFolderDragStart={onFolderDragStart}
+                    onFolderDragEnd={onFolderDragEnd}
+                    onMoveDrop={onMoveDrop}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {showAll && (
         virtualized ? (
           <div
             ref={gridRef}
             className="subfolder-grid"
             style={{ position: "relative" }}
           >
-            <div
-              style={showAll
-                ? { position: "relative", width: "100%", height: virtualizer.getTotalSize() }
-                : { position: "relative", width: virtualizer.getTotalSize(), height: CARD_HEIGHT }}
-            >
+            <div style={{ position: "relative", width: "100%", height: virtualizer.getTotalSize() }}>
               {virtualizer.getVirtualItems().map((entry) => {
-                if (!showAll) {
-                  const folder = folders[entry.index];
-                  if (!folder) return null;
-                  return (
-                    <SubfolderCard
-                      key={folder.id}
-                      folder={folder}
-                      mediaAccess={mediaAccess}
-                      mediaTier={mediaTier}
-                      canDrag={canDrag}
-                      dragActive={dragActive}
-                      forbidden={forbiddenIds.has(folder.id)}
-                      onSelect={onSelect}
-                      onFolderDragStart={onFolderDragStart}
-                      onFolderDragEnd={onFolderDragEnd}
-                      onMoveDrop={onMoveDrop}
-                      style={{ position: "absolute", left: 0, top: 0, transform: `translateX(${entry.start}px)` }}
-                    />
-                  );
-                }
                 const startIdx = entry.index * cols;
                 return (
                   <div
@@ -250,5 +338,6 @@ export const SubfolderGallery = memo(function SubfolderGallery({ folders, showAl
         <div className="subfolder-collapsed-summary"><Layers3 size={14} />{folders.length.toLocaleString()} 个子文件夹</div>
       )}
     </section>
+    </DeferredCovers.Provider>
   );
 });

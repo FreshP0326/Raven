@@ -190,7 +190,7 @@ export function SecuritySettingsPanel({ onSignedOut, renderQr, shareFilter }: Se
                   <span>会话独立保存，素材库离线或切换不会使登录失效。</span>
                 </div>
                 <button type="button" className="security-button" disabled={state.status === "loading" || Boolean(busyId)} onClick={() => void loadSessions()}>
-                  <RefreshCw size={14} aria-hidden="true" />刷新
+                  <RefreshCw size={14} className={state.status === "loading" ? "spin" : undefined} aria-hidden="true" />刷新
                 </button>
               </div>
 

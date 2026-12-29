@@ -2,8 +2,10 @@ import Database from "better-sqlite3";
 
 // Workers run directly from TypeScript in tests and compiled JavaScript in production.
 const suffix = import.meta.url.endsWith(".ts") ? "ts" : "js";
+const { findKnownSyncItems }: typeof import("./creator-sync.js") = await import(`./creator-sync.${suffix}`);
+const { taskActivity }: typeof import("./creator-tasks.js") = await import(`./creator-tasks.${suffix}`);
 const { indexedRead, refreshIndex, releaseQueryIndex, folderSql }: typeof import("./query-index.js") = await import(`./query-index.${suffix}`);
-const { listCreators, computeCreatorUsage, creatorPreviews, creatorDetail, readCreatorAvatarBlobFromDb, resolveCreatorAvatarFromDb }: typeof import("./creators.js") = await import(`./creators.${suffix}`);
+const { listCreators, listCreatorsSummary, creatorSortStats, computeCreatorUsage, creatorPreviews, creatorDetail, readCreatorAvatarBlobBytesFromDb, resolveCreatorAvatarFromDb }: typeof import("./creators.js") = await import(`./creators.${suffix}`);
 const { parseSocialAvatarUrl }: typeof import("../../avatar-sites.js") = await import(`../../avatar-sites.${suffix}`);
 const { resolveMediaAccess }: typeof import("./media-access.js") = await import(`./media-access.${suffix}`);
 const { scanAnchor }: typeof import("../../similarity-anchor.js") = await import(`../../similarity-anchor.${suffix}`);
@@ -31,10 +33,14 @@ const handleMessage = createReadWorkerHandler(db, configuredIndex, {
   releaseQueryIndex,
   folderSql,
   listCreators,
+  listCreatorsSummary,
+  creatorSortStats,
   computeCreatorUsage,
   creatorPreviews,
+  findKnownSyncItems,
+  taskActivity,
   creatorDetail,
-  readCreatorAvatarBlobFromDb,
+  readCreatorAvatarBlobBytesFromDb,
   resolveCreatorAvatarFromDb,
   parseSocialAvatarUrl,
   resolveMediaAccess,

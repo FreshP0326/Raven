@@ -1,10 +1,12 @@
+import type { PublicationStatus } from "../../server/publication-backfill";
 import { SavedContext } from "../settings-save";
 import { useContext, useEffect, useState, useRef } from "react";
-import { ArrowUp, ArrowDown, Clock, Globe, GripVertical, Inbox, Minus, Plus, UserRound } from "lucide-react";
+import { ArrowUp, ArrowDown, Clock, ArrowRight, GripVertical, Inbox, Minus, Plus, UserRound } from "lucide-react";
 import type { AvatarPolicy, AvatarSite, SyncSettings } from "../../server/vault/index";
 import { avatarSites, DEFAULT_AVATAR_ORDER } from "../../server/avatar-sites";
 import { api } from "../api";
 import { notifySyncActivityChanged } from "../sync-status";
+import type { NetworkSettings } from "../../server/network-settings";
 import { SyncTools } from "./SyncTools";
 
 import { PRIMARY_SYNC_PROVIDERS, sites, type Provider, type Subscription } from "../../server/subscription";
@@ -12,6 +14,8 @@ import { Row, Segment, Slider, Toggle } from "./SettingControls";
 
 type Props = {
   onTools: () => void;
+  onNavigate?: (section: "network" | "index") => void;
+  profileName?: string;
   profileId?: string;
   conversion: boolean;
   onImported?: () => void | Promise<void>;
@@ -36,11 +40,69 @@ function Stepper({ label, value, min, max, step = 1, save }: {
   </div>;
 }
 
+function publicationRequest(profileId: string, action: "publicationStart" | "publicationStop" | "publicationStatus", signal?: AbortSignal) {
+  return api<PublicationStatus>("/api/admin/creators", { method: "POST", headers: { "x-raven-admin": "1" },
+    body: JSON.stringify({ profileId, action }), signal });
+}
+
+function PublicationTask({ profileId }: { profileId: string }) {
+  const [status, setStatus] = useState<PublicationStatus>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const running = status?.state === "running";
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const next = await publicationRequest(profileId, "publicationStatus", controller.signal);
+        if (controller.signal.aborted) return;
+        setStatus(next);
+        setError("");
+        if (next.state !== "running") return;
+      } catch {
+        if (controller.signal.aborted) return;
+        setError("读取补齐进度失败，稍后重试");
+      }
+      timer = setTimeout(refresh, 2000);
+    }
+    if (!busy) void refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [profileId, busy]);
+
+  async function toggle() {
+    setBusy(true);
+    setError("");
+    try {
+      setStatus(await publicationRequest(profileId, running ? "publicationStop" : "publicationStart"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "操作失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const labels = { idle: "", running: "正在补齐", stopped: "已停止", completed: "已完成", failed: "任务中断，可重新开始" };
+  return <>
+    <Row label="补齐发布时间" hint="仅查询缺少发布时间的作品，不下载图片。">
+      <button type="button" className="security-button" disabled={busy || !status} onClick={() => void toggle()}>
+        {running ? "停止补齐" : "开始补齐"}
+      </button>
+    </Row>
+    {error && <p role="alert">{error}</p>}
+    {status && status.state !== "idle" && <p role="status">
+      {labels[status.state]} · 已检查 {status.checked} · 已补齐 {status.updated} · 查询失败 {status.failed} · 未查到 {status.missing} · 无可用来源 {status.unsupported}
+    </p>}
+  </>;
+}
+
 function RetryTasks({profileId}: {profileId:string}) {
   const [summary,setSummary] = useState("");
   const [busy,setBusy] = useState(false);
+  const [confirming,setConfirming] = useState(false);
   async function retry(){
-    if(!window.confirm("重试当前图库中所有失败的同步和转换任务？"))return;
+    setConfirming(false);
+    setSummary("");
     setBusy(true);
     try{
       await api("/api/admin/creators",{method:"POST",headers:{"x-raven-admin":"1"},
@@ -51,16 +113,23 @@ function RetryTasks({profileId}: {profileId:string}) {
     finally{setBusy(false);}
   }
   return <>
-    <button className="security-button" disabled={busy} onClick={() => void retry()}>重试失败任务</button>
+    <Row label="重试失败任务" hint="重新执行当前库中失败的同步和转换任务。">
+      {confirming ? <div className="sync-actions">
+        <button className="security-button" onClick={() => setConfirming(false)}>取消</button>
+        <button className="security-button" onClick={() => void retry()}>确认全部重试</button>
+      </div> : <button className="security-button" disabled={busy} onClick={() => setConfirming(true)}>{busy ? "提交中…" : "重试"}</button>}
+    </Row>
     {summary && <p role="status">{summary}</p>}
   </>;
 }
 
-function Sources({ policy, includeVideos, save, saveVideos }: {
+function Sources({ policy, includeVideos, maxItems, save, saveVideos, saveMaxItems }: {
   policy: Subscription;
   includeVideos: boolean;
+  maxItems: number;
   save: (next: Subscription) => void;
   saveVideos: (next: boolean) => void;
+  saveMaxItems: (next: number) => void;
 }) {
   const {order, mode, review} = policy;
   const drag = useRef<number | null>(null);
@@ -118,6 +187,9 @@ function Sources({ policy, includeVideos, save, saveVideos }: {
       value={review ? "review" : "auto"} onChange={v => save({...policy,review:v === "review"})}/></Row>
     <Row label="社交平台同步视频" hint="X、Misskey、Mastodon、Bluesky、Bilibili 默认仅下载创作者发布的图片；开启后同时下载视频。">
       <Toggle label="社交平台同步视频" value={includeVideos} onChange={saveVideos}/>
+    </Row>
+    <Row label="每次同步上限" hint="单次同步最多处理的作品数，0 表示不限制。超出的作品留到下次同步。">
+      <Stepper label="每次同步上限" value={maxItems} min={0} max={100000} save={saveMaxItems}/>
     </Row>
   </section>;
 }
@@ -314,9 +386,29 @@ function requestSettings(profileId:string,patch?:Partial<SyncSettings>,signal?:A
     body:JSON.stringify({action:"syncSettings",profileId,patch}),signal});
 }
 
-export function SyncSettingsPanel({onTools,profileId,conversion,onImported}: Props) {
+const syncTabs = ["规则与调度", "下载", "维护"] as const;
+
+function NetworkLink({onOpen}: {onOpen: () => void}) {
+  const [network, setNetwork] = useState<NetworkSettings>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void api<NetworkSettings>("/api/admin/network-settings", {signal: controller.signal})
+      .then(value => { if (!controller.signal.aborted) setNetwork(value); })
+      .catch(() => { /* The link still works without a summary. */ });
+    return () => controller.abort();
+  }, []);
+  const modes = { direct: "直连", system: "系统代理", manual: "手动代理" };
+  const size = network ? network.maxFileSizeBytes / 1024 ** 2 : 0;
+  return <Row label="应用代理与连接测试" hint={network
+    ? modes[network.proxyMode] + " · 单文件上限 " + (size >= 1024 ? size / 1024 + " GiB" : size + " MiB")
+    : "设置应用代理、单文件上限并测试站点连接"}>
+    <button className="sync-link" onClick={onOpen}>前往网络与下载 <ArrowRight size={14}/></button>
+  </Row>;
+}
+
+export function SyncSettingsPanel({onTools,onNavigate,profileName,profileId,conversion,onImported}: Props) {
   const saved = useContext(SavedContext);
-  const [tab,setTab] = useState<"base"|"net">(profileId ? "base" : "net");
+  const [tab,setTab] = useState<typeof syncTabs[number]>("规则与调度");
   const [settings,setSettings] = useState<SyncSettings>();
   const [error,setError] = useState("");
   const [revision,setRevision] = useState(0);
@@ -349,8 +441,8 @@ export function SyncSettingsPanel({onTools,profileId,conversion,onImported}: Pro
 
   function fields(s: SyncSettings) {
     const toggle = (key:"enabled"|"catchUp"|"rotate"|"warp"|"autoConvert"|"replaceAfterConvert",label:string,hint?:string) =>
-      <Row label={label} hint={hint}><Toggle label={label} value={s[key]} onChange={v => void save({[key]:v})}/></Row>;
-    const number = (key:"hours"|"scans"|"downloads"|"retries"|"warpPort"|"start"|"end",label:string,min:number,max:number) =>
+      <Row label={label} hint={hint}><Toggle label={label} value={failed?.[key] ?? s[key]} onChange={v => void save({[key]:v})}/></Row>;
+    const number = (key:"hours"|"start"|"end",label:string,min:number,max:number) =>
       <Stepper label={label} value={s[key]} min={min} max={max} save={v => void save({[key]:v})}/>;
     if(conversion) {
       const c = s.conversion;
@@ -375,11 +467,12 @@ export function SyncSettingsPanel({onTools,profileId,conversion,onImported}: Pro
     }
     const customHours = custom || ![6,12,24].includes(s.hours);
     const timed = windowDraft || s.start !== s.end;
-    if(tab === "base") return <div className="pref-stack">
+    if(tab === "规则与调度") return <div className="pref-stack">
       <div className="pref-columns">
-      <Sources policy={s.subscription} includeVideos={Boolean(s.includeVideos)}
+      <Sources policy={s.subscription} includeVideos={Boolean(s.includeVideos)} maxItems={s.maxItems ?? 0}
         save={subscription => void save({subscription})}
-        saveVideos={includeVideos => void save({includeVideos})}/>
+        saveVideos={includeVideos => void save({includeVideos})}
+        saveMaxItems={maxItems => void save({maxItems})}/>
       <section className="settings-card">
         <h2><Clock size={16}/>定时调度</h2>
         {toggle("enabled","后台自动同步","只检查已开启定时同步的订阅，关闭后当前任务继续。")}
@@ -401,31 +494,80 @@ export function SyncSettingsPanel({onTools,profileId,conversion,onImported}: Pro
       {profileId && <AvatarSettingsCard profileId={profileId} policy={s.avatar} busy={busy}
         save={avatar => void save({avatar})} onImported={onImported}/>}
     </div>;
-    return <section className="settings-card">
-      <h2><Globe size={16}/>网络与并发</h2>
-      <div className="pref-trio">
-        <div>枚举并发{number("scans","枚举并发",1,8)}</div>
-        <div>下载并发{number("downloads","下载并发",1,12)}</div>
-        <div>重试次数{number("retries","网络重试次数",0,5)}</div>
-      </div>
-      {toggle("rotate","网络故障自动换节点","轮换服务器配置的代理列表，不改变系统代理。")}
-      {toggle("warp","Gelbooru WARP SOCKS5","仅用于下载 Gelbooru 文件，本地代理不可用时停止下载。")}
-      {s.warp && <Row label="本地代理端口" hint="127.0.0.1">{number("warpPort","本地代理端口",1024,65535)}</Row>}
-    </section>;
+    const draft = {...s, ...failed};
+    function downloadNumber(key: "scans"|"downloads"|"retries", label: string, hint: string, min: number, max: number) {
+      return <>
+        <Row label={label} hint={hint}>
+          <Stepper label={label} value={draft[key]} min={min} max={max} save={next => void save({[key]:next})}/>
+        </Row>
+        {failed && key in failed && failure}
+      </>;
+    }
+    return <div className="sync-download">
+      <h2>并发与重试</h2>
+      {downloadNumber("scans","来源并发","同时检查的来源数量，范围 1 至 8。",1,8)}
+      {downloadNumber("downloads","同步下载并发","当前库同时下载的文件数量，范围 1 至 12。",1,12)}
+      {downloadNumber("retries","失败重试次数","网络请求失败后自动重试，范围 0 至 5。",0,5)}
+      <h2>代理例外</h2>
+      {toggle("rotate","故障时轮换代理节点","轮换服务器配置的代理列表，不改变系统代理。")}
+      {failed?.rotate !== undefined && failure}
+      {toggle("warp","Gelbooru WARP 代理","仅用于下载 Gelbooru 文件。代理不可用时停止下载。")}
+      {failed?.warp !== undefined && failure}
+      {draft.warp && <div className="sync-subrow">
+        <Row label="本地代理端口" hint="端口范围 1024 至 65535。">
+          <label className="sync-port">127.0.0.1:<input type="number" aria-label="本地代理端口" required
+            min={1024} max={65535} defaultValue={draft.warpPort} key={draft.warpPort}
+            onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+            onBlur={({currentTarget: input}) => {
+              if (!input.validity.valid) { input.value = String(draft.warpPort); return; }
+              if (input.valueAsNumber !== draft.warpPort) void save({warpPort: input.valueAsNumber});
+            }}/></label>
+        </Row>
+        {failed?.warpPort !== undefined && failure}
+      </div>}
+      {onNavigate && <NetworkLink onOpen={() => onNavigate("network")}/>}
+    </div>;
   }
 
-  return <div className={tab === "net" && !conversion ? "pref-stack pref-network" : "pref-stack"}>
-    {!conversion && profileId && <Segment label="同步设置" value={tab} options={[["base","基础规则"],["net","网络与维护"]]} onChange={setTab}/>}
-    {error && <div role="alert" className="settings-row-error">{error} <button className="security-button" disabled={busy}
-      onClick={() => {if(failed) void save(failed); else {setError("");setRevision(n => n+1);}}}>重试</button></div>}
-    {!profileId ? <p className="sync-note">切换到 Vault 图库后，可以设置后台同步、下载和图片处理。</p>
-      : settings ? <fieldset className="pref-fields" disabled={busy}>{fields(settings)}</fieldset>
-      : !error && <p>正在读取同步设置…</p>}
-    {!conversion && tab === "net" && profileId && (
-        <div className="sync-tools"><SyncTools profileId={profileId} disabled={busy}/>
-          <button className="security-button" onClick={onTools}>配置外部工具</button>
-          <RetryTasks profileId={profileId}/>
-        </div>
-    )}
+  const failure = error && <div role="alert" className="settings-row-error sync-actions">{error}
+    <button className="security-button" disabled={busy}
+      onClick={() => {if(failed) void save(failed); else {setError("");setRevision(n => n+1);}}}>重试</button>
+    {failed && <button className="security-button" onClick={() => {setFailed(undefined);setError("");}}>还原</button>}
+  </div>;
+  if (!profileId) return <div className="pref-stack">
+    <p className="sync-note">切换到 Vault 图库后，可以设置后台同步、下载和图片处理。</p>
+    {onNavigate && <div className="sync-actions">
+      <button className="security-button" onClick={() => onNavigate("index")}>前往索引设置</button>
+      <button className="security-button" onClick={() => onNavigate("network")}>打开网络与下载</button>
+    </div>}
+  </div>;
+
+  const maintenance = !conversion && tab === "维护";
+  const inlineFailure = tab === "下载" && failed && ["scans","downloads","retries","rotate","warp","warpPort"].some(key => key in failed);
+  return <div className="pref-stack">
+    {!conversion && <div className="sync-heading">
+      <div role="tablist" aria-label="同步设置" onKeyDown={event => {
+        const index = syncTabs.indexOf(tab);
+        const count = syncTabs.length;
+        const next = {ArrowLeft: (index + count - 1) % count, ArrowRight: (index + 1) % count, Home: 0, End: count - 1}[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        event.currentTarget.querySelectorAll("button")[next].focus();
+        setTab(syncTabs[next]);
+      }}>
+        {syncTabs.map(name => <button key={name} role="tab" id={"sync-tab-" + name} aria-controls="sync-panel"
+          aria-selected={name === tab} tabIndex={name === tab ? 0 : -1} onClick={() => setTab(name)}>{name}</button>)}
+      </div>
+      {profileName && <span title={profileName}>当前库 · {profileName}</span>}
+    </div>}
+    {!inlineFailure && failure}
+    <div role={conversion ? undefined : "tabpanel"} id="sync-panel" aria-labelledby={conversion ? undefined : "sync-tab-" + tab}>
+      {maintenance ? <div className="sync-maintenance">
+        <SyncTools profileId={profileId} disabled={busy} onTools={onTools}/>
+        <RetryTasks profileId={profileId}/>
+        <PublicationTask profileId={profileId}/>
+      </div> : settings ? <fieldset className="pref-fields" disabled={busy} aria-busy={busy}>{fields(settings)}</fieldset>
+        : !error && <p>正在读取同步设置…</p>}
+    </div>
   </div>;
 }

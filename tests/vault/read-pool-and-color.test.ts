@@ -1,28 +1,13 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeTempDir } from "../temp-directory.js";
 import { join } from "node:path";
 import type { ChildProcess } from "node:child_process";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { VaultApplicationService } from "../../src/server/vault/index.js";
 import Database from "better-sqlite3";
 import { ColorScanEngine } from "../../src/server/vault/internal/color-scan-worker.js";
 import { DbConnectionRegistry } from "../../src/server/vault/internal/db-registry.js";
 import { LIBRARY_DDL_SQL } from "../../src/server/vault/internal/schema.js";
 import { VaultReadPool } from "../../src/server/vault/internal/read-pool.js";
-
-const tempDirs: string[] = [];
-function makeTempDir(prefix: string): string {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(d);
-  return d;
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const d = tempDirs.pop()!;
-    rmSync(d, { recursive: true, force: true });
-  }
-});
 
 describe("S3 ReadPool SIGKILL Preemption, FTS5/Short Search, ColorScanEngine Resurrection & Folder Cycle Guard", () => {
   it("reports failed startup and can reopen a reader once the database becomes available", async () => {

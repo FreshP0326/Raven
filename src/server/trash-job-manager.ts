@@ -83,6 +83,62 @@ export interface TrashJobSpec {
   run: (control: TrashJobControl) => Promise<void>;
 }
 
+export const MAX_TRASH_JOB_ITEMS = 50_000;
+
+export function parseTrashItemIds(raw: unknown, engine: "vault" | "eagle"): string[] | null {
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const pattern = engine === "vault" ? /^[A-Za-z0-9_-]{1,128}$/ : /^[A-Za-z0-9_-]{1,64}$/;
+  const ids = new Set<string>();
+  for (const id of raw) {
+    if (typeof id !== "string" || !pattern.test(id)) return null;
+    ids.add(id);
+    if (ids.size > MAX_TRASH_JOB_ITEMS) return null;
+  }
+  return [...ids];
+}
+
+export function trashBatchJob(
+  profileId: string,
+  ids: string[],
+  operation: "trash" | "restore" | "hardDelete",
+  sliceSize: number,
+  apply: (chunk: string[]) => Promise<number>,
+): TrashJobSpec {
+  const restore = operation === "restore";
+  const hard = operation === "hardDelete";
+  const action = restore ? "正在还原素材" : hard ? "正在彻底删除" : "正在移入回收站";
+  const total = ids.length;
+  return {
+    kind: restore ? "restore" : "trash",
+    profileId,
+    total,
+    async run(control) {
+      let processed = 0;
+      let succeeded = 0;
+      control.update({
+        phase: restore ? "restoring" : hard ? "deleting-records" : "moving",
+        total, processed, succeeded, skipped: 0, message: `${action} (0/${total})`,
+      });
+      while (processed < total) {
+        if (control.isStopped() || !(await control.waitIfPaused())) return;
+        const chunk = ids.slice(processed, processed + sliceSize);
+        succeeded += await apply(chunk);
+        processed += chunk.length;
+        control.update({
+          processed, succeeded, skipped: Math.max(0, processed - succeeded),
+          message: `${action} (${processed}/${total})`,
+        });
+        if (processed < total && !control.isStopped()) await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      if (!control.isStopped()) {
+        control.update({
+          message: restore ? `已还原 ${succeeded} 项素材` : hard ? `已彻底删除 ${succeeded} 项素材` : `已将 ${succeeded} 项素材移入回收站`,
+        });
+      }
+    },
+  };
+}
+
 export interface TrashJobEnqueueResult {
   started: boolean;
   queued: boolean;
@@ -234,26 +290,7 @@ export class TrashJobManager {
     const hadQueued = this.pending.length > 0;
     this.pending.length = 0;
 
-    if (!this.active) {
-      if (this.snapshot.status === "running" || this.snapshot.status === "paused") {
-        const now = Date.now();
-        this.snapshot.status = "stopped";
-        this.snapshot.phase = "done";
-        this.snapshot.canPause = false;
-        this.snapshot.canResume = false;
-        this.snapshot.canStop = false;
-        this.snapshot.queuedCount = 0;
-        this.snapshot.queuedKinds = [];
-        this.snapshot.finishedAt = now;
-        this.snapshot.updatedAt = now;
-        return { ok: true, job: this.getSnapshot() };
-      }
-      if (hadQueued) {
-        this.syncQueueMetadata();
-        return { ok: true, job: this.getSnapshot() };
-      }
-      return { ok: false, job: this.getSnapshot() };
-    }
+    if (!this.active) return { ok: false, job: this.getSnapshot() };
 
     const wasAlreadyStopped = this.active.stopped;
     this.active.stopped = true;

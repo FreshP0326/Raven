@@ -12,8 +12,8 @@
 .folder-search input::placeholder { color: var(--text-tertiary); }
 .folder-search > button { width: 24px; height: 24px; padding: 0; display: grid; place-items: center; flex: 0 0 auto; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
 .folder-search > button:hover { background: var(--surface-hover); color: var(--text-primary); }
-.folder-search kbd { flex: 0 0 auto; color: var(--text-tertiary); font-family: inherit; font-size: var(--text-sm); }
-.folder-search:focus-within kbd { display: none; }
+.folder-search kbd { flex: 0 0 auto; color: var(--text-tertiary); font-family: inherit; font-size: var(--text-sm); transition: opacity var(--duration-fast) var(--ease-out); }
+.folder-search:focus-within kbd { opacity: 0; pointer-events: none; }
 .folder-tree-content { flex: 1; min-height: 0; margin-top: var(--space-2); overflow-y: auto; }
 .all-items, .folder-row { width: 100%; min-height: 32px; display: flex; align-items: center; border-radius: var(--radius-md); transition: background var(--duration-fast) var(--ease-out); }
 .all-items { gap: var(--space-2); padding: 0 var(--space-3); border: 0; background: transparent; cursor: pointer; text-align: left; color: var(--text-secondary); }
@@ -54,9 +54,16 @@
 .folder-search-results span small { overflow: hidden; color: var(--text-tertiary); text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
 .folder-search-results > button > b { color: var(--text-tertiary); font-size: var(--text-xs); font-weight: var(--font-medium); font-variant-numeric: tabular-nums; }
 .folder-search-empty { min-height: 160px; display: grid; place-items: center; color: var(--text-secondary); font-size: var(--text-xs); text-align: center; }
+.app-shell:not(.is-chrome-auto) .topbar-stack {
+  transition: opacity var(--duration-base) var(--ease-out), transform var(--duration-base) var(--ease-out);
+}
 .app-shell:not(.is-chrome-auto) .topbar-stack.is-hidden {
   height: 0;
+  opacity: 0;
+  transform: translateY(-6px);
+  overflow: hidden;
   visibility: hidden;
+  pointer-events: none;
 }
 .app-shell.is-chrome-auto .topbar-stack {
   position: fixed;
@@ -100,12 +107,19 @@
     position: absolute;
     inset: 0 auto 0 3px;
     width: 2px;
+    background: transparent;
+    transition: background-color var(--duration-fast) var(--ease-out);
   }
   .sidebar-resize.is-hidden::before { left: 0; }
   .sidebar-resize:hover::before, .sidebar-resize:active::before { background: var(--accent); }
   .is-chrome-auto .sidebar-resize { position: absolute; inset: 0 0 0 auto; width: 8px; }
   .app-shell:not(.is-chrome-auto) .sidebar:not([data-resizing]) {
-    transition: opacity var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+    transition:
+      width var(--duration-base) var(--ease-out),
+      flex-basis var(--duration-base) var(--ease-out),
+      opacity var(--duration-fast) var(--ease-out),
+      border-color var(--duration-fast) var(--ease-out),
+      visibility 0s linear 0s;
   }
   .app-shell:not(.is-chrome-auto) .sidebar.is-collapsed {
     width: 0;
@@ -115,6 +129,12 @@
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
+    transition:
+      width var(--duration-base) var(--ease-out),
+      flex-basis var(--duration-base) var(--ease-out),
+      opacity var(--duration-fast) var(--ease-out),
+      border-color var(--duration-fast) var(--ease-out),
+      visibility 0s linear var(--duration-base);
   }
   .app-shell.is-chrome-auto .sidebar {
     position: fixed;

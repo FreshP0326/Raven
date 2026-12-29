@@ -1,4 +1,4 @@
-import { access, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
@@ -226,19 +226,6 @@ async function resolveFallbackThumbnailPath(libraryPath: string, itemId: string)
   } catch {
     return null;
   }
-}
-
-export async function resolveSimilarityThumbnail(libraryPath: string, item: SimilaritySourceItem): Promise<string | null> {
-  const indexed = item.thumbnailPath ? join(libraryPath, item.thumbnailPath.replaceAll("\\", "/")) : null;
-  if (indexed) {
-    try {
-      await access(indexed);
-      return indexed;
-    } catch {
-      // Fall through to directory scan when indexed path is stale.
-    }
-  }
-  return resolveFallbackThumbnailPath(libraryPath, item.id);
 }
 
 /** Reads thumbnail bytes directly without a redundant existsSync/stat syscall on the hot path. */

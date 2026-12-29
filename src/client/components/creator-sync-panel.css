@@ -1,0 +1,105 @@
+.creator-drawer .sync-panel {
+  min-width: 0;
+  padding: 12px 14px;
+  font-size: var(--text-base);
+  font-variant-numeric: tabular-nums;
+  scrollbar-gutter: stable;
+}
+.sync-panel fieldset { min-width: 0; padding: 0; margin: 0; border: 0; }
+.sync-panel .inspector-card { padding: 13px; margin: 0 0 12px; }
+.sync-panel .inspector-card:last-child { margin-bottom: 0; }
+.sync-panel :is(button, select, input), .sync-footer button { font-variant-numeric: tabular-nums; }
+.sync-panel :is(button, .sync-preferred, summary span), .sync-footer button { flex-shrink: 0; white-space: nowrap; }
+.sync-panel button:not(.settings-switch) { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.sync-panel :is(label, summary, .sync-ratings, .sync-account, .sync-bind-actions) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sync-panel label { justify-content: space-between; min-width: 0; white-space: nowrap; margin-top: 9px; }
+.creator-drawer .sync-panel :is(select, input) {
+  min-width: 0;
+  height: 30px;
+  padding: 3px 7px;
+  font-size: var(--text-base);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+}
+.sync-panel input { width: 100%; }
+.sync-panel details > label input { max-width: 72%; }
+.sync-panel .inspector-card-title { margin-bottom: 6px; }
+.creator-drawer .sync-panel :is(.sync-history, .sync-grip, .sync-remove) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.creator-drawer .sync-panel .sync-history { color: var(--accent); gap: 1px; font-size: var(--text-sm); }
+.sync-panel .sync-actions, .sync-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.sync-panel .sync-actions { margin: 12px 0 10px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.sync-panel .sync-actions button { min-height: 34px; padding: 4px 6px; }
+.creator-drawer .sync-panel :is(.profile-primary, .settings-switch.is-checked) {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+.sync-panel small { display: block; margin-bottom: 5px; color: var(--text-secondary); font-size: var(--text-sm); }
+.sync-panel .sync-account { min-height: 42px; gap: 6px; border-bottom: 1px solid var(--line); }
+.sync-account[data-target] { box-shadow: inset 0 -2px var(--accent); background: var(--accent-dim); }
+.sync-account .sync-grip { cursor: grab; height: 30px; }
+.sync-grip svg { pointer-events: none; }
+.sync-account .sync-logo, .sync-panel .sync-logo > :is(img, svg) {
+  flex: none;
+  display: block;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+.sync-panel .sync-logo [data-brand=x] { background: var(--text-secondary); padding: 3px; border-radius: var(--radius-sm); }
+.sync-account strong { white-space: nowrap; }
+.sync-handle { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-secondary); }
+.sync-panel .settings-switch.is-compact { justify-content: flex-start; padding: 2px; border-radius: 999px; }
+.sync-account .settings-switch { margin-left: auto; }
+.sync-account .sync-remove { opacity: 0; width: 18px; height: 26px; }
+.sync-account:hover .sync-remove, .sync-account:focus-within .sync-remove { opacity: 1; }
+@media (hover: none) { .sync-account .sync-remove { opacity: 1; } }
+.sync-panel :is(.sync-preferred, summary span) {
+  color: var(--text-secondary);
+  background: var(--surface-raised);
+  font-size: var(--text-sm);
+  border-radius: 999px;
+  padding: 2px 6px;
+}
+.creator-drawer .sync-panel .sync-add {
+  margin-top: 10px;
+  width: 100%;
+  border: 1px dashed var(--line-strong);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  min-height: 34px;
+}
+.creator-drawer .sync-panel :is(.sync-add, .sync-remove, .sync-grip):hover { color: var(--accent); }
+.creator-drawer .sync-bind { display: grid; gap: 10px; margin-top: 12px; }
+.sync-bind .sync-fields { grid-template-columns: minmax(0, 35%) minmax(0, 1fr); }
+.sync-bind-actions { justify-content: flex-end; }
+.sync-panel summary { cursor: pointer; list-style: none; }
+.sync-panel summary::-webkit-details-marker { display: none; }
+.sync-panel summary span, .sync-ratings button:first-child { margin-left: auto; }
+.sync-panel details[open] summary svg { transform: rotate(180deg); }
+.sync-panel .sync-ratings { margin-top: 14px; gap: 5px; }
+.sync-panel .sync-ratings button { width: 31px; height: 27px; padding: 0; border-radius: 999px; }
+.sync-panel .sync-preferred, .sync-panel .sync-ratings button[aria-pressed=true] {
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+.sync-panel .sync-fields label { flex-direction: column; align-items: stretch; gap: 4px; }
+.sync-footer { position: sticky; bottom: 0; flex-wrap: wrap; gap: 6px; }
+.creator-drawer .sync-footer p { flex: 0 0 100%; font-size: var(--text-sm); }
+.creator-drawer .sync-footer p[role=status] { color: var(--accent); }
+@media (max-width: 360px) {
+  .creator-drawer .sync-panel { padding: 8px; scrollbar-gutter: auto; }
+  .sync-panel .inspector-card { padding: 9px; }
+  .sync-panel .sync-account { gap: 4px; }
+}

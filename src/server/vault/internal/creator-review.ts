@@ -64,7 +64,7 @@ export function decideReview(db:Db, input: Record<string,unknown>) {
   });
   plan.review = false;
   plan.skipped = originalCount - plan.posts.length;
-  const batch = typeof input.batch === "string" && /^[a-f0-9]{32}$/.test(input.batch) ? input.batch : randomUUID();
+  const batch = typeof input.batch === "string" && /^[a-f0-9]{32}$/.test(input.batch) ? input.batch : randomUUID().replaceAll("-", "");
   if (!plan.posts.length) checkpointSync(db,plan,true,batch);
   else {
     const options = JSON.stringify({planId:plan.id,batch,scope:"review"});
@@ -81,7 +81,7 @@ export function decideReviewBatch(db: Db, input: Record<string, unknown>): strin
   if (!Array.isArray(items) || !items.length || items.length > 500) {
     throw new CreatorInputError("请选择 1 至 500 组待审核作品");
   }
-  const batchId = typeof batch === "string" && /^[a-f0-9]{32}$/.test(batch) ? batch : randomUUID();
+  const batchId = typeof batch === "string" && /^[a-f0-9]{32}$/.test(batch) ? batch : randomUUID().replaceAll("-", "");
   const ids: string[] = [];
   for (const item of items) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {

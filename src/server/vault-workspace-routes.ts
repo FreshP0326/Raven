@@ -8,7 +8,6 @@ interface WorkspaceAccess {
 }
 
 export function registerVaultWorkspaceRoutes(app: FastifyInstance, { requireAdmin, requireRunningVault, resolveAccess }: WorkspaceAccess) {
-  // ---- Folders & Tags ----
   app.post<{ Body: { name?: string; parentId?: string | null } }>("/api/folders", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
     const vault = await requireRunningVault(reply);
@@ -111,7 +110,7 @@ export function registerVaultWorkspaceRoutes(app: FastifyInstance, { requireAdmi
     const access = await resolveAccess(request);
     if (!access) return reply.code(401).send({ error: "需要登录" });
     if (access.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
-    if (access.role === "share") return { tags: [], groups: [], totalTaggedItems: 0, totalUntaggedItems: 0 };
+    if (access.role !== "admin") return { tags: [], groups: [], totalTaggedItems: 0, totalUntaggedItems: 0 };
     const vault = await requireRunningVault(reply);
     if (!vault) return;
     // Finish the small interactive read before starting either cold scan on HDD.
@@ -125,12 +124,12 @@ export function registerVaultWorkspaceRoutes(app: FastifyInstance, { requireAdmi
       tags: g.tags,
       color: g.color ?? undefined,
     }));
-    const taggedEstimate = rawTags.reduce((acc, t) => Math.max(acc, t.count), 0);
+    const totalTaggedItems = await vault.countTaggedItems();
     return {
       tags,
       groups,
-      totalTaggedItems: taggedEstimate,
-      totalUntaggedItems: Math.max(0, stats.total - taggedEstimate),
+      totalTaggedItems,
+      totalUntaggedItems: Math.max(0, stats.total - totalTaggedItems),
     };
   });
 

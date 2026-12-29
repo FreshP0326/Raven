@@ -1,4 +1,8 @@
 /* Drag-to-move drop targets */
+.folder-row,
+.folder-search-results > button {
+  transition: background-color var(--duration-fast) var(--ease-out), outline-color var(--duration-fast) var(--ease-out), opacity var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
 .folder-row.is-drop-target,
 .subfolder-card.is-drop-target,
 .folder-search-results > button.is-drop-target {

@@ -68,7 +68,7 @@ export function SyncProgressCard({ progress: p, profileId, mediaAccess, busy, se
           </div>
           <div className="sp-track" role="progressbar" aria-label={p.name + " 同步进度"}
             aria-valuenow={p.total === undefined ? undefined : percent}>
-            <div className={p.total === undefined ? "sp-scan" : ""} style={{width:p.total === undefined ? "32%" : percent+"%"}} />
+            <div className={p.total === undefined ? "sp-scan" : ""} style={p.total === undefined ? undefined : { transform: `scaleX(${Math.max(0, Math.min(1, percent / 100))})` }} />
           </div>
           <div className="sp-status">
             <span><Icon size={15} />{action}</span>

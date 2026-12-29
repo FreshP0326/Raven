@@ -1,7 +1,8 @@
 import "./share-landing.css";
 import { FormEvent, useEffect, useState } from "react";
-import { ArrowRight, Eye, EyeOff, Lock } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, LoaderCircle, Lock } from "lucide-react";
 import { api } from "../api";
+import { useShakeOnChange } from "../motion";
 
 interface ShareInfo {
   name: string;
@@ -31,6 +32,7 @@ export function ShareLanding({ token, onAuthenticated }: ShareLandingProps) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const shaking = useShakeOnChange(error);
 
   useEffect(() => {
     let cancelled = false;
@@ -99,7 +101,7 @@ export function ShareLanding({ token, onAuthenticated }: ShareLandingProps) {
             {info.requiresPassword && (
               <div className="share-landing-field">
                 <label htmlFor="share-password">访问口令</label>
-                <div className="share-landing-input-wrap">
+                <div className={`share-landing-input-wrap${shaking ? " is-shaking" : ""}`}>
                   <input
                     id="share-password"
                     type={showPassword ? "text" : "password"}
@@ -131,7 +133,7 @@ export function ShareLanding({ token, onAuthenticated }: ShareLandingProps) {
               className="security-button is-primary share-landing-submit"
               disabled={submitting || (info.requiresPassword && !password)}
             >
-              {submitting ? "正在进入…" : (
+              {submitting ? <><LoaderCircle size={15} className="spin" aria-hidden="true" /><span>正在进入…</span></> : (
                 <>
                   <span>进入预览</span>
                   <ArrowRight size={15} aria-hidden="true" />

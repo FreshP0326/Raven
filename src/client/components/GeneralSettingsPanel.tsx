@@ -6,7 +6,7 @@ import { api } from "../api";
 import type { ChromeHideMode } from "../chrome-layout";
 import { handleRadioGroupKeyDown } from "../radio-group";
 import { THEME_PRESETS } from "../theme";
-import type { ColorMode, Theme, ThemePresetId } from "../theme";
+import type { ColorMode, Theme, ThemePresetId, ThemeTransitionOrigin } from "../theme";
 import { UI_SCALE_OPTIONS } from "../ui-preferences";
 import type { UiScale } from "../ui-preferences";
 
@@ -18,9 +18,9 @@ interface AutostartResponse {
 interface GeneralSettingsPanelProps {
   theme: Theme;
   colorMode: ColorMode;
-  onColorModeChange: (mode: ColorMode) => void;
+  onColorModeChange: (mode: ColorMode, origin?: ThemeTransitionOrigin) => void;
   themePreset: ThemePresetId;
-  onThemePresetChange: (preset: ThemePresetId) => void;
+  onThemePresetChange: (preset: ThemePresetId, origin?: ThemeTransitionOrigin) => void;
   uiScale: UiScale;
   onUiScaleChange: (scale: UiScale) => void;
   showSidebarCounts: boolean;
@@ -163,7 +163,10 @@ export function GeneralSettingsPanel({
                 aria-checked={selected}
                 tabIndex={selected ? 0 : -1}
                 className={`color-mode-card${selected ? " is-selected" : ""}`}
-                onClick={() => onColorModeChange(card.value)}
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onColorModeChange(card.value, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+                }}
                 onKeyDown={(event) => handleRadioGroupKeyDown(event, COLOR_MODE_CARDS, index, onColorModeChange)}
               >
                 <ColorModePreview mode={card.value} />
@@ -187,7 +190,10 @@ export function GeneralSettingsPanel({
                 aria-checked={selected}
                 tabIndex={selected ? 0 : -1}
                 className={`theme-preset-card${selected ? " is-selected" : ""}`}
-                onClick={() => onThemePresetChange(preset.id)}
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  onThemePresetChange(preset.id, { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+                }}
                 onKeyDown={(event) => handleRadioGroupKeyDown(event, THEME_PRESETS.map((item) => ({ value: item.id })), index, onThemePresetChange)}
               >
                 <div className="theme-preset-orbs" aria-hidden="true">

@@ -2,19 +2,32 @@ import Database from "better-sqlite3";
 import { mkdirSync, rmSync, statfsSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 
-export const folderSql = `SELECT f.id, f.uid, f.name, f.parent_id, f.depth, f.order_index, f.full_path,
-             f.cover_asset_uid, f.direct_count, f.updated_at,
-             COALESCE(
+const folderColumns = `f.id, f.uid, f.name, f.parent_id, f.depth, f.order_index, f.full_path,
+                       f.cover_asset_uid, f.direct_count, f.updated_at`;
+const folderOrder = "ORDER BY f.depth ASC, f.order_index ASC, f.name COLLATE NOCASE ASC";
+// CROSS JOIN keeps each fallback lookup in folder/asset order so LIMIT 1 can
+// stop at the first live member instead of scanning all published assets.
+const coverSql = `COALESCE(
                (SELECT a.uid FROM assets a
                 JOIN asset_folders af ON af.asset_id = a.rowid_pk
                 WHERE a.uid = f.cover_asset_uid AND af.folder_id = f.id AND a.is_deleted = 0),
-               (SELECT a.uid FROM asset_folders af
-                JOIN assets a ON a.rowid_pk = af.asset_id
+               (SELECT a.uid FROM asset_folders af INDEXED BY idx_af_folder
+                CROSS JOIN assets a ON a.rowid_pk = af.asset_id
                 WHERE af.folder_id = f.id AND a.is_deleted = 0
                 ORDER BY af.asset_id LIMIT 1)
-             ) AS cover_item_uid
-           FROM folders f
-           ORDER BY f.depth ASC, f.order_index ASC, f.name COLLATE NOCASE ASC`;
+             )`;
+
+export const folderSql = {
+  full: `SELECT ${folderColumns}, ${coverSql} AS cover_item_uid FROM folders f ${folderOrder}`,
+  structure: `SELECT ${folderColumns}, NULL AS cover_item_uid FROM folders f ${folderOrder}`,
+  covers: `WITH RECURSIVE allowed(id) AS (
+             SELECT id FROM folders WHERE uid = @root
+             UNION ALL SELECT child.id FROM folders child JOIN allowed ON child.parent_id = allowed.id
+           )
+           SELECT f.uid, ${coverSql} AS cover FROM folders f
+           WHERE f.uid IN (SELECT value FROM json_each(@ids))
+             AND (@root IS NULL OR f.id IN (SELECT id FROM allowed))`,
+};
 
 // A restored snapshot or a folder-only edit can leave content_revision unchanged.
 const keys = `(
@@ -116,7 +129,7 @@ export function refreshIndex(source: Database.Database, path: string) {
         CREATE TABLE asset_folders AS SELECT * FROM original.asset_folders NOT INDEXED;
         CREATE UNIQUE INDEX idx_af_asset ON asset_folders(asset_id,folder_id);
         CREATE INDEX idx_af_folder ON asset_folders(folder_id,asset_id);
-        CREATE TABLE folder_tree AS ${folderSql};
+        CREATE TABLE folder_tree AS ${folderSql.full};
         CREATE TABLE tags AS SELECT id,name,name_norm FROM original.tags;
         CREATE UNIQUE INDEX idx_tags_norm ON tags(name_norm);
         CREATE TABLE asset_tags AS SELECT * FROM original.asset_tags NOT INDEXED;

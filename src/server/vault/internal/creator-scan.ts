@@ -49,7 +49,7 @@ export type ScanProgress = Record<string,{page:number; offset:number}>;
 
 // A break at the batch limit leaves the first unselected item in the queue.
 export function* scanPosts(db: Database.Database, id: string, sources: Source[], progress: ScanProgress, full = false) {
-  const pages = db.prepare("SELECT page,posts FROM creator_scan_pages WHERE creator_id=? AND source=? ORDER BY page");
+  const pages = db.prepare("SELECT page,posts FROM creator_scan_pages WHERE creator_id=? AND source=? AND page>? ORDER BY page LIMIT 1");
   const lookup = db.prepare(full
     ? `SELECT s.source_key,s.md5,s.asset_id FROM creator_sync_items s
        JOIN assets a ON s.asset_id=a.rowid_pk
@@ -63,7 +63,12 @@ export function* scanPosts(db: Database.Database, id: string, sources: Source[],
            (SELECT 1 FROM asset_creators ac WHERE ac.asset_id=s.asset_id AND ac.creator_id=?))`);
   for (const source of sources) {
     const key = scanKey(source);
-    for (const row of pages.iterate(id,key) as Iterable<{page:number;posts:string}>) {
+    // Finish each SELECT before yielding so the caller can backfill asset metadata.
+    let page = -1;
+    while (true) {
+      const row = pages.get(id, key, page) as { page: number; posts: string } | undefined;
+      if (!row) break;
+      page = row.page;
       const posts = JSON.parse(row.posts) as Post[];
       const matches = lookup.iterate(JSON.stringify(posts.map(postKey)),
         JSON.stringify(posts.map(post => post.md5).filter(Boolean)), id) as

@@ -29,8 +29,13 @@ describe("search query parser", () => {
     expect(expression.requiresAllMedia).toBe(true);
   });
 
+  it("keeps embedded double quotes in a tag", () => {
+    expect(parseSearchQuery('标签:"A ""B"" C"').clauses[0]?.values).toEqual(['a "b" c']);
+  });
+
   it("reports the location of invalid syntax", () => {
     expect(() => parseSearchQuery('标签:"未闭合')).toThrowError(SearchSyntaxError);
+    expect.assertions(4);
     try {
       parseSearchQuery("未知字段:值");
     } catch (error) {

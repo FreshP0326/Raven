@@ -206,6 +206,23 @@ describe("useCreatorDirectory", () => {
     expect(calls).toHaveLength(3);
   });
 
+  it("shows a stalled prefetch after switching tabs and recovers on retry", async () => {
+    await act(async () => {
+      root.render(createElement(Harness, { profileId: "p1", enabled: false }));
+    });
+    await act(async () => latest.prefetch());
+    await act(async () => {
+      root.render(createElement(Harness, { profileId: "p1", enabled: true }));
+    });
+    await act(async () => { vi.advanceTimersByTime(35_000); });
+    expect(calls[0].aborted).toBe(true);
+    expect(latest.error).toBe("创作者加载超时");
+    await act(async () => latest.refresh());
+    await act(async () => calls[1].deferred.resolve(jsonResponse(makeDirectory())));
+    expect(latest.directory?.creators).toHaveLength(1);
+    expect(latest.error).toBe("");
+  });
+
   it("shares hover prefetch request with enabled transition without duplicate fetch", async () => {
     await act(async () => {
       root.render(createElement(Harness, { profileId: "p1", enabled: false, revision: "1" }));

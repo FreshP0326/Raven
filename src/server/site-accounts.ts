@@ -3,7 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { mkdir, stat, readFile, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { isUnsupportedSiteId } from "./subscription.js";
+import { isGallerySite } from "./subscription.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -35,6 +35,7 @@ export interface XAccountRecord {
   lastError?: string | null;
 }
 export interface GenericSiteAccountRecord {
+  domain?: string;
   credential: string;
   updatedAt: number;
   lastVerifiedAt?: string | null;
@@ -55,7 +56,9 @@ export interface SiteAccountSummary {
   label: string;
   configured: boolean;
   maskedIdentity: string | null;
+  domain?: string;
   hasWebSession?: boolean;
+  hasGalleryDl?: boolean;
   hasSyncCredential?: boolean;
   capabilities: {
     browse: CapabilityState;
@@ -73,7 +76,7 @@ export interface GalleryDlCredentials {
   gelbooru?: { userId: string; apiKey: string };
   pixiv?: { refreshToken: string };
   x?: { authToken: string; ct0: string };
-  generic?: Partial<Record<Exclude<SiteAccountKey, "pixiv" | "danbooru" | "gelbooru" | "x">, { credential: string }>>;
+  generic?: Partial<Record<Exclude<SiteAccountKey, "pixiv" | "danbooru" | "gelbooru" | "x">, { credential: string; domain?: string }>>;
 }
 
 interface EncryptedEnvelope {
@@ -529,6 +532,20 @@ async function writeSiteAccounts(dataDir: string, store: StoredSiteAccounts): Pr
   return protection;
 }
 
+const accountWrites = new Map<string, Promise<void>>();
+
+async function updateAccounts<T>(dataDir: string, update: (store: StoredSiteAccounts) => Promise<T>): Promise<T> {
+  const previous = accountWrites.get(dataDir) ?? Promise.resolve();
+  const result = previous.then(async () => update(structuredClone(await readSiteAccounts(dataDir))));
+  const finished = result.then(() => {}, () => {});
+  accountWrites.set(dataDir, finished);
+  try {
+    return await result;
+  } finally {
+    if (accountWrites.get(dataDir) === finished) accountWrites.delete(dataDir);
+  }
+}
+
 export async function saveSiteAccount(
   dataDir: string,
   site: SiteAccountKey,
@@ -536,58 +553,59 @@ export async function saveSiteAccount(
     | { phpsessid?: string; refreshToken?: string; lastVerifiedAt?: string | null; lastError?: string | null }
     | { login: string; apiKey: string; lastVerifiedAt?: string | null; lastError?: string | null }
     | { authToken: string; ct0: string; lastVerifiedAt?: string | null; lastError?: string | null }
-    | { credential: string; lastVerifiedAt?: string | null; lastError?: string | null },
+    | { credential: string; domain?: string; lastVerifiedAt?: string | null; lastError?: string | null },
 ): Promise<{ store: StoredSiteAccounts; protection: StorageProtection }> {
-  const store = await readSiteAccounts(dataDir);
-  const now = Date.now();
-  if (site === "pixiv") {
-    const p = patch as { phpsessid?: string; refreshToken?: string; lastVerifiedAt?: string | null; lastError?: string | null };
-    const existing = store.pixiv;
-    store.pixiv = {
-      phpsessid: p.phpsessid !== undefined ? validatePixivSession(p.phpsessid) : existing?.phpsessid,
-      refreshToken: p.refreshToken !== undefined ? validatePixivRefreshToken(p.refreshToken) : existing?.refreshToken,
-      updatedAt: now,
-      lastVerifiedAt: p.lastVerifiedAt !== undefined ? p.lastVerifiedAt : existing?.lastVerifiedAt ?? null,
-      lastError: p.lastError !== undefined ? p.lastError : null,
-    };
-  } else if (site === "danbooru") {
-    const p = patch as { login: string; apiKey: string; lastVerifiedAt?: string | null; lastError?: string | null };
-    const valid = validateDanbooruAccount(p.login, p.apiKey);
-    store.danbooru = {
-      ...valid,
-      updatedAt: now,
-      lastVerifiedAt: p.lastVerifiedAt ?? null,
-      lastError: p.lastError ?? null,
-    };
-  } else if (site === "gelbooru") {
-    const p = patch as { login: string; apiKey: string; lastVerifiedAt?: string | null; lastError?: string | null };
-    const valid = validateGelbooruAccount(p.login, p.apiKey);
-    store.gelbooru = {
-      ...valid,
-      updatedAt: now,
-      lastVerifiedAt: p.lastVerifiedAt ?? null,
-      lastError: p.lastError ?? null,
-    };
-  } else {
-    if (site !== "x") {
-      const credential = typeof (patch as { credential?: unknown }).credential === "string" ? (patch as { credential: string }).credential.trim() : "";
-      if (!credential || credential.length > 4000) throw new Error("请填写有效的站点凭据");
-      store.generic ??= {};
-      store.generic[site] = { credential, updatedAt: now, lastVerifiedAt: (patch as { lastVerifiedAt?: string | null }).lastVerifiedAt ?? null, lastError: null };
-      const protection = await writeSiteAccounts(dataDir, store);
-      return { store, protection };
+  return updateAccounts(dataDir, async store => {
+    const now = Date.now();
+    if (site === "pixiv") {
+      const p = patch as { phpsessid?: string; refreshToken?: string; lastVerifiedAt?: string | null; lastError?: string | null };
+      const existing = store.pixiv;
+      store.pixiv = {
+        phpsessid: p.phpsessid !== undefined ? validatePixivSession(p.phpsessid) : existing?.phpsessid,
+        refreshToken: p.refreshToken !== undefined ? validatePixivRefreshToken(p.refreshToken) : existing?.refreshToken,
+        updatedAt: now,
+        lastVerifiedAt: p.lastVerifiedAt !== undefined ? p.lastVerifiedAt : existing?.lastVerifiedAt ?? null,
+        lastError: p.lastError !== undefined ? p.lastError : null,
+      };
+    } else if (site === "danbooru") {
+      const p = patch as { login: string; apiKey: string; lastVerifiedAt?: string | null; lastError?: string | null };
+      const valid = validateDanbooruAccount(p.login, p.apiKey);
+      store.danbooru = {
+        ...valid,
+        updatedAt: now,
+        lastVerifiedAt: p.lastVerifiedAt ?? null,
+        lastError: p.lastError ?? null,
+      };
+    } else if (site === "gelbooru") {
+      const p = patch as { login: string; apiKey: string; lastVerifiedAt?: string | null; lastError?: string | null };
+      const valid = validateGelbooruAccount(p.login, p.apiKey);
+      store.gelbooru = {
+        ...valid,
+        updatedAt: now,
+        lastVerifiedAt: p.lastVerifiedAt ?? null,
+        lastError: p.lastError ?? null,
+      };
+    } else {
+      if (site !== "x") {
+        const credential = typeof (patch as { credential?: unknown }).credential === "string" ? (patch as { credential: string }).credential.trim() : "";
+        if (!credential || credential.length > 4000) throw new Error("请填写有效的站点凭据");
+        store.generic ??= {};
+        store.generic[site] = { credential, ...("domain" in patch && patch.domain ? { domain: patch.domain } : {}), updatedAt: now, lastVerifiedAt: (patch as { lastVerifiedAt?: string | null }).lastVerifiedAt ?? null, lastError: null };
+        const protection = await writeSiteAccounts(dataDir, store);
+        return { store, protection };
+      }
+      const p = patch as { authToken: string; ct0: string; lastVerifiedAt?: string | null; lastError?: string | null };
+      const valid = validateXAccount(p.authToken, p.ct0);
+      store.x = {
+        ...valid,
+        updatedAt: now,
+        lastVerifiedAt: p.lastVerifiedAt ?? null,
+        lastError: p.lastError ?? null,
+      };
     }
-    const p = patch as { authToken: string; ct0: string; lastVerifiedAt?: string | null; lastError?: string | null };
-    const valid = validateXAccount(p.authToken, p.ct0);
-    store.x = {
-      ...valid,
-      updatedAt: now,
-      lastVerifiedAt: p.lastVerifiedAt ?? null,
-      lastError: p.lastError ?? null,
-    };
-  }
-  const protection = await writeSiteAccounts(dataDir, store);
-  return { store, protection };
+    const protection = await writeSiteAccounts(dataDir, store);
+    return { store, protection };
+  });
 }
 
 export async function clearSiteAccount(
@@ -595,20 +613,22 @@ export async function clearSiteAccount(
   site: SiteAccountKey,
   field?: "phpsessid" | "refreshToken",
 ): Promise<StoredSiteAccounts> {
-  const store = await readSiteAccounts(dataDir);
-  if (site === "pixiv" && field && store.pixiv) {
-    if (field === "phpsessid") delete store.pixiv.phpsessid;
-    if (field === "refreshToken") delete store.pixiv.refreshToken;
-    if (!store.pixiv.phpsessid && !store.pixiv.refreshToken) delete store.pixiv;
-    else store.pixiv.updatedAt = Date.now();
-  } else {
-    if (site === "x") delete store.x;
-    else if (site === "danbooru") delete store.danbooru;
-    else if (site === "gelbooru") delete store.gelbooru;
-    else if (store.generic) delete store.generic[site as Exclude<SiteAccountKey, "pixiv" | "danbooru" | "gelbooru" | "x">];
-  }
-  await writeSiteAccounts(dataDir, store);
-  return store;
+  return updateAccounts(dataDir, async store => {
+    if (site === "pixiv" && !field) delete store.pixiv;
+    else if (site === "pixiv" && field && store.pixiv) {
+      if (field === "phpsessid") delete store.pixiv.phpsessid;
+      if (field === "refreshToken") delete store.pixiv.refreshToken;
+      if (!store.pixiv.phpsessid && !store.pixiv.refreshToken) delete store.pixiv;
+      else { store.pixiv.updatedAt = Date.now(); store.pixiv.lastVerifiedAt = null; store.pixiv.lastError = null; }
+    } else {
+      if (site === "x") delete store.x;
+      else if (site === "danbooru") delete store.danbooru;
+      else if (site === "gelbooru") delete store.gelbooru;
+      else if (store.generic) delete store.generic[site as Exclude<SiteAccountKey, "pixiv" | "danbooru" | "gelbooru" | "x">];
+    }
+    await writeSiteAccounts(dataDir, store);
+    return store;
+  });
 }
 
 export async function recordSiteVerification(
@@ -617,12 +637,13 @@ export async function recordSiteVerification(
   ok: boolean,
   errorMessage: string | null = null,
 ): Promise<void> {
-  const store = await readSiteAccounts(dataDir);
-  const record = site === "x" ? store.x : site === "pixiv" ? store.pixiv : site === "danbooru" ? store.danbooru : site === "gelbooru" ? store.gelbooru : store.generic?.[site];
-  if (!record) return;
-  record.lastVerifiedAt = new Date().toISOString();
-  record.lastError = ok ? null : (errorMessage ?? "验证失败");
-  await writeSiteAccounts(dataDir, store);
+  return updateAccounts(dataDir, async store => {
+    const record = site === "x" ? store.x : site === "pixiv" ? store.pixiv : site === "danbooru" ? store.danbooru : site === "gelbooru" ? store.gelbooru : store.generic?.[site];
+    if (!record) return;
+    record.lastVerifiedAt = new Date().toISOString();
+    record.lastError = ok ? null : (errorMessage ?? "验证失败");
+    await writeSiteAccounts(dataDir, store);
+  });
 }
 
 export function getGalleryDlCredentialsFromStore(store: StoredSiteAccounts): GalleryDlCredentials {
@@ -642,7 +663,7 @@ export function getGalleryDlCredentialsFromStore(store: StoredSiteAccounts): Gal
     creds.x = { authToken: store.x.authToken, ct0: store.x.ct0 };
   }
   if (store.generic) {
-    creds.generic = Object.fromEntries(Object.entries(store.generic).flatMap(([site, record]) => record?.credential ? [[site, { credential: record.credential }]] : [])) as GalleryDlCredentials["generic"];
+    creds.generic = Object.fromEntries(Object.entries(store.generic).flatMap(([site, record]) => record?.credential ? [[site, { credential: record.credential, ...(record.domain && { domain: record.domain }) }]] : [])) as GalleryDlCredentials["generic"];
   }
   return creds;
 }
@@ -746,21 +767,22 @@ export function summarizeSiteAccounts(
   ];
   for (const site of ["misskey", "mastodon", "bluesky", "bilibili", "behance", "artstation", "instagram", "pinterest", "tumblr"] as const) {
     const record = store.generic?.[site as Exclude<SiteAccountKey, "pixiv" | "danbooru" | "gelbooru" | "x">];
-    if (isUnsupportedSiteId(site)) {
+    if (isGallerySite(site)) {
       summaries.push({
         site,
         label: SITE_ACCOUNT_LABELS[site],
         configured: Boolean(record?.credential),
         maskedIdentity: record?.credential ? maskToken(record.credential) : null,
-        capabilities: { browse: "unsupported", favorites: "unsupported", original: "unsupported", sync: "unsupported" },
+        capabilities: { browse: "unsupported", favorites: "unsupported", original: "limited", sync: galleryDlAvailable ? "limited" : "needs-tool" },
         lastVerifiedAt: record?.lastVerifiedAt ?? null,
         lastError: record?.lastError ?? null,
-        syncNote: "暂不支持作为同步源，后续版本再评估支持。",
+        syncNote: "通过 gallery-dl 同步作品，实际可用性取决于站点权限和网络。",
       });
       continue;
     }
     if (site === "misskey") {
       summaries.push({
+        domain: record?.domain,
         site,
         label: SITE_ACCOUNT_LABELS[site],
         configured: Boolean(record?.credential),
@@ -774,6 +796,7 @@ export function summarizeSiteAccounts(
     }
     if (site === "mastodon") {
       summaries.push({
+        domain: record?.domain,
         site,
         label: SITE_ACCOUNT_LABELS[site],
         configured: Boolean(record?.credential),

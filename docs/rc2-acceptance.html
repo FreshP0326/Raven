@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eagle Web 1.0 RC2 验收记录</title>
+<style>
+:root{color-scheme:dark;background:#000;color:#fff;font:15px/1.75 system-ui,"Microsoft YaHei",sans-serif}body{margin:auto;padding:3vw 5vw 10vh;max-width:960px}td,th{padding:9px 10px;border-bottom:1px solid #393939;text-align:left;vertical-align:top}table{width:100%;border-collapse:collapse;table-layout:fixed}td:first-child,th:first-child{width:20%}a,code{color:#9bd4ff}h2{margin:1.6em 0 .35em}li{margin:.45em 0}code{overflow-wrap:anywhere}
+</style>
+<main><h1>Eagle Web 1.0 RC2 验收记录</h1>
+<p>2026 年 12 月 22 日 · Windows x64 · Node.js 24.18.0 · pnpm 10.32.1</p>
+<p><b>本地候选，尚未正式发布。</b> 使用独立 Git 检出、临时目录、回环端口和合成素材。沿用了这台电脑已安装的工具与 pnpm 缓存。未运行日常服务的安装程序，未使用个人图库。验收仅覆盖提交内的内容。</p>
+<h2>构建与数据</h2>
+<p>安装包由提交 <code>4ac7534</code> 构建。文件版本 1.0.0.2，共 221,722,533 字节。已核对 SHA-256 <code>0bf20a57eb694d768da082ecafa82fb08bebe8b1022e62e25ac93776b4ea81e1</code>。此值只对应本次构建产物。</p>
+<p>代码检查覆盖类型、未使用声明、ESLint、62 个测试文件的 223 个测试、生产构建、CLI 和桌面端服务归属。入口脚本曾遇到 Windows 临时数据库锁，修正路径编码和异常退出清理后，两份中文空格路径检出复测通过。安装包另用随包 Node.js 验证生产模块与服务启动。</p>
+<p>入口 JS 从 546,486 字节降至 480,491 字节。五轮各 100 张 PNG 的临时 Eagle 离线导入未发现文件或目录差异，每轮中位耗时 2.98 秒。1 万条索引写入基准耗时 697 毫秒。不同轮次受机器负载影响，不据此承诺提速。</p>
+<p>合成 Vault 从挂载到取得 60 条记录，1 万、10 万和 30 万条的首次测量分别为 584、394 和 348 毫秒。未模拟图片解码、冷磁盘或界面绘制。小库首次结果慢于基线。打包时交替复测波动较大。打包后交换测量顺序，五次热启动中位数为 RC1 的 464 毫秒和 RC2 的 470 毫秒，无法确认稳定差异。</p>
+<p><a href="rc-baseline.json">RC1 数据</a> · <a href="rc2-measurements.json">RC2 数据</a> · <a href="windows-dependencies.json">158 项生产依赖声明</a> · <a href="guide.html">操作指南</a></p>
+<h2>12 条工作流</h2>
+<table><thead><tr><th>场景</th><th>自动化已覆盖</th><th>正式版前的实机验收</th></tr></thead><tbody>
+<tr><td>01 全新安装</td><td>生成安装包，随包运行时正常启动服务</td><td>无开发工具的 Windows 标准账户首装、设置口令、登录、托盘退出</td></tr>
+<tr><td>02 创建 Vault</td><td>挂载、导入、检索、元数据和媒体读取</td><td>从空配置按指南创建，导入并打开首批素材</td></tr>
+<tr><td>03 打开 Eagle</td><td>临时库索引、无 API 离线导入、迁移</td><td>在真实库副本仅浏览，比较前后文件清单</td></tr>
+<tr><td>04 大规模图库</td><td>三档规模，共 18 次挂载与查询</td><td>30 万真实素材首图、快速滚动、搜索、多选、长时内存</td></tr>
+<tr><td>05 素材管理</td><td>数据库、文件夹、标签、回收站和多选交互逻辑</td><td>逐项移动、分类、撤销及危险操作取消</td></tr>
+<tr><td>06 多媒体预览</td><td>缩略图、格式工具、设计文档、时间轴</td><td>反复打开高清图片、音视频、PDF、3D，检查退出后资源</td></tr>
+<tr><td>07 画师订阅</td><td>模拟站点的同步、审核、故障和重试</td><td>授权账户联网同步，中断后重启并重试</td></tr>
+<tr><td>08 异常退出</td><td>子进程强停、WAL 与孤立对象恢复、切换数据库时中断、独占锁</td><td>独立测试机验证备份断电、磁盘写满、旧库升级失败</td></tr>
+<tr><td>09 磁盘断开</td><td>挂载失败后的管理入口、路径及库身份检查</td><td>可拔插测试盘断开、恢复盘符、修复路径后浏览</td></tr>
+<tr><td>10 异盘恢复</td><td>原库缺失、备份中断、损坏对象、清单变更、重建和挂载审计</td><td>使用第二块物理盘，按向导重建并抽查原件</td></tr>
+<tr><td>11 覆盖升级</td><td>已编写托管 Windows 同版覆盖和卸载重装检查，尚未远端运行</td><td>RC1 升级至 RC2，核对配置、订阅、索引、库和卸载保留</td></tr>
+<tr><td>12 手机访问</td><td>本机 HTTP、角色权限和媒体访问测试</td><td>可信 Wi-Fi 登录、浏览、预览，恢复本机配置后确认手机断开</td></tr>
+</tbody></table>
+<h2>发布条件</h2>
+<ul><li>确认恢复向导的实机动效、键盘层级、长名称、小窗口及 125%、150%、200% 缩放。需重新设计的界面留待选稿。</li>
+<li>App 仍约四千行。已拆分部分高频职责，未对全部状态和数据库事务做集中改写。后续按性能与回归证据继续拆分。</li>
+<li>核对项目授权、字体、Electron、Node.js、Chromium 和第三方再分发义务，尤其是 @img/sharp-win32-x64 的 Apache-2.0 与 LGPL-3.0-or-later 声明。审查签名与发布渠道。</li>
+<li>完成独立机器构建和上表实测。日常使用观察 1 至 2 周，记录复现步骤、影响和修复提交，再决定正式标签与发布。</li></ul></main></html>

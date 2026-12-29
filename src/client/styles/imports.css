@@ -12,22 +12,43 @@
 .import-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; min-width: 160px; transform-origin: top right; animation: popover-in var(--duration-fast) var(--ease-out) both; }
 .import-menu button { width: 100%; justify-content: flex-start; border-color: transparent; background: transparent; }
 .import-menu button:hover { background: var(--surface-hover); }
-.import-bar-wrapper { flex: 0 0 auto; position: relative; z-index: 40; border-top: 1px solid var(--line); background: var(--surface); color: var(--text-primary); font-size: var(--text-xs); }
+.import-bar-wrapper { flex: 0 0 auto; position: relative; z-index: 40; border-top: 1px solid var(--line); background: var(--surface); color: var(--text-primary); font-size: var(--text-xs); animation: bar-slide-up var(--duration-base) var(--ease-out) both; }
 .import-bar-wrapper .import-bar { flex-wrap: wrap; }
 .import-bar { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
 .import-bar progress { position: absolute; inset: -2px 0 auto; width: 100%; height: 2px; border: 0; appearance: none; }
 .import-bar progress::-webkit-progress-bar { background: var(--surface-hover); }
-.import-bar progress::-webkit-progress-value { background: var(--accent); }
-.import-bar progress::-moz-progress-bar { background: var(--accent); }
+.import-bar progress::-webkit-progress-value { background: var(--accent); transition: width var(--duration-base) var(--ease-out); }
+.import-bar progress::-moz-progress-bar { background: var(--accent); transition: width var(--duration-base) var(--ease-out); }
 .import-bar-active { min-width: 0; flex: 1; overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
 
+.progress-drawer {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows var(--duration-base) var(--ease-out), opacity var(--duration-fast) var(--ease-out);
+}
+.progress-drawer.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.progress-drawer-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+.progress-chevron {
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+.progress-chevron.is-open {
+  transform: rotate(180deg);
+}
+
 .import-detail { max-height: 240px; overflow: auto; border-bottom: 1px solid var(--line); padding: 8px 14px; }
-.similarity-progress-wrapper { flex: 0 0 auto; position: relative; z-index: 39; border-top: 1px solid var(--line); background: var(--surface); color: var(--text-primary); font-size: var(--text-xs); }
+.similarity-progress-wrapper { flex: 0 0 auto; position: relative; z-index: 39; border-top: 1px solid var(--line); background: var(--surface); color: var(--text-primary); font-size: var(--text-xs); animation: bar-slide-up var(--duration-base) var(--ease-out) both; }
 .similarity-progress-bar { position: relative; display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
 .similarity-progress-bar progress { position: absolute; inset: -2px 0 auto; width: 100%; height: 2px; border: 0; appearance: none; }
 .similarity-progress-bar progress::-webkit-progress-bar { background: var(--surface-hover); }
-.similarity-progress-bar progress::-webkit-progress-value { background: var(--accent); }
-.similarity-progress-bar progress::-moz-progress-bar { background: var(--accent); }
+.similarity-progress-bar progress::-webkit-progress-value { background: var(--accent); transition: width var(--duration-base) var(--ease-out); }
+.similarity-progress-bar progress::-moz-progress-bar { background: var(--accent); transition: width var(--duration-base) var(--ease-out); }
 .similarity-progress-active { min-width: 0; flex: 1; overflow: hidden; color: var(--text-secondary); text-overflow: ellipsis; white-space: nowrap; }
 .similarity-progress-bar button, .similarity-detail-actions button { min-height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface-raised); color: var(--text-secondary); font: inherit; cursor: pointer; }
 .similarity-progress-bar button:hover, .similarity-detail-actions button:hover { border-color: var(--accent-border); color: var(--text-primary); }
@@ -49,25 +70,30 @@
 .similarity-item-meta small { color: var(--text-tertiary); }
 .similarity-detail-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding-top: 10px; }
 
-.trash-progress-wrapper { flex: 0 0 auto; position: relative; z-index: 41; border-top: 1px solid var(--line); background: var(--surface); color: var(--text-primary); font-size: var(--text-xs); }
+@keyframes trash-indeterminate {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.trash-progress-wrapper { flex: 0 0 auto; position: relative; z-index: 41; border-top: 1px solid var(--line); background: var(--surface); color: var(--text-primary); font-size: var(--text-xs); animation: bar-slide-up var(--duration-base) var(--ease-out) both; }
 .trash-progress-bar { position: relative; display: flex; align-items: center; gap: 8px; padding: 10px 14px; }
 .trash-progress-bar > span[role="status"] { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .trash-progress-bar progress { position: absolute; inset: -2px 0 auto; width: 100%; height: 2px; border: 0; appearance: none; background: var(--surface-hover); }
 .trash-progress-bar progress::-webkit-progress-bar { background: var(--surface-hover); }
 .trash-progress-bar progress::-webkit-progress-value { background: var(--accent); transition: width var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out); }
 .trash-progress-bar progress::-moz-progress-bar { background: var(--accent); transition: width var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out); }
-.trash-progress-bar progress:indeterminate { background: linear-gradient(90deg, var(--surface-hover) 0%, var(--accent) 50%, var(--surface-hover) 100%); background-size: 200% 100%; }
+.trash-progress-bar progress:indeterminate { background: linear-gradient(90deg, var(--surface-hover) 0%, var(--accent) 50%, var(--surface-hover) 100%); background-size: 200% 100%; animation: trash-indeterminate 1.4s linear infinite; }
 .trash-progress-bar progress:indeterminate::-webkit-progress-bar { background: transparent; }
 .trash-progress-bar progress:indeterminate::-moz-progress-bar { background: transparent; }
 .trash-progress-bar progress.is-paused::-webkit-progress-value { background: var(--warn); }
 .trash-progress-bar progress.is-paused::-moz-progress-bar { background: var(--warn); }
-.trash-progress-bar progress.is-paused:indeterminate { background: linear-gradient(90deg, var(--surface-hover) 0%, var(--warn) 50%, var(--surface-hover) 100%); background-size: 200% 100%; }
+.trash-progress-bar progress.is-paused:indeterminate { background: linear-gradient(90deg, var(--surface-hover) 0%, var(--warn) 50%, var(--surface-hover) 100%); background-size: 200% 100%; animation-play-state: paused; }
 .trash-progress-bar progress.is-danger::-webkit-progress-value,
 .trash-progress-bar progress.is-failed::-webkit-progress-value { background: var(--danger); }
 .trash-progress-bar progress.is-danger::-moz-progress-bar,
 .trash-progress-bar progress.is-failed::-moz-progress-bar { background: var(--danger); }
 .trash-progress-bar progress.is-danger:indeterminate,
-.trash-progress-bar progress.is-failed:indeterminate { background: linear-gradient(90deg, var(--surface-hover) 0%, var(--danger) 50%, var(--surface-hover) 100%); background-size: 200% 100%; }
+.trash-progress-bar progress.is-failed:indeterminate { background: linear-gradient(90deg, var(--surface-hover) 0%, var(--danger) 50%, var(--surface-hover) 100%); background-size: 200% 100%; animation: trash-indeterminate 1.4s linear infinite; }
+.trash-progress-bar progress.is-failed:indeterminate { animation: none; }
 .trash-progress-bar progress.is-stopped::-webkit-progress-value { background: var(--text-tertiary); }
 .trash-progress-bar progress.is-stopped::-moz-progress-bar { background: var(--text-tertiary); }
 .trash-progress-bar progress.is-completed::-webkit-progress-value { background: var(--accent); }
@@ -135,9 +161,6 @@
 .image-tile.list-view .file-placeholder strong { display: none; }
 .bulk-select-button { white-space: nowrap; }
 button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-@media (max-width: 820px) {
-  .sidebar:not(.is-open) { visibility: hidden; }
-}
 @media (min-width: 821px) and (max-width: 1180px) {
   .topbar { padding: var(--space-2) var(--space-3); gap: var(--space-2); }
   .topbar-tools { gap: var(--space-1); }

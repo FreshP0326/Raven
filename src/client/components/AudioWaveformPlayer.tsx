@@ -3,9 +3,10 @@ import { BookmarkPlus, LoaderCircle, Music, Pause, Play, Repeat, RotateCcw, Rota
 import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { extractWaveformPeaks, generateFallbackWaveform } from "../audio-waveform";
 import { isEditableElement } from "../shortcuts";
+import { prefersReducedMotion } from "../motion";
 import { clampTime, findAdjacentBookmark, formatTimecode, sortTimelineBookmarks } from "../timeline-bookmarks";
 import type { TimelineBookmark } from "../types";
-import { TimelineBookmarkStrip } from "./TimelineBookmarkBar";
+import { TimelineBookmarkStrip, TimelineMarkers } from "./TimelineBookmarkBar";
 
 interface AudioWaveformPlayerProps {
   itemId: string;
@@ -79,7 +80,6 @@ export const AudioWaveformPlayer = memo(function AudioWaveformPlayer({
   const [audioError, setAudioError] = useState("");
   const [dragging, setDragging] = useState(false);
   const [creatingBookmark, setCreatingBookmark] = useState(false);
-  const [hoveredBookmark, setHoveredBookmark] = useState<TimelineBookmark | null>(null);
 
   // Decode audio peaks via Web Audio API
   useEffect(() => {
@@ -177,6 +177,8 @@ export const AudioWaveformPlayer = memo(function AudioWaveformPlayer({
   durationRef.current = duration;
   const hoverRatioRef = useRef<number | null>(null);
   const peaksRef = useRef(peaks);
+  const renderedPeaksRef = useRef<number[]>(peaks);
+  const peakAnimRef = useRef(0);
   peaksRef.current = peaks;
 
   // Stable canvas renderer using refs so ResizeObserver mounts once instead of every frame.
@@ -201,7 +203,7 @@ export const AudioWaveformPlayer = memo(function AudioWaveformPlayer({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const activePeaks = peaksRef.current;
+    const activePeaks = renderedPeaksRef.current.length > 0 ? renderedPeaksRef.current : peaksRef.current;
     const activeDuration = durationRef.current;
     const activeTime = currentTimeRef.current;
     const activeHover = hoverRatioRef.current;
@@ -301,8 +303,50 @@ export const AudioWaveformPlayer = memo(function AudioWaveformPlayer({
   }, [drawWaveform, playing]);
 
   useEffect(() => {
+    const from = renderedPeaksRef.current;
+    const to = peaks;
+    if (peakAnimRef.current) {
+      window.cancelAnimationFrame(peakAnimRef.current);
+      peakAnimRef.current = 0;
+    }
+    if (prefersReducedMotion() || from.length === 0 || from === to) {
+      renderedPeaksRef.current = to;
+      drawWaveform();
+      return;
+    }
+    const start = performance.now();
+    const durationMs = 240;
+    const resample = (arr: number[], ratio: number) => {
+      const idx = Math.min(arr.length - 1, Math.max(0, Math.round(ratio * (arr.length - 1))));
+      return arr[idx] ?? 0;
+    };
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      renderedPeaksRef.current = to.map((target, i) => {
+        const base = from.length === to.length ? from[i] : resample(from, i / Math.max(1, to.length - 1));
+        return base + (target - base) * eased;
+      });
+      drawWaveform();
+      if (t < 1) {
+        peakAnimRef.current = window.requestAnimationFrame(tick);
+      } else {
+        peakAnimRef.current = 0;
+        renderedPeaksRef.current = to;
+      }
+    };
+    peakAnimRef.current = window.requestAnimationFrame(tick);
+    return () => {
+      if (peakAnimRef.current) {
+        window.cancelAnimationFrame(peakAnimRef.current);
+        peakAnimRef.current = 0;
+      }
+    };
+  }, [drawWaveform, peaks]);
+
+  useEffect(() => {
     drawWaveform();
-  }, [currentTime, drawWaveform, duration, peaks]);
+  }, [currentTime, drawWaveform, duration]);
 
   useEffect(() => {
     const container = waveContainerRef.current;
@@ -383,7 +427,7 @@ export const AudioWaveformPlayer = memo(function AudioWaveformPlayer({
 
   return (
     <div
-      className="audio-player-stage"
+      className={`audio-player-stage${playing ? " is-playing" : ""}`}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
       onWheel={(event) => event.stopPropagation()}
@@ -457,7 +501,7 @@ export const AudioWaveformPlayer = memo(function AudioWaveformPlayer({
             drawWaveform();
             const tip = hoverTooltipRef.current;
             if (tip && durationRef.current > 0) {
-              tip.style.display = "block";
+              tip.dataset.visible = "true";
               tip.style.left = `${Math.max(4, Math.min(96, ratio * 100))}%`;
               tip.textContent = formatTimecode(ratio * durationRef.current, true);
             }
@@ -477,14 +521,14 @@ export const AudioWaveformPlayer = memo(function AudioWaveformPlayer({
             setDragging(false);
             waveRectRef.current = null;
             hoverRatioRef.current = null;
-            if (hoverTooltipRef.current) hoverTooltipRef.current.style.display = "none";
+            if (hoverTooltipRef.current) hoverTooltipRef.current.dataset.visible = "false";
             drawWaveform();
           }}
           onPointerLeave={() => {
             waveRectRef.current = null;
             if (!dragging) {
               hoverRatioRef.current = null;
-              if (hoverTooltipRef.current) hoverTooltipRef.current.style.display = "none";
+              if (hoverTooltipRef.current) hoverTooltipRef.current.dataset.visible = "false";
               drawWaveform();
             }
           }}
@@ -494,38 +538,10 @@ export const AudioWaveformPlayer = memo(function AudioWaveformPlayer({
           <div
             ref={hoverTooltipRef}
             className="audio-hover-tooltip"
-            style={{ display: "none" }}
+            data-visible="false"
           />
 
-          {duration > 0 && sortedBookmarks.map((bm) => {
-            const pct = Math.max(0, Math.min(100, (bm.timeSec / duration) * 100));
-            return (
-              <button
-                key={bm.id}
-                type="button"
-                className="timeline-marker-pin"
-                style={{ left: `${pct}%`, ["--pin-color" as string]: bm.color || "#6ee7b7" }}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  seekTo(bm.timeSec);
-                }}
-                onMouseEnter={() => setHoveredBookmark(bm)}
-                onMouseLeave={() => setHoveredBookmark((prev) => (prev?.id === bm.id ? null : prev))}
-                aria-label={`跳转到书签 ${formatTimecode(bm.timeSec, true)} ${bm.note}`}
-              />
-            );
-          })}
-
-          {hoveredBookmark && duration > 0 && (
-            <div
-              className="timeline-marker-popover"
-              style={{ left: `${Math.max(8, Math.min(92, (hoveredBookmark.timeSec / duration) * 100))}%` }}
-            >
-              <strong>{formatTimecode(hoveredBookmark.timeSec, true)}</strong>
-              <span>{hoveredBookmark.note || "（无批注）"}</span>
-            </div>
-          )}
+          <TimelineMarkers key={itemId} kind="audio" bookmarks={sortedBookmarks} duration={duration} onSeek={bm => seekTo(bm.timeSec)} />
         </div>
 
         <div className="audio-controls-row">

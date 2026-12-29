@@ -59,14 +59,16 @@ export function ContextMenu({
       const top = previousPanel ? previousPanel.getBoundingClientRect().top : rect ? rect.top - 6 : Number.isFinite(y) ? y : 6;
       const flip = left + width > innerWidth - 6;
       const back = rect ? rect.left - width - 9 : left - width;
-      el.style.left = Math.max(6, Math.min(innerWidth - width - 6, flip ? back : left)) / zoom + "px";
-      el.style.top =
-        Math.max(
-          6,
-          Math.min(innerHeight - height - 6, top + height > innerHeight - 6 ? (rect?.bottom ?? y) - height : top),
-        ) /
-          zoom +
-        "px";
+      const finalLeft = Math.max(6, Math.min(innerWidth - width - 6, flip ? back : left));
+      const finalTop = Math.max(
+        6,
+        Math.min(innerHeight - height - 6, top + height > innerHeight - 6 ? (rect?.bottom ?? y) - height : top),
+      );
+      el.style.left = finalLeft / zoom + "px";
+      el.style.top = finalTop / zoom + "px";
+      const flippedY = top + height > innerHeight - 6;
+      el.style.transformOrigin = `${flip ? "right" : "left"} ${flippedY ? "bottom" : "top"}`;
+      el.dataset.origin = stacked ? "stacked" : parent ? "sub" : "root";
     };
     place();
     const observer = new ResizeObserver(place);

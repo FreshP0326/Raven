@@ -1,3 +1,4 @@
+import { usePopoverDismiss } from "../usePopoverDismiss";
 import { Range } from "./SettingControls";
 import { useEffect, useRef, useState } from "react";
 
@@ -65,21 +66,7 @@ export function ColorFilter({ value, accuracy, onChange, onAccuracyChange }: Col
     }
   }, [value]);
 
-  useEffect(() => {
-    if (!open) return;
-    const closeOnOutside = (event: PointerEvent): void => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", closeOnOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [open]);
+  usePopoverDismiss(open, rootRef, setOpen);
 
   const rafRef = useRef<number | null>(null);
   const pendingColorRef = useRef<HsvColor | null>(null);

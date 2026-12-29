@@ -9,6 +9,7 @@ import { creatorAction } from "../menu-actions";
 import { creatorInitial, pastelIndex } from "../creator-initial";
 import { creatorAvatarUrl, mediaUrl } from "../media";
 import { getUiZoomFactor } from "../ui-preferences";
+import { markImageLoaded, onFadeImageLoad } from "../motion";
 import "./group-workbench.css";
 
 type Person = CreatorDirectory["creators"][number];
@@ -92,7 +93,7 @@ function ArtistCard({ person, previews, groups, access, selected, compact, pick,
     {!compact && <div className="gw-art">
       {[0,1,2].map(i => {
         const art = previews?.[i];
-        return <div key={art?.id ?? i}>{art && <img alt="" loading="lazy" draggable={false}
+        return <div key={art?.id ?? i}>{art && <img ref={el => { if (el?.complete && el.naturalWidth > 0) markImageLoaded(el); }} data-fade-img="" onLoad={onFadeImageLoad} alt="" loading="lazy" draggable={false}
           src={mediaUrl(art.id, art.modificationTime, "thumbnail", access, Date.now(), "compact")}
           onError={e => { e.currentTarget.hidden = true; }}/>}</div>;
       })}
@@ -102,7 +103,7 @@ function ArtistCard({ person, previews, groups, access, selected, compact, pick,
     </button>
     <div className="gw-identity">
       <span className="gw-avatar">{creatorInitial(person.name)}
-        {person.avatar && <img alt="" draggable={false} src={creatorAvatarUrl(person.avatar, access)}
+        {person.avatar && <img ref={el => { if (el?.complete && el.naturalWidth > 0) markImageLoaded(el); }} data-fade-img="" onLoad={onFadeImageLoad} alt="" draggable={false} src={creatorAvatarUrl(person.avatar, access)}
           onError={e => { e.currentTarget.hidden = true; }}/>}</span>
       <strong title={person.name}>{person.name}</strong><small>{person.count.toLocaleString()} 件</small>
     </div>
@@ -366,7 +367,7 @@ export function GroupWorkbench({ people, groups, profileId, mediaAccess, refresh
           {!visible.length && <p>{query ? "未找到匹配的创作者" : "暂无创作者"}</p>}
           <div style={{height:rows.getTotalSize() + (chosen.length ? 80 : 0), position:"relative"}}>
             {virtualRows.map(row => <div className="gw-row" key={row.index}
-              style={{top:row.start, height:rowHeight-12, gridTemplateColumns:"repeat(" + columns + ", minmax(0, 1fr))"}}>
+              style={{top:0, transform:`translateY(${row.start}px)`, height:rowHeight-12, gridTemplateColumns:"repeat(" + columns + ", minmax(0, 1fr))"}}>
               {visible.slice(row.index*columns,(row.index+1)*columns).map((p,i) =>
                 <ArtistCard key={p.id} person={p} previews={previewsById[p.id]} groups={index} access={mediaAccess} compact={compact} selected={selected.has(p.id)}
                   pick={shift => pick(p,row.index*columns+i,shift)} startDrag={e => startDrag(e,p)} endDrag={endDrag}

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>站点支持情况</title>
+  <style>
+    :root{--background:#000;--foreground:#fff;--muted:#a5a5a5;--line:#2a2a2a;--panel:#101010;--green:#7ee2ae;--amber:#f4c86b;--red:#ff8f8f;--blue:#8cbcff;font:14px/1.55 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+    *{box-sizing:border-box}body{margin:0;background:var(--background);color:var(--foreground)}main{max-width:1120px;margin:0 auto;padding:42px 24px 64px}h1{margin:0;font-size:30px;letter-spacing:-.02em}h2{margin:38px 0 12px;font-size:17px}p{margin:8px 0;color:var(--muted)}.lead{max-width:760px;font-size:15px}.summary{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin-top:26px}.summary div{background:var(--panel);padding:16px}.summary strong{display:block;font-size:24px}.summary span{color:var(--muted);font-size:12px}.table-wrap{overflow:auto;border:1px solid var(--line)}table{width:100%;border-collapse:collapse;min-width:900px}th,td{padding:12px 14px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{font-size:12px;color:var(--muted);font-weight:500;background:#0b0b0b}tr:last-child td{border-bottom:0}td:first-child{font-weight:650;white-space:nowrap}.status{font-weight:650}.ok{color:var(--green)}.partial{color:var(--amber)}.limited{color:var(--blue)}.blocked{color:var(--red)}.note{color:var(--muted);font-size:12px}.legend{display:flex;flex-wrap:wrap;gap:18px;margin-top:12px;color:var(--muted);font-size:12px}.legend b{font-weight:650}.section{border-top:1px solid var(--line);padding-top:18px}.checks{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.checks div{border-left:2px solid var(--line);padding-left:14px}.checks strong{display:block;margin-bottom:4px}.foot{margin-top:42px;padding-top:16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}@media(max-width:700px){main{padding:28px 15px 48px}h1{font-size:25px}.summary{grid-template-columns:repeat(2,1fr)}.checks{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+<main>
+  <h1>站点支持情况</h1>
+  <p class="lead">版本 A 设置页当前已注册 12 个站点。下表区分了代码支持、实际下载验证和外部站点限制。小红书已按要求从目录移除，Tumblr 暂时隐藏。</p>
+  <div class="summary"><div><strong>12</strong><span>目录站点</span></div><div><strong>9</strong><span>相关自动化测试通过</span></div><div><strong>7</strong><span>公开 URL 实际写出文件</span></div><div><strong>2</strong><span>暂不在目录中</span></div></div>
+
+  <h2>逐站点状态</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>站点</th><th>目录与配置</th><th>下载路径</th><th>当前状态</th><th>验证记录与限制</th></tr></thead>
+    <tbody>
+      <tr><td>Pixiv</td><td class="ok">已支持</td><td>gallery-dl + PHPSESSID / refresh-token</td><td class="status ok">稳定</td><td class="note">原有在线浏览、收藏、画师同步和下载链路保留。</td></tr>
+      <tr><td>Danbooru</td><td class="ok">已支持</td><td>原有 API + gallery-dl</td><td class="status ok">稳定</td><td class="note">用户名和 API Key 加密保存，原有验证测试通过。</td></tr>
+      <tr><td>Gelbooru</td><td class="ok">已支持</td><td>原有 API + gallery-dl</td><td class="status ok">稳定</td><td class="note">用户 ID 和 API Key 加密保存，支持公开下载回退。</td></tr>
+      <tr><td>X / Twitter</td><td class="ok">已支持</td><td>gallery-dl + auth_token / ct0 Cookie</td><td class="status partial">需账号</td><td class="note">主要用于画师订阅同步，公开内容经常受登录和限流影响。</td></tr>
+      <tr><td>Misskey</td><td class="ok">已支持</td><td>gallery-dl Misskey 实例适配器</td><td class="status ok">已验证下载</td><td class="note">已用公开实例 URL 实际写出文件。支持实例域名卡片。</td></tr>
+      <tr><td>Mastodon</td><td class="ok">已支持</td><td>gallery-dl Mastodon 实例适配器</td><td class="status ok">已验证下载</td><td class="note">已用 mastodon.social 公开账号 URL 实际写出文件。支持自定义实例。</td></tr>
+      <tr><td>Bluesky</td><td class="ok">已支持</td><td>gallery-dl Bluesky 适配器</td><td class="status ok">已验证下载</td><td class="note">已用公开 profile/media URL 实际写出文件。</td></tr>
+      <tr><td>Bilibili</td><td class="ok">已支持</td><td>gallery-dl Opus + yt-dlp BV 视频回退</td><td class="status ok">已验证下载</td><td class="note">Opus 图文由 gallery-dl 处理，普通 BV 视频由 yt-dlp 处理。已用公开 BV 视频写出 MP4。</td></tr>
+      <tr><td>Behance</td><td class="ok">已支持</td><td>gallery-dl + 公开页面回收资源</td><td class="status partial">部分可用</td><td class="note">已写出 PNG。包含 Vimeo 等外部附件的项目可能因附件授权返回非零状态。</td></tr>
+      <tr><td>ArtStation</td><td class="ok">已支持</td><td>gallery-dl ArtStation 适配器</td><td class="status ok">已验证下载</td><td class="note">已用公开作品页实际写出图片文件。</td></tr>
+      <tr><td>Instagram</td><td class="ok">已支持</td><td>gallery-dl + 公开页面 og:image 回退</td><td class="status partial">受公开访问影响</td><td class="note">gallery-dl API 可能返回 401。验证接口会尝试公开页面的 og:image，登录墙或页面不含元数据时仍会失败。</td></tr>
+      <tr><td>Pinterest</td><td class="ok">已支持</td><td>gallery-dl Pinterest 适配器</td><td class="status ok">已验证下载</td><td class="note">已用公开 Pin URL 实际写出图片文件。</td></tr>
+    </tbody>
+  </table></div>
+  <div class="legend"><span><b class="ok">已验证下载</b> 已写出文件并通过大小校验</span><span><b class="partial">部分可用</b> 依赖内容类型、登录或外部 API 状态</span><span><b class="limited">需账号</b> 需要用户凭据或 Cookie</span></div>
+
+  <div class="section"><h2>验证方式</h2><div class="checks"><div><strong>真实下载</strong><p>gallery-dl 或 yt-dlp 写入隔离临时目录，再检查是否存在非空文件。</p></div><div><strong>回退策略</strong><p>Instagram 提取器失败时尝试公开页面 og:image，再通过项目网络设置下载。</p></div><div><strong>安全边界</strong><p>验证接口仅接受 HTTPS，拒绝 localhost、内网地址和不匹配的站点域名。</p></div></div></div>
+  <div class="foot">生成时间：2026-12-24。外部站点会受登录状态、区域、限流、内容下架和站点策略影响。此页面记录的是当前代码和本机验证结果。</div>
+</main>
+</body>
+</html>

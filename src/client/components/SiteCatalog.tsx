@@ -1,335 +1,275 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { ArrowLeft, Check, Eye, EyeOff, Search, ShieldCheck, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Plus, Search, ShieldCheck, X } from "lucide-react";
 import { api } from "../api";
-import { SITE_CATEGORIES, SITE_REGISTRY, downloads, isPublicSite, isUnsupportedSite, type SiteId } from "../site-registry";
-import type { SiteAccountsResponse, SiteSummary } from "./SiteAccountsSettingsPanel";
+import { SITE_REGISTRY, siteDomains, type SiteId } from "../site-registry";
+import type { SiteAccountsResponse } from "./SiteAccountsSettingsPanel";
 import { SiteLogo } from "./SiteLogo";
-import { SiteGuide } from "./SiteGuide";
 import "./site-catalog.css";
 
 export interface Instance { id: string; site: string; domain: string }
 interface Props {
   data: SiteAccountsResponse;
   initial: string;
-  enabled: string[];
   instances: Instance[];
   onAdd: (id: SiteId, domain?: string) => void;
   onUpdate: (data: SiteAccountsResponse) => void;
   onClose: () => void;
+  onSubscribe?: () => void;
 }
 
 const endpoint = "/api/admin/site-accounts/";
 const headers = { "X-Raven-Admin": "1" };
-const narrow = () => window.matchMedia("(max-width: 720px)").matches;
-const domainPattern = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
-type Draft = Partial<Record<"phpsessid" | "refreshToken" | "login" | "apiKey" | "authToken" | "ct0" | "credential" | "domain" | "url", string>>;
-const dirty = (draft?: Draft) => !!draft && Object.entries(draft).some(([key, value]) => key !== "url" && key !== "domain" && value.trim());
+const filters = ["全部", "待连接", "已连接"] as const;
+const mobileQuery = "(max-width: 780px)";
+type LocalAuth = { connected: boolean; verified: boolean; error?: string; revision: number };
+type Connections = Partial<Record<SiteId, LocalAuth>>;
+type Action = "verify" | "disconnect" | "login" | "detect" | "save";
+const access = {
+  pixiv: ["待登录", "订阅画师与收藏", "使用 Pixiv 账号浏览个人频道、收藏和关注画师的新作。"],
+  x: ["待登录", "创作者主页与媒体", "登录后可同步账号有权访问的图片和视频。"],
+  instagram: ["待登录", "创作者主页、帖子与 Reels", "公开主页可先尝试订阅，访问受限时请登录 Instagram。"],
+  gelbooru: ["待连接", "按画师或标签订阅", "在账号选项中找到用户 ID 和 API 密钥，填入后验证。"],
+  danbooru: ["可选登录", "画师、标签与收藏", "公开作品可直接订阅。访问个人收藏时再连接账号。"],
+  bluesky: ["可选登录", "公开主页与媒体", "公开主页可直接订阅。连接账号时请使用单独的应用密码。"],
+  misskey: ["按实例", "用户主页与公开动态", "公开主页可直接订阅。受限实例可单独授权，每次仅绑定一个域名。"],
+  mastodon: ["按实例", "用户主页与媒体", "公开主页可直接订阅。受限实例可单独授权，每次仅绑定一个域名。"],
+  bilibili: ["公开优先", "创作者空间、动态图片与投稿视频", "粘贴 UP 主空间链接即可订阅。视频同步由同步设置控制。"],
+  behance: ["可选登录", "创作者主页与设计项目", "公开项目可直接订阅。访问受限时，请使用 Adobe 账号登录 Behance。"],
+  artstation: ["免登录", "创作者主页与公开作品", "订阅画师的公开作品，无需连接账号。"],
+  pinterest: ["可选登录", "创作者主页、画板与 Pin", "公开内容可直接订阅。部分画板或 Pin 需要账号权限。"],
+} as const satisfies Record<SiteId, readonly [string, string, string]>;
 
-function status(id: SiteId, added: boolean, account?: SiteSummary) {
-  if (isUnsupportedSite(id)) return "暂不支持";
-  if (!added) return isPublicSite(id) ? "公开下载" : id === "misskey" || id === "mastodon" ? "多实例" : id === "bluesky" ? "免登录同步" : "未添加";
-  if (!account?.configured) return id === "bluesky" || id === "misskey" || id === "mastodon" ? "已添加 · 可公开同步" : "已添加 · 未配置";
-  if (account.lastError) return "验证失败";
-  if (id === "pixiv") return account.hasWebSession || account.hasSyncCredential ? (account.hasWebSession && account.hasSyncCredential ? "已配置" : "部分配置") : "未配置";
-  if (id === "danbooru" || id === "gelbooru") return account.lastVerifiedAt ? "已验证" : "已配置 · 未验证";
-  return "已配置";
+const accountLinks = {
+  gelbooru: "https://gelbooru.com/index.php?page=account&s=options",
+  danbooru: "https://danbooru.donmai.us/profile",
+  bluesky: "https://bsky.app/settings/app-passwords",
+};
+
+function navigate(event: KeyboardEvent<HTMLElement>) {
+  const options = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+  const index = options.indexOf(event.target as HTMLButtonElement);
+  const step = ["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : ["ArrowUp", "ArrowLeft"].includes(event.key) ? -1 : 0;
+  if (!step || index < 0) return;
+  event.preventDefault();
+  const target = options[index + step];
+  target?.focus();
+  if (!window.matchMedia(mobileQuery).matches || target?.hasAttribute("aria-pressed")) target?.click();
 }
 
-function State({ text }: { text: string }) {
-  const tone = text === "已验证" ? "ok" : text === "验证失败" ? "error" : /部分|未验证|未保存|待配置/.test(text) ? "warn" : "";
-  return <span className={"sc-status " + tone}>{text}</span>;
-}
-
-function Field({ label, secret, value, onChange, placeholder, numeric }: {
-  label: string; secret?: boolean; value: string; onChange: (value: string) => void; placeholder?: string; numeric?: boolean;
-}) {
-  const [visible, setVisible] = useState(false);
-  const Toggle = visible ? EyeOff : Eye;
-  return <div className="catalog-field">
-    <label>{label}
-      <input type={secret && !visible ? "password" : "text"} inputMode={numeric ? "numeric" : undefined}
-        autoComplete="off" spellCheck={false} placeholder={placeholder} value={value} onChange={e => onChange(e.target.value)} />
-    </label>
-    {secret && <button type="button" aria-label={(visible ? "隐藏" : "显示") + label} onClick={() => setVisible(!visible)}><Toggle size={16} /></button>}
-  </div>;
-}
-
-export function SiteCatalog({ data, enabled, initial, instances, onUpdate, onAdd, onClose }: Props) {
+export function SiteCatalog({ data, initial, instances, onAdd, onUpdate, onClose, onSubscribe }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const form = useRef<HTMLFormElement>(null);
+  const [detail, setDetail] = useState(Boolean(initial));
+  const [selection, setSelection] = useState(initial.split(":")[0] || "pixiv");
+  const [filter, setFilter] = useState<typeof filters[number]>("全部");
   const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<typeof SITE_CATEGORIES[number]>("全部");
-  const [selection, setSelection] = useState(initial.split(":")[0]);
-  const [detail, setDetail] = useState(!!initial);
-  const [mobile, setMobile] = useState(narrow);
-  useEffect(() => {
-    const media = window.matchMedia("(max-width: 720px)");
-    const resize = () => { setMobile(media.matches); setDetail(false); };
-    media.addEventListener("change", resize);
-    return () => media.removeEventListener("change", resize);
-  }, []);
-  const [drafts, setDrafts] = useState<Partial<Record<SiteId, Draft>>>({});
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<{ site: SiteId; error?: boolean; text: string }>();
-  const [discard, setDiscard] = useState(false);
-  const [clear, setClear] = useState<"phpsessid" | "refreshToken">();
-  const filtered = SITE_REGISTRY.filter(item => (category === "全部" || item.category === category)
-    && [item.name, ...item.aliases].some(term => term.toLowerCase().includes(query.trim().toLowerCase())));
-  const selected = filtered.find(item => item.id === selection) ?? filtered[0];
-  const id = selected?.id ?? "pixiv";
-  const account = data.sites.find(item => item.site === id);
-  const added = enabled.includes(id);
-  const draft = drafts[id] ?? {};
-  const federated = id === "misskey" || id === "mastodon";
-  const publicOnly = isPublicSite(id);
-  const booru = id === "danbooru" || id === "gelbooru";
-  const canVerify = booru || (id === "pixiv" && !!account?.hasWebSession);
-  const domains = instances.filter(item => item.site === id).map(item => item.domain);
-  const domain = (draft.domain ?? (initial.startsWith(id + ":") ? initial.split(":")[1] : domains[0]) ?? "").trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const [connections, setConnections] = useState<Connections>({});
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<Action>();
+  const [notice, setNotice] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const [failure, setFailure] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const rows = SITE_REGISTRY.map(item => {
+    const account = data.sites.find(site => site.site === item.id);
+    const auth = connections[item.id];
+    const local = !!auth?.connected || !!account?.hasGalleryDl;
+    const connected = local || !!account?.configured;
+    const error = auth?.error || (!local ? account?.lastError : undefined);
+    const [defaultState, scope, description] = access[item.id];
+    const state = error ? "需处理" : connected ? "已连接" : defaultState;
+    const group = error || state === "待登录" || state === "待连接" ? "待连接" : connected ? "已连接" : undefined;
+    const terms = [item.name, item.id, ...item.aliases, siteDomains[item.id], account?.domain ?? "", ...instances.filter(i => i.site === item.id).map(i => i.domain)];
+    return { ...item, auth, account, local, connected, state, error, group, terms, scope, description };
+  });
+  const visible = rows.filter(row => (filter === "全部" || filter === row.group) &&
+    row.terms.some(term => term.toLowerCase().includes(query.trim().toLowerCase())));
+  const selected = visible.find(row => row.id === selection) ?? visible[0];
+  const { id, account, local, connected, state, error } = selected ?? rows[0];
+  const isFederated = id === "misskey" || id === "mastodon";
+  const formSite = id === "danbooru" || id === "gelbooru" || id === "bluesky" || isFederated;
+  const loginSite = id === "pixiv" || id === "x" || id === "instagram" || id === "pinterest" || id === "behance" ? id : undefined;
+  const desktopLogin = loginSite && !!window.ravenDesktop?.loginSite;
+  const publicOnly = !connected && (id === "artstation" || id === "bilibili");
+  const checkOnly = id === "behance" || id === "pinterest" || id === "bilibili" || id === "artstation";
+  const domain = initial.startsWith(id + ":") ? initial.slice(id.length + 1) : account?.domain;
+
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
-    el.querySelector<HTMLElement>(initial ? "summary" : "input")?.focus();
-    return () => el.close();
-  }, [initial]);
-
+    const controller = new AbortController();
+    api<Connections>(endpoint + "local-gallery", { cache: "no-store", signal: controller.signal })
+      .then(setConnections).catch(() => {
+        if (!controller.signal.aborted) setLoadError("无法检测本机授权，请检查本机服务。");
+      }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => { controller.abort(); el.close(); };
+  }, []);
   useEffect(() => {
-    if (!clear) return;
-    const timer = window.setTimeout(() => setClear(undefined), 3000);
-    return () => window.clearTimeout(timer);
-  }, [clear]);
+    setNotice("");
+    setEditing(false);
+    setFailure(false);
+    setConfirm(false);
+  }, [id]);
 
-  function close() {
-    if (busy) return;
-    if (Object.values(drafts).some(dirty)) setDiscard(true);
-    else onClose();
-  }
   function back() {
     setDetail(false);
+    setEditing(false);
+    setConfirm(false);
     requestAnimationFrame(() => dialog.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus());
   }
-  function choose(site: SiteId) {
-    setSelection(site);
-    setDetail(true);
-    setClear(undefined);
-    if (mobile) requestAnimationFrame(() => form.current?.querySelector("summary")?.focus());
-  }
-  function change(key: keyof Draft, value: string) {
-    setDrafts(prev => ({ ...prev, [id]: { ...prev[id], [key]: value } }));
-    setFeedback(undefined);
-  }
-  function field(key: keyof Draft, label: string, placeholder?: string, secret = true) {
-    return <Field key={key} label={label} value={draft[key] ?? ""} onChange={value => change(key, value)}
-      placeholder={placeholder} secret={secret} numeric={key === "login" && id === "gelbooru"} />;
-  }
 
-  async function run(action: "add" | "save" | "verify" | "download" | "phpsessid" | "refreshToken") {
-    if (busy) return;
-    setBusy(true);
-    setFeedback(undefined);
+  async function run(action: Action, form?: FormData) {
+    if (busy || loading) return;
+    setBusy(action);
+    setNotice("");
+    setFailure(false);
+    setConfirm(false);
     try {
-      let text = "";
-      if (action === "download") {
-        const url = draft.url?.trim();
-        if (!url || !/^https:\/\//i.test(url)) throw new Error("请输入以 https:// 开头的公开作品链接。");
-        if (federated && new URL(url).hostname !== domain) throw new Error("作品链接与当前实例域名不一致。");
-        const result = await api<{ bytes: number }>(endpoint + "verify-site-download", {
-          method: "POST", headers, body: JSON.stringify({ site: id, url }),
+      let result: SiteAccountsResponse;
+      let message: string;
+      if (action === "login") {
+        if (!loginSite) return;
+        const response = await window.ravenDesktop?.loginSite?.(loginSite);
+        if (response?.error) throw new Error(response.error);
+        if (!response?.saved) return;
+        result = await api<SiteAccountsResponse>(endpoint.slice(0, -1), { cache: "no-store" });
+        message = id === "behance" ? "已保存 Behance 账号，可在添加订阅时测试同步。" : response.unverified ? "账号已保存，请稍后验证连接。" : "账号已保存。";
+      } else if (action === "save") {
+        if (!form) return;
+        const login = String(form.get("login")).trim();
+        const secret = String(form.get("secret")).trim();
+        if (!login || !secret) throw new Error("请填写完整的账号信息。");
+        const payload = isFederated ? { domain: login.toLowerCase(), credential: secret }
+          : id === "bluesky" ? { credential: login + ":" + secret } : { login, apiKey: secret };
+        result = await api<SiteAccountsResponse>(endpoint + id, { method: "PUT", headers, body: JSON.stringify(payload) });
+        message = isFederated || id === "bluesky" ? "账号已保存，请验证连接。" : "连接已验证。";
+        setEditing(false);
+      } else if (local || action === "detect") {
+        const response = await api<{ connection: LocalAuth; accounts: SiteAccountsResponse }>(endpoint + "local-gallery/" + id, {
+          method: "PUT", headers, body: JSON.stringify({ enabled: action !== "disconnect" }),
         });
-        text = "公开下载通过 · " + result.bytes.toLocaleString() + " 字节";
-      } else if (action === "verify") {
-        onUpdate(await api<SiteAccountsResponse>(endpoint + id + "/verify", { method: "POST", headers }));
-        text = id === "pixiv" ? "网页会话验证通过" : "连接验证通过";
-      } else if (action === "phpsessid" || action === "refreshToken") {
-        onUpdate(await api<SiteAccountsResponse>(endpoint + id + "?field=" + action, { method: "DELETE", headers }));
-        change(action, "");
-        setClear(undefined);
-        text = "已清除该项凭据";
+        result = response.accounts;
+        setConnections(prev => ({ ...prev, [id]: response.connection }));
+        message = action === "disconnect" ? "已断开本机授权。" : response.connection.verified ? "连接已验证。" : "检测到本机授权，请在添加订阅时测试访问权限。";
+        if (action === "disconnect" && result.sites.some(row => row.site === id && row.configured)) message += "仍有 Raven 保存的账号。";
       } else {
-        if (federated && !domainPattern.test(domain)) throw new Error("请输入有效的实例域名，不含路径或端口。");
-        if (action === "save") {
-          const body = Object.fromEntries(Object.entries(draft)
-            .filter(([key, value]) => key !== "domain" && key !== "url" && value.trim())
-            .map(([key, value]) => [key, value.trim()]));
-          if (booru && (!body.login || !body.apiKey)) throw new Error("请同时填写账号和 API Key。");
-          if (id === "x" && (!body.authToken || !body.ct0)) throw new Error("请填写同一会话的 auth_token 和 ct0。");
-          if (isPublicSite(id) && body.credential) {
-            const domain = new URL(downloads[id][0]).hostname.replace(/^www\./, "");
-            const rows = body.credential.split(/\r?\n/).map(row => row.replace(/^#HttpOnly_/, ""))
-              .filter(row => row && !row.startsWith("#"));
-            if (!rows.length || rows.some(row => {
-              const fields = row.split("\t");
-              const host = fields[0].replace(/^\./, "").toLowerCase();
-              return fields.length !== 7 || (host !== domain && !host.endsWith("." + domain));
-            })) throw new Error("请仅粘贴 " + domain + " 的 Netscape 格式记录，不要包含其他站点。");
-          }
-          if (body.credential?.length > 4000) throw new Error("凭据超过 4000 字符，请仅保留本站所需记录。");
-          if (!Object.keys(body).length) throw new Error("请先填写要保存的内容。");
-          if (federated && account?.configured && !window.confirm("该平台只保存一份令牌。确定替换现有令牌？")) return;
-          onUpdate(await api<SiteAccountsResponse>(endpoint + id, { method: "PUT", headers, body: JSON.stringify(body) }));
-          setDrafts(prev => ({ ...prev, [id]: { domain: draft.domain, url: draft.url } }));
-          text = booru || body.phpsessid ? "已保存并验证" : "已加密保存";
-        } else text = "已添加到站点与账号";
-        onAdd(id, federated ? domain : undefined);
+        const remove = action === "disconnect";
+        result = await api<SiteAccountsResponse>(endpoint + id + (remove ? "" : "/verify"), { method: remove ? "DELETE" : "POST", headers });
+        message = remove ? "已移除 Raven 保存的账号。" : "连接已验证。";
       }
-      setFeedback({ site: id, text });
-    } catch (error) {
-      setFeedback({ site: id, error: true, text: error instanceof Error ? error.message : "操作失败，请重试。" });
-      if (action === "verify") {
-        const next = await api<SiteAccountsResponse>(endpoint.slice(0, -1), { cache: "no-store" }).catch(() => null);
-        if (next) onUpdate(next);
+      if (!local && action !== "detect") setConnections(prev => ({ ...prev, [id]: undefined }));
+      onUpdate(result);
+      if (action !== "disconnect") onAdd(id, isFederated ? result.sites.find(row => row.site === id)?.domain : undefined);
+      setNotice(message);
+      setFilter("全部");
+      setSelection(id);
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "连接失败，请稍后重试";
+      if (action === "verify" && /401|拒绝授权|授权不可用|已失效/.test(message)) {
+        setConnections(prev => ({ ...prev, [id]: { connected: local, verified: false, revision: 0, error: message } }));
       }
+      setFailure(true);
+      setNotice(/429|限流/.test(message) ? "请求过于频繁，请稍后再试。" :
+        /未检测到本站|未找到 gallery-dl/.test(message) ? "未找到可用的本机授权。" :
+        message.replaceAll("gallery-dl", "本机服务"));
     } finally {
-      setBusy(false);
+      setBusy(undefined);
     }
   }
 
-  const unsupported = isUnsupportedSite(id);
-  const testable = !unsupported && (publicOnly || federated || id === "bluesky" || id === "x");
-  const adding = !unsupported && (!added || (federated && !domains.includes(domain)));
-  const saveText = id === "x" ? "保存会话" : booru || (id === "pixiv" && draft.phpsessid?.trim()) ? "验证并保存" : "保存配置";
-  const primary = unsupported ? "save" : dirty(draft) ? "save" : adding ? "add" : testable ? "download" : "save";
-  const primaryText = unsupported ? "暂不支持" : primary === "add" ? (federated ? "添加实例" : "添加站点")
-    : primary === "download" ? "测试同步下载" : adding ? "保存并添加" : saveText;
-  const webStatus = !account?.hasWebSession ? "待配置" : account.lastError ? "验证失败" : account.lastVerifiedAt ? "已验证" : "已配置";
-  const syncStatus = account?.hasSyncCredential ? "已配置" : "待配置";
-
-  function move(event: KeyboardEvent<HTMLElement>, columns: number) {
-    const items = [...event.currentTarget.querySelectorAll("button")];
-    const index = items.indexOf(event.target as HTMLButtonElement);
-    const delta = ({ ArrowLeft: -1, ArrowRight: 1, ArrowDown: columns, ArrowUp: -columns } as Record<string, number>)[event.key];
-    if (!delta || index < 0) return;
-    event.preventDefault();
-    const target = items[index + delta];
-    target?.focus();
-    if (target && columns === 0) target.click();
-  }
-
   return <dialog ref={dialog} className="site-catalog" aria-labelledby="catalog-title" data-detail={detail}
-    onCancel={e => {
-      e.preventDefault();
+    onCancel={event => {
+      event.preventDefault();
       if (busy) return;
-      if (discard) setDiscard(false);
-      else if (detail && mobile) back();
-      else close();
-    }}
-    onKeyDown={e => {
-      e.stopPropagation();
-      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !discard && !busy && (detail || !mobile)) {
-        e.preventDefault();
-        form.current?.requestSubmit();
-      }
-    }}>
-    <header className="catalog-top" inert={discard}>
-      <button className="catalog-back" disabled={busy} type="button" onClick={back} aria-label="返回列表"><ArrowLeft size={18} /></button>
-      <h3 id="catalog-title">{initial ? "站点配置" : "添加站点"}</h3>
-      <span>已添加 {SITE_REGISTRY.filter(site => !isUnsupportedSite(site.id) && enabled.includes(site.id)).length} / {SITE_REGISTRY.filter(site => !isUnsupportedSite(site.id)).length}</span>
-      <label><Search size={15} /><input type="search" aria-label="搜索站点" placeholder="搜索站点名称…" value={query}
-        disabled={busy} onChange={e => setQuery(e.target.value)} /></label>
-      <button type="button" aria-label="关闭" onClick={close} disabled={busy}><X size={18} /></button>
+      if (confirm) setConfirm(false);
+      else if (detail && window.matchMedia(mobileQuery).matches) back();
+      else onClose();
+    }} onKeyDown={e => e.stopPropagation()}>
+    <header className="catalog-top">
+      <button className="catalog-back" disabled={!!busy} onClick={back} aria-label="返回站点"><ArrowLeft size={18}/></button>
+      <h3 id="catalog-title">站点与账号</h3><span className="catalog-pill">{rows.length} 个站点</span>
+      <label><Search size={16}/><input type="search" aria-label="搜索站点或域名" placeholder="搜索站点或域名…" value={query}
+        disabled={!!busy} onChange={e => setQuery(e.target.value)} /></label>
+      <button aria-label="关闭" disabled={!!busy} onClick={onClose}><X size={19}/></button>
     </header>
-    <div className="catalog-body" inert={discard}>
-      <div className="catalog-directory" inert={busy}>
-        <div className="catalog-nav" role="group" aria-label="站点分类" onKeyDown={e => move(e, 0)}>
-          {SITE_CATEGORIES.map(name => <button type="button" key={name} aria-pressed={category === name}
-            onClick={() => setCategory(name)}>{name}</button>)}
+    <div className="catalog-body">
+      <aside className="catalog-directory" inert={!!busy}>
+        <nav className="catalog-nav" aria-label="筛选站点" onKeyDown={navigate}>
+          {filters.map(name => <button key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>
+            {name} {name === "全部" ? rows.length : rows.filter(row => row.group === name).length}
+          </button>)}
+        </nav>
+        <div className="catalog-sites" role="listbox" aria-label="站点" onKeyDown={navigate}>
+          {visible.map(row => <button key={row.id} role="option" aria-selected={row.id === id} tabIndex={row.id === id ? 0 : -1}
+            onClick={() => {
+              setSelection(row.id);
+              setDetail(true);
+              if (window.matchMedia(mobileQuery).matches) requestAnimationFrame(() => dialog.current?.querySelector<HTMLElement>(".catalog-heading")?.focus());
+            }}>
+            <SiteLogo site={row.id}/><strong>{row.id === "x" ? "X" : row.name}</strong>
+            <span className="catalog-pill" data-state={row.state}>{row.state === "已连接" && <i/>}{row.state}</span>
+          </button>)}
+          {!visible.length && <p role="status">没有匹配的站点</p>}
         </div>
-        <div className="catalog-tiles" role="listbox" aria-label="站点" onKeyDown={e => move(e, mobile ? 1 : 2)}>
-          {filtered.map(site => {
-            const exists = enabled.includes(site.id);
-            const state = dirty(drafts[site.id]) ? "未保存" : status(site.id, exists, data.sites.find(item => item.site === site.id));
-            return <button key={site.id} type="button" role="option" aria-selected={site.id === id}
-              tabIndex={site.id === id ? 0 : -1} onClick={() => choose(site.id)}
-              onKeyDown={event => {
-                if (event.key === "Enter" && !mobile) {
-                  event.preventDefault();
-                  choose(site.id);
-                  requestAnimationFrame(() => form.current?.querySelector("summary")?.focus());
-                }
-              }}>
-              <SiteLogo site={site.id} /><span><strong>{site.name}</strong><small>{site.tagline}</small></span>
-              <span className="catalog-line"><State text={state} /><span>{isUnsupportedSite(site.id) ? "暂不支持" : site.id === id && !mobile ? "配置中" : exists ? "配置" : "＋ 添加"}</span></span>
-            </button>;
-          })}
+      </aside>
+      {selected ? <div key={id} className="catalog-editor" aria-busy={!!busy}>
+        <div className="catalog-heading" tabIndex={-1}>
+          <SiteLogo site={id}/><div><h3>{selected.name}</h3>
+            <p>{selected.scope}</p>
+          </div>
+          <span className="catalog-pill" data-state={state}>{state}</span>
         </div>
-        {!filtered.length && <p role="status">没有匹配的站点</p>}
-      </div>
-      {selected && <form key={id} ref={form} className="catalog-editor" onSubmit={e => { e.preventDefault(); void run(primary); }}>
-        <div className="catalog-heading">
-          <SiteLogo site={id} />
-          <div><strong>{selected.name}</strong><small>{selected.tagline} · {status(id, added, account)}</small></div>
-          <small><ShieldCheck size={15} />{data.storageProtection === "windows-dpapi"
-            ? "DPAPI 本地加密"
-            : data.storageProtection === "macos-keychain"
-              ? "钥匙串加密"
-              : data.storageProtection === "linux-secret-service"
-                ? "密钥环加密"
-                : "本地密钥加密"}</small>
+        {connected && <div className="catalog-auth">
+          <ShieldCheck size={22}/>
+          <div className="catalog-copy">
+            <strong>{account?.domain || (local ? "本机授权" : "已保存账号")}</strong>
+            <p>{confirm ? local ? "仅停用本机授权，保留原配置。" : "将清除 Raven 保存的本站账号，作品不受影响。"
+              : account?.lastVerifiedAt && !error && (!local || id === "pixiv") ? "上次验证 " + new Date(account.lastVerifiedAt).toLocaleString()
+              : selected.auth?.verified ? "连接已验证" : "尚未验证访问权限"}</p>
+          </div>
+          <div className="catalog-actions">
+            {confirm ? <><button onClick={() => setConfirm(false)} autoFocus>取消</button>
+              <button className="catalog-disconnect" onClick={() => void run("disconnect")}>确认断开</button></> :
+              <>{!checkOnly && <button disabled={!!busy || loading} onClick={() => void run("verify")}>验证连接</button>}
+              <button className="catalog-disconnect" disabled={!!busy || loading} onClick={() => { setEditing(false); setConfirm(true); }}>断开连接</button></>}
+          </div>
+        </div>}
+        {!confirm && <section className="catalog-section">
+          {!connected && <p>{selected.description}</p>}
+          {formSite && (!connected || editing) && <form className="catalog-fields" autoComplete="off"
+            onSubmit={event => { event.preventDefault(); void run("save", new FormData(event.currentTarget)); }}>
+            <label>{isFederated ? "实例域名" : id === "gelbooru" ? "用户 ID" : id === "bluesky" ? "Bluesky 账号" : "用户名"}
+              <input required name="login" defaultValue={isFederated ? domain : undefined} placeholder={isFederated ? siteDomains[id].split(" ")[0] : undefined}
+                inputMode={id === "gelbooru" ? "numeric" : "text"} pattern={id === "gelbooru" ? "[0-9]+" : undefined} disabled={!!busy} /></label>
+            <label>{isFederated ? "访问令牌" : id === "bluesky" ? "应用密码" : "API 密钥"}
+              <input required name="secret" type="password" autoComplete="new-password" disabled={!!busy} /></label>
+            {id === "gelbooru" || id === "danbooru" || id === "bluesky" ?
+              <a href={accountLinks[id]} target="_blank" rel="noopener noreferrer">{id === "bluesky" ? "创建应用密码" : "获取 API 密钥"} ↗</a> :
+              <p>请使用该实例签发的令牌。保存后会替换此前绑定的实例。</p>}
+            <div className="catalog-buttons">
+              <button className="catalog-primary" disabled={loading || !!busy}>{id === "bluesky" || isFederated ? "保存账号" : "验证并保存"}</button>
+              {editing && <button type="button" onClick={() => setEditing(false)}>取消</button>}
+            </div>
+          </form>}
+          <div className="catalog-buttons">
+            {connected && formSite && !editing && !local && <button disabled={!!busy} onClick={() => setEditing(true)}>更换账号</button>}
+            {desktopLogin && !local && <button className="catalog-primary" disabled={!!busy || loading} onClick={() => void run("login")}>
+              {connected ? "重新登录" : "登录"} {id === "x" ? "X" : selected.name}<ArrowUpRight size={15}/></button>}
+            {!connected && !isFederated && !publicOnly && (!formSite || selected.auth?.connected === false) && <button disabled={!!busy || loading}
+              onClick={() => void run("detect")}>检查本机授权</button>}
+          </div>
+          {!desktopLogin && !connected && loginSite && <p>请在 Raven 桌面端登录。</p>}
+        </section>}
+        <div role="status" className="catalog-notice" data-error={failure || !!error}>
+          {busy ? busy === "login" ? "请在打开的窗口中完成登录…" : "正在处理…" :
+            notice || (error ? "上次验证未通过，请检查连接。" : !publicOnly && !isFederated ? loadError : "")}
         </div>
-        <div className="catalog-scroll">
-          <SiteGuide id={id} domain={domainPattern.test(domain) ? domain : ""} />
-          {unsupported ? (
-            <p className="catalog-feedback" role="status">当前版本暂不支持将该站点作为同步源，后续版本再评估支持。</p>
-          ) : (
-          <fieldset disabled={busy}>
-            {id === "pixiv" && <>
-              {(["phpsessid", "refreshToken"] as const).map(key => {
-                const web = key === "phpsessid";
-                const saved = web ? account?.hasWebSession : account?.hasSyncCredential;
-                return <div key={key}>
-                  <div className="catalog-line"><strong>{web ? "在线浏览与收藏" : "后台画师同步"}</strong>
-                    {saved && <button type="button" className="catalog-clear" onClick={() => clear === key ? void run(key) : setClear(key)}>
-                      {clear === key ? "确认清除" : "清除"}</button>}
-                  </div>
-                  {field(key, web ? "PHPSESSID" : "refresh-token", saved ? "已保存，留空保留现有值" : web ? "填写网页会话" : "填写 gallery-dl Pixiv 同步令牌")}
-                </div>;
-              })}
-              <div className="catalog-summary">
-                <div className="catalog-line">浏览与收藏<State text={webStatus} /></div>
-                <div className="catalog-line">后台画师同步<State text={syncStatus} /></div>
-              </div>
-            </>}
-            {booru && <>
-              {field("login", id === "gelbooru" ? "用户 ID（数字）" : "用户名", account?.maskedIdentity ?? undefined, false)}
-              {field("apiKey", "API Key", "填写完整密钥")}
-            </>}
-            {id === "x" && <>{field("authToken", "auth_token Cookie")}{field("ct0", "ct0 Cookie")}</>}
-            {federated && <>
-              <div>
-                <Field label="实例域名" value={draft.domain ?? domain} onChange={value => change("domain", value)} placeholder="仅填写域名" />
-                <div className="catalog-domains">
-                  {[...new Set([...domains, ...(id === "misskey" ? ["misskey.io", "nijimiss.moe"] : ["mastodon.social", "pawoo.net", "mstdn.jp"])])].map(host =>
-                    <button type="button" key={host} onClick={() => change("domain", host)}>{domains.includes(host) && <Check size={12} />}{host}</button>)}
-                </div>
-              </div>
-              {field("credential", "平台访问令牌（可选）", "每个平台只保存一份令牌")}
-            </>}
-            {id === "bluesky" && <p className="sync-note">Bluesky 创作者主页通过公开接口同步，无需登录凭据。默认仅下载图片，可在同步设置中允许视频。</p>}
-            {testable && field("url", "创作者主页或公开作品链接", "https://…", false)}
-            {publicOnly && <details><summary>登录配置（可选）</summary>
-              <p>在自己的浏览器中登录本站，使用可信的本地 Cookie 管理工具，选择「仅当前站点 → 导出 → Netscape（cookies.txt）」。用文本编辑器打开文件，粘贴本站记录，保留制表符。不要导出所有网站，也不要把文件发给他人。</p>
-              <label>Cookie 文件内容<textarea autoComplete="off" value={draft.credential ?? ""} spellCheck={false}
-                onChange={e => change("credential", e.target.value)} placeholder="仅粘贴本站的 Netscape 格式记录" /></label>
-            </details>}
-          </fieldset>
-          )}
-        </div>
-        {!unsupported && (feedback?.site === id ? <p className="catalog-feedback" role={feedback.error ? "alert" : "status"}>{feedback.text}</p>
-          : account?.lastError && <p className="catalog-feedback" role="alert">{account.lastError}</p>)}
-        <footer>
-          {!unsupported && canVerify && account?.configured && <button type="button" disabled={busy} onClick={() => void run("verify")}>
-            {account.lastError ? "重试验证" : id === "pixiv" ? "验证网页会话" : "仅验证连接"}</button>}
-          {!unsupported && testable && primary !== "download" && <button type="button" disabled={busy} onClick={() => void run("download")}>测试同步下载</button>}
-          <button type="submit" className="catalog-primary" disabled={unsupported || busy || (primary === "save" && !dirty(draft))}>
-            {busy ? "处理中…" : primaryText}
-          </button>
-        </footer>
-      </form>}
+        {!confirm && !editing && <div className="catalog-subscribe">
+          <button className={publicOnly || (connected && (!desktopLogin || local)) ? "catalog-primary" : ""} disabled={!!busy || !onSubscribe}
+            onClick={() => { onClose(); onSubscribe?.(); }}><Plus size={16}/>添加订阅</button>
+          <p>{onSubscribe ? "粘贴创作者主页后，可先测试同步。" : "请先打开可管理订阅的图库。"}</p>
+        </div>}
+      </div> : <div className="catalog-empty">请调整筛选条件或搜索词</div>}
     </div>
-    {discard && <footer className="catalog-discard" role="alert">
-      有未保存的内容
-      <button type="button" autoFocus onClick={() => setDiscard(false)}>继续编辑</button>
-      <button type="button" onClick={onClose}>放弃并关闭</button>
-    </footer>}
   </dialog>;
 }

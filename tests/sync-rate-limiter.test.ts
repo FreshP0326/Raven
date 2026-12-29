@@ -1,11 +1,7 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { SyncRateLimiter, bucketForUrl, parseRetryAfterMs } from "../src/server/sync-rate-limiter.js";
 
 describe("SyncRateLimiter", () => {
-  afterEach(() => {
-    // Nothing global left behind; each test uses its own instance.
-  });
-
   it("separates API and CDN buckets across sites", () => {
     expect(bucketForUrl(new URL("https://danbooru.donmai.us/posts.json"), "api")).toBe("danbooru-api");
     expect(bucketForUrl(new URL("https://cdn.donmai.us/original/ab/cd.png"), "cdn")).toBe("danbooru-cdn");

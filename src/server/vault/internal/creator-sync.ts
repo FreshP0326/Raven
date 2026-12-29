@@ -146,6 +146,18 @@ export function readSyncBinding(
       ...(postCountVerifiedAt !== undefined ? { postCountVerifiedAt } : {}),
     });
   }
+  if (!includeInactive && policy.accounts) {
+    const preferences = policy.accounts;
+    for (let i = sources.length - 1; i >= 0; i--) {
+      const { provider, tag } = sources[i];
+      if (preferences.some(a => a.provider === provider && a.tag === tag && !a.enabled)) sources.splice(i, 1);
+    }
+    const rank = (source: Source) => {
+      const index = preferences.findIndex(a => a.provider === source.provider && a.tag === source.tag);
+      return index < 0 ? preferences.length : index;
+    };
+    sources.sort((a, b) => policy.order.indexOf(a.provider) - policy.order.indexOf(b.provider) || rank(a) - rank(b));
+  }
   for (const {provider,tag} of disabled) {
     const index = sources.findIndex(s=>s.provider===provider && s.tag===tag);
     if (index>=0) sources.splice(index,1);
@@ -156,7 +168,7 @@ export function readSyncBinding(
     if (!full) {
       for (const key of db.prepare("SELECT source_key FROM creator_sync_exclusions").pluck().iterate()) known.add(String(key));
     }
-    for (const value of db.prepare(`SELECT a.source_url FROM assets a JOIN asset_creators ac ON ac.asset_id=a.rowid_pk
+    for (const value of db.prepare(`SELECT a.source_url FROM asset_creators ac CROSS JOIN assets a ON ac.asset_id=a.rowid_pk
       WHERE ac.creator_id=? AND a.source_url<>''${full ? " AND a.is_deleted=0" : ""}`).pluck().iterate(creatorId)) {
       try {
         const url = new URL(String(value));
@@ -175,9 +187,9 @@ export function readKnownPixivArtworkIds(db: Database.Database, creatorId: strin
   const known = new Set<string>();
   const keys = full
     ? db.prepare(
-        `SELECT s.source_key FROM creator_sync_items s
-         JOIN assets a ON a.rowid_pk=s.asset_id
-         JOIN asset_creators ac ON ac.asset_id=a.rowid_pk
+        `SELECT s.source_key FROM asset_creators ac
+         CROSS JOIN assets a ON a.rowid_pk=ac.asset_id
+         CROSS JOIN creator_sync_items s ON s.asset_id=a.rowid_pk
          WHERE ac.creator_id=? AND a.is_deleted=0 AND s.source_key LIKE 'pixiv:%'
          UNION SELECT source_key FROM creator_review_skip WHERE creator_id=? AND source_key LIKE 'pixiv:%'`,
       ).pluck().iterate(creatorId, creatorId)
@@ -191,7 +203,7 @@ export function readKnownPixivArtworkIds(db: Database.Database, creatorId: strin
     if (match) known.add(match[1]);
   }
   for (const value of db.prepare(
-    `SELECT a.source_url FROM assets a JOIN asset_creators ac ON ac.asset_id=a.rowid_pk
+    `SELECT a.source_url FROM asset_creators ac CROSS JOIN assets a ON ac.asset_id=a.rowid_pk
      WHERE ac.creator_id=? AND a.is_deleted=0 AND a.source_url LIKE '%pixiv.net%'`,
   ).pluck().iterate(creatorId)) {
     try {
@@ -246,14 +258,16 @@ export function planPosts(db:Database.Database, creatorId:string, full:boolean, 
       JSON.stringify(current.policy) !== JSON.stringify(binding.policy))
     throw new CreatorInputError("来源已变更，请重新检查");
   const known = current.known;
-  const max = Number(rules.maxItems);
-  const limit = max > 0 ? Math.min(500,Math.max(1,Math.floor(max))) : 500;
+  const max = Number(rules.maxItems ?? syncPolicy(db).maxItems);
+  const limit = Number.isFinite(max) && max > 0 ? Math.floor(max) : 0;
+  const recordPublication = publicationRecorder(db);
   const alias = db.prepare("INSERT OR IGNORE INTO creator_sync_items VALUES (?,?,?)");
   const posts:SyncPlan["posts"] = [];
   const hashes = new Map<string,SyncPlan["posts"][number]>();
   let limited = false;
   const scanProgress: ScanProgress = {};
   for (const {post, sourceKey:key, existing} of scanPosts(db,creatorId,sources,scanProgress,full)) {
+    if (existing) recordPublication(existing, post);
     if (post.provider==="pixiv" && post.pages===1 && known.has("pixiv:"+post.id)) continue;
     const previous = post.md5 && hashes.get(post.md5);
     if (previous && !known.has(key)) {
@@ -266,7 +280,7 @@ export function planPosts(db:Database.Database, creatorId:string, full:boolean, 
       if (post.md5 && existing) alias.run(key,post.md5,existing);
       continue;
     }
-    if (posts.length >= limit) { limited = true; break; }
+    if (limit > 0 && posts.length >= limit) { limited = true; break; }
     known.add(key);
     if (post.md5) known.add("md5:" + post.md5);
     if (post.md5) hashes.set(post.md5,post);
@@ -290,6 +304,17 @@ export function planPosts(db:Database.Database, creatorId:string, full:boolean, 
   return plan;
 }
 
+/** Keep the earliest known posting when multiple sources share an asset. */
+export function publicationRecorder(db: Database.Database) {
+  const update = db.prepare(`UPDATE assets SET published_at = ?
+    WHERE rowid_pk = ? AND (published_at IS NULL OR published_at > ?)`);
+  return (assetId: number, post: Post) => {
+    if (!post.createdAt) return;
+    const time = Date.parse(post.createdAt);
+    if (Number.isFinite(time)) update.run(time, assetId, time);
+  };
+}
+
 /** A second subscription can select the same post. Attach its existing Vault asset without downloading it again. */
 export function reuseSyncItem(db:Database.Database, plan:SyncPlan, md5:string, match?:number) {
   const post = plan.posts[plan.next];
@@ -305,6 +330,7 @@ export function reuseSyncItem(db:Database.Database, plan:SyncPlan, md5:string, m
         ORDER BY s.source_key=? DESC LIMIT 1`).get(key,md5,key)) as {asset_id:number|null;is_deleted:number|null}|undefined;
   if (!existing) return false;
   if (existing.asset_id && !existing.is_deleted) {
+    publicationRecorder(db)(existing.asset_id, post);
     db.prepare("INSERT OR IGNORE INTO asset_creators(asset_id,creator_id) VALUES (?,?)").run(existing.asset_id,plan.creatorId);
     if (plan.folder) {
       const folder = db.prepare("SELECT id FROM folders WHERE uid=?").pluck().get(plan.folder);

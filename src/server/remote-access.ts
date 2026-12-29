@@ -90,7 +90,8 @@ function parseBool(value: string | undefined, fallback: boolean): boolean {
   return fallback;
 }
 
-function inferMode(host: string, allowLanHttp: boolean, publicUrl: string): { mode: RemoteAccessMode; publicSubMode: PublicAccessSubMode } {
+function inferMode(host: string, allowLanHttp: boolean, publicUrl: string, subMode?: string): { mode: RemoteAccessMode; publicSubMode: PublicAccessSubMode } {
+  if (subMode === "tailscale" && allowLanHttp) return { mode: "public", publicSubMode: "tailscale" };
   if (publicUrl) return { mode: "public", publicSubMode: "tunnel" };
   if (host === "0.0.0.0" || host === "::" || allowLanHttp) return { mode: "lan", publicSubMode: "tunnel" };
   return { mode: "local", publicSubMode: "tunnel" };
@@ -121,6 +122,7 @@ export function buildFirewallCommand(port: number): string {
 export function registerRemoteAccessRoutes(app: FastifyInstance, opts: RemoteAccessRoutesOptions): void {
   const envPath = opts.envPath ?? process.env.RAVEN_CONFIG_PATH ?? resolve(".env");
 
+  const activeSubMode = parseEnvKeys(envPath).PUBLIC_SUB_MODE;
   const readConfigured = (): RemoteAccessConfigSnapshot => {
     const env = parseEnvKeys(envPath);
     const host = env.HOST?.trim() || opts.activeHost || "127.0.0.1";
@@ -128,7 +130,7 @@ export function registerRemoteAccessRoutes(app: FastifyInstance, opts: RemoteAcc
     const allowLanHttp = parseBool(env.ALLOW_LAN_HTTP, opts.activeAllowLanHttp);
     const secureCookies = parseBool(env.SECURE_COOKIES, opts.activeSecureCookies);
     const publicUrl = env.PUBLIC_URL?.trim().replace(/\/$/, "") ?? opts.activePublicUrl ?? "";
-    const inferred = inferMode(host, allowLanHttp, publicUrl);
+    const inferred = inferMode(host, allowLanHttp, publicUrl, env.PUBLIC_SUB_MODE);
     return {
       mode: inferred.mode,
       publicSubMode: inferred.publicSubMode,
@@ -142,7 +144,7 @@ export function registerRemoteAccessRoutes(app: FastifyInstance, opts: RemoteAcc
 
   const buildPayload = async () => {
     const configured = readConfigured();
-    const activeInferred = inferMode(opts.activeHost, opts.activeAllowLanHttp, opts.activePublicUrl);
+    const activeInferred = inferMode(opts.activeHost, opts.activeAllowLanHttp, opts.activePublicUrl, activeSubMode);
     const active: RemoteAccessConfigSnapshot = {
       mode: activeInferred.mode,
       publicSubMode: activeInferred.publicSubMode,
@@ -272,6 +274,7 @@ export function registerRemoteAccessRoutes(app: FastifyInstance, opts: RemoteAcc
         ALLOW_LAN_HTTP: nextAllowLanHttp ? "true" : "false",
         SECURE_COOKIES: nextSecureCookies ? "true" : "false",
         PUBLIC_URL: nextPublicUrl,
+        PUBLIC_SUB_MODE: mode === "public" && body.publicSubMode === "tailscale" ? "tailscale" : "tunnel",
       },
       envPath,
     );

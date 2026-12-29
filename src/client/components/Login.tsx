@@ -2,8 +2,9 @@ import { FormEvent, useEffect, useState } from "react";
 import { OfflineHelp } from "./OfflineHelp";
 import { PasswordRecovery } from "./PasswordRecovery";
 import { RavenMark } from "./RavenMark";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, LoaderCircle } from "lucide-react";
 import { api } from "../api";
+import { useShakeOnChange } from "../motion";
 
 interface LoginProps {
   onAuthenticated: () => void;
@@ -17,6 +18,7 @@ export function Login({ onAuthenticated }: LoginProps) {
   const [recover, setRecover] = useState(false);
   const [saved, setSaved] = useState(false);
   const [loading, setLoading] = useState(false);
+  const shaking = useShakeOnChange(error);
 
   useEffect(() => {
     if (!window.ravenDesktop) return;
@@ -60,7 +62,7 @@ export function Login({ onAuthenticated }: LoginProps) {
     <main className="login-shell">
       <section className="login-panel" aria-label="Raven 登录">
         <RavenMark />
-        {recover ? <PasswordRecovery leave={success => { setRecover(false); setSaved(success); }}/> : <>
+        {recover ? <div key="recover" style={{ animation: "content-fade-in var(--duration-base) var(--ease-out) both" }}><PasswordRecovery leave={success => { setRecover(false); setSaved(success); }}/></div> : <div key={firstRunSetup ? "setup" : "login"} style={{ display: "contents" }}>
         <div>
           <p className="eyebrow">Raven</p>
           <h1 id="login-title">{firstRunSetup ? "设置访问口令" : "进入素材库"}</h1>
@@ -70,7 +72,7 @@ export function Login({ onAuthenticated }: LoginProps) {
         </div>
         <form onSubmit={submit} className="login-form">
           <label htmlFor="password">{firstRunSetup ? "新访问口令" : "访问口令"}</label>
-          <div className="password-field">
+          <div className={`password-field${shaking ? " is-shaking" : ""}`}>
             <input
               id="password"
               type="password"
@@ -81,13 +83,13 @@ export function Login({ onAuthenticated }: LoginProps) {
               placeholder="••••••••"
             />
             {!firstRunSetup && <button type="submit" disabled={loading || !password} aria-label="登录">
-              <ArrowRight size={18} />
+              {loading ? <LoaderCircle size={18} className="spin" /> : <ArrowRight size={18} />}
             </button>}
           </div>
           {firstRunSetup && (
             <>
               <label htmlFor="password-confirmation">再次输入</label>
-              <div className="password-field">
+              <div className={`password-field${shaking ? " is-shaking" : ""}`}>
               <input
                 id="password-confirmation"
                 type="password"
@@ -97,7 +99,7 @@ export function Login({ onAuthenticated }: LoginProps) {
                 placeholder="再次输入访问口令"
               />
               <button type="submit" disabled={loading || !password || !confirmation} aria-label="设置口令并进入">
-                <ArrowRight size={18} />
+                {loading ? <LoaderCircle size={18} className="spin" /> : <ArrowRight size={18} />}
               </button>
               </div>
             </>
@@ -105,7 +107,7 @@ export function Login({ onAuthenticated }: LoginProps) {
           {error && <p className="form-error" role="alert">{error}</p>}
         </form>
         {saved && <p role="status">口令已更新，请使用新口令登录。</p>}
-        </>}
+        </div>}
         <div className="maintenance-actions">
           {!recover && !firstRunSetup && <button type="button" className="help-link" disabled={loading} onClick={() => {
             setPassword(""); setError(""); setRecover(true);

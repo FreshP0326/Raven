@@ -1,0 +1,733 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Raven RC4 UI/UX 独立评审与优化规格</title>
+<style>
+  :root {
+    --bg: #000000;
+    --bg-sub: #0a0a0c;
+    --bg-warn: #0c0a07;
+    --bg-active: #0d1f18;
+    --bg-btn: #141417;
+    --border: #26262a;
+    --border-strong: #3f3f46;
+    --text: #ffffff;
+    --text-2: #d4d4d8;
+    --text-3: #9ca3af;
+    --text-4: #71717a;
+    --accent: #6ee7b7;
+    --accent-ink: #041f17;
+    --warn: #ffbc73;
+    --err: #f87171;
+    --font-sans: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font: 14px/1.6 var(--font-sans); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 24px 28px 64px; }
+  header.doc-head {
+    display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 12px;
+    padding-bottom: 14px; border-bottom: 1px solid var(--border);
+  }
+  .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 600; }
+  .diamond { width: 10px; height: 10px; background: var(--accent); transform: rotate(45deg); display: inline-block; flex: none; }
+  .meta-line { font-size: 13px; color: var(--text-3); }
+
+  nav.toc {
+    display: flex; flex-wrap: wrap; gap: 18px;
+    padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+  }
+  nav.toc a { color: var(--text-2); }
+  nav.toc a:hover { color: var(--accent); }
+
+  h2 {
+    font-size: 18px; font-weight: 600; margin: 32px 0 12px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--border); color: var(--text);
+  }
+  h3 { font-size: 15px; font-weight: 600; margin: 20px 0 8px; color: var(--text); }
+  p { margin: 0 0 10px; color: var(--text-2); }
+  ul, ol { margin: 6px 0 14px; padding-left: 20px; color: var(--text-2); }
+  li { margin: 4px 0; }
+  code { font-family: var(--font-mono); font-size: 12.5px; color: var(--accent); }
+  pre {
+    margin: 10px 0 16px; padding: 12px 14px; background: var(--bg-sub);
+    border: 1px solid var(--border); overflow-x: auto;
+    font: 12.5px/1.55 var(--font-mono); color: var(--text-2); white-space: pre-wrap; word-break: break-word;
+  }
+
+  .tag-p0 { color: var(--err); font-weight: 600; font-family: var(--font-mono); }
+  .tag-p1 { color: var(--warn); font-weight: 600; font-family: var(--font-mono); }
+  .tag-p2 { color: var(--accent); font-weight: 600; font-family: var(--font-mono); }
+  .tag-obs { color: var(--text); font-weight: 600; }
+  .tag-inf { color: var(--warn); font-weight: 600; }
+
+  table { width: 100%; border-collapse: collapse; margin: 10px 0 18px; font-size: 13px; }
+  th, td { text-align: left; vertical-align: top; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--text); font-weight: 600; background: var(--bg-sub); border-top: 1px solid var(--border); }
+  td { color: var(--text-2); }
+  td.mono, th.mono { font-family: var(--font-mono); font-size: 12px; }
+
+  .callout {
+    border-left: 2px solid var(--accent); background: var(--bg-active);
+    padding: 10px 14px; margin: 12px 0 16px; color: var(--text-2); font-size: 13.5px;
+  }
+  .callout.warn { border-left-color: var(--warn); background: var(--bg-warn); }
+
+  .issue-list { border-top: 1px solid var(--border); }
+  .issue {
+    display: grid; grid-template-columns: 78px 1fr; gap: 12px;
+    padding: 14px 0; border-bottom: 1px solid var(--border);
+  }
+  .issue-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; margin-bottom: 6px; }
+  .issue-title { font-weight: 600; color: var(--text); font-size: 14.5px; }
+  .issue-loc { font-size: 12.5px; color: var(--text-3); font-family: var(--font-mono); }
+  .issue-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; font-size: 13px; }
+  .issue-grid div b { color: var(--text); font-weight: 600; }
+
+  .mockup-frame {
+    border: 1px solid var(--border-strong); background: #000; margin: 12px 0;
+  }
+  .mockup-frame img { display: block; width: 100%; height: auto; }
+  .mockup-meta {
+    display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+    padding: 8px 12px; border-top: 1px solid var(--border);
+    background: var(--bg-sub); font-size: 12.5px; color: var(--text-3);
+  }
+
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .swatch { display: inline-block; width: 11px; height: 11px; border: 1px solid var(--border-strong); vertical-align: -1px; margin-right: 6px; }
+
+  .wire-grid { display: grid; grid-template-columns: 1fr 390px; gap: 20px; align-items: start; }
+  .wire-box { border: 1px solid var(--border-strong); background: #000; padding: 14px; font-size: 12.5px; }
+  .wire-box h4 { margin: 0 0 8px; font-size: 13.5px; color: var(--text); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+  .wire-row { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); color: var(--text-2); }
+  .wire-row:last-child { border-bottom: 0; }
+
+  .checklist { list-style: none; padding-left: 0; border-top: 1px solid var(--border); }
+  .checklist li {
+    display: grid; grid-template-columns: 56px 1fr; gap: 10px;
+    padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+  }
+  .checklist .id { font-family: var(--font-mono); color: var(--accent); }
+
+  footer.doc-foot {
+    margin-top: 36px; padding-top: 12px; border-top: 1px solid var(--border);
+    font-size: 12.5px; color: var(--text-4);
+  }
+
+  @media (max-width: 820px) {
+    .wrap { padding: 16px 14px 48px; }
+    .issue { grid-template-columns: 1fr; gap: 6px; }
+    .issue-grid, .two-col, .wire-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="doc-head">
+    <div class="brand"><span class="diamond"></span>Raven RC4 设计独立评审与优化规格</div>
+    <div class="meta-line">只读初案：docs/rc4-options.html · 视口目标：1280×800 / 390 CSS px · 模型：Gemini 4 Neon (High) + Nano Banana</div>
+  </header>
+
+  <nav class="toc" aria-label="文档目录">
+    <a href="#critique">1. 三稿独立质疑（按影响排序）</a>
+    <a href="#proposal">2. 最终优化方案与取舍</a>
+    <a href="#hifi">3. Nano Banana 高保真图与核验</a>
+    <a href="#spec">4. 1280×800 实现规格</a>
+    <a href="#states">5. 图外反馈与异常恢复</a>
+    <a href="#a11y-mobile">6. 焦点顺序、390 窄屏与锚点</a>
+    <a href="#acceptance">7. 验收标准</a>
+  </nav>
+
+  <section id="critique">
+    <h2>1. 对三套初案（A / B / C）的独立质疑（按影响排序）</h2>
+    <p>基于只读审阅 <code>docs/rc4-options.html</code>，沿两大主任务（任务一：登录前离线帮助与本机 Windows 身份验证重设口令；任务二：已登录本机管理员处理 <code>gallery-dl</code> 缺失并回到原任务）逐项核查层级、成本、误触恢复、可读性、焦点与 390 窄屏。每项明确区分 <strong>[观察]</strong>（初案可见事实）与 <strong>[推测]</strong>（任务执行与工程风险）。</p>
+
+    <div class="issue-list">
+      <div class="issue">
+        <div><span class="tag-p0">P0-01</span><br><span class="meta-line">安全与误触</span></div>
+        <div>
+          <div class="issue-head">
+            <span class="issue-title">方案 B 与 C 混排登录前恢复与登录后诊断，存在隐私越界与高危误触</span>
+            <span class="issue-loc">B: aside + .bottom / C: .tabs</span>
+          </div>
+          <div class="issue-grid">
+            <div><b>障碍：</b><span class="tag-obs">[观察]</span> B 在同一侧栏同时放置 <code>口令恢复</code>、<code>外部工具 1</code>、<code>备份与恢复</code>、<code>日志与排错</code>，并在已登录工具诊断界面底部常驻 <code>忘记管理员口令？在本机验证身份并重设 ›</code>；C 在同一标签栏将 <code>无法登录</code> 与 <code>订阅无法同步</code> 并列。</div>
+            <div><b>后果：</b><span class="tag-inf">[推测]</span> 1. 已登录管理员修工具时极易误触底部口令重设入口，触发退出全部旧会话；2. 共用同一状态树会放大登录前意外泄露工具检测结果、本机路径或日志的风险，违背“未登录不显示私人信息与路径”的硬边界。</div>
+            <div><b>修正：</b>按鉴权状态硬切两套视图。登录前仅保留登录框原位恢复与纯静态公开离线手册；已登录后的外部工具工作台移除底部口令重设入口，口令修改归入设置侧栏 <code>管理员口令</code>。</div>
+            <div><b>影响维度：</b>安全边界 / 误触恢复 / 层级</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="issue">
+        <div><span class="tag-p0">P0-02</span><br><span class="meta-line">任务闭环</span></div>
+        <div>
+          <div class="issue-head">
+            <span class="issue-title">三稿均未打通“缺失影响 → 官方下载 → 选程序 → 重测 → 返回原任务”闭环</span>
+            <span class="issue-loc">A: 右栏 / B: article / C: .bottom</span>
+          </div>
+          <div class="issue-grid">
+            <div><b>障碍：</b><span class="tag-obs">[观察]</span> A 缺少 <code>官方下载</code> 入口，且无返回原订阅任务的控件，影响文案仅写“部分画师订阅和下载暂停”；B 完全未说明 <code>gallery-dl</code> 缺失的影响，步骤 03 仅写纯文本“重新检测后，回到画师订阅重试”，既无就地重测按钮也无返回按钮；C 仅在底部以静态面包屑预览路径。</div>
+            <div><b>后果：</b><span class="tag-inf">[推测]</span> 管理员无法确认哪些订阅受阻，需自行搜索下载地址；配置完成后还需手动关闭页面、重新寻找原订阅列表重试，任务完成率与效率显著下降。</div>
+            <div><b>修正：</b>在 <code>gallery-dl</code> 行内展开区依次固化 <code>影响说明（含可展开受影响任务）→ 01 官方下载 ↗（标明需联网）→ 02 路径框+选择程序… → 03 重新检测 + 返回原任务并重试</code>，顶部辅以来源任务返回条。</div>
+            <div><b>影响维度：</b>交互成本 / 层级 / 现有功能衔接</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="issue">
+        <div><span class="tag-p0">P0-03</span><br><span class="meta-line">端侧边界</span></div>
+        <div>
+          <div class="issue-head">
+            <span class="issue-title">三稿仅在页脚一句带过限制，界面内缺乏手机/网页端只读态与本机路径隔离设计</span>
+            <span class="issue-loc">A/B/C 全局 · footer</span>
+          </div>
+          <div class="issue-grid">
+            <div><b>障碍：</b><span class="tag-obs">[观察]</span> A/B/C 的主交互区域全部按本机桌面端绘制（直接呈现 <code>验证本机身份</code>、<code>选择程序…</code>），仅在整页最底部的 <code>footer</code> 用灰字说明“浏览器与手机仅展示操作说明”。</div>
+            <div><b>后果：</b><span class="tag-inf">[推测]</span> 若直接复用同一组件渲染到手机或局域网浏览器，会出现不可点击的禁用假按钮，或点击后才报错，甚至误将宿主电脑本机路径暴露在移动端页面。</div>
+            <div><b>修正：</b>为网页与手机端定义明确的只读降级态：隐藏 <code>验证本机身份</code> 与 <code>选择程序…</code> 按钮及本机绝对路径，替换为“请在本机桌面端操作”的简洁编号说明块。</div>
+            <div><b>影响维度：</b>端侧一致性 / 安全边界 / 误触恢复</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="issue">
+        <div><span class="tag-p1">P1-04</span><br><span class="meta-line">操作成本</span></div>
+        <div>
+          <div class="issue-head">
+            <span class="issue-title">方案 B 控件空间割裂造成“Z 字折返”，方案 C 线性向导增加熟手巡检成本</span>
+            <span class="issue-loc">B: article / C: .tabs + .split</span>
+          </div>
+          <div class="issue-grid">
+            <div><b>障碍：</b><span class="tag-obs">[观察]</span> B 将 <code>官方下载 ↗</code> 放在次标题右侧、<code>选择程序…</code> 嵌在步骤 02 行内、<code>重新检测全部</code> 放在顶部标题右侧、关闭 <code>×</code> 藏在最顶栏灰字最右；C 要求先选故障类型再逐屏推进，无法一眼总览 <code>gallery-dl / FFmpeg / 7-Zip</code> 三项状态。</div>
+            <div><b>后果：</b><span class="tag-inf">[推测]</span> B 在 1280px 宽屏上造成多次长距离鼠标往返与视线折返；C 对已登录管理外部工具与检查站点依赖的桌面用户增加了多余点击与上下文遮挡。</div>
+            <div><b>修正：</b>采用 A 的行内列表总览，叠加 C 的步骤轨道秩序：故障项行内展开 3 条水平对齐轨道（左编号标题、中说明或路径框、右操作按钮），健康项以统一 5 列平铺列表紧随其后。</div>
+            <div><b>影响维度：</b>操作成本 / 层级 / 桌面高密度</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="issue">
+        <div><span class="tag-p1">P1-05</span><br><span class="meta-line">心智误导</span></div>
+        <div>
+          <div class="issue-head">
+            <span class="issue-title">离线帮助误用外链箭头 ↗，且未与现有登录框、站点账号、首次向导衔接</span>
+            <span class="issue-loc">A: 查看安装步骤 ↗ / C: 打开完整手册 ↗</span>
+          </div>
+          <div class="issue-grid">
+            <div><b>障碍：</b><span class="tag-obs">[观察]</span> A 的 <code>查看安装步骤 ↗</code> 与 C 的 <code>打开完整手册 ↗</code> 均使用外链符号 <code>↗</code>，而 B 将同一符号用于联网外链 <code>官方下载 ↗</code>；三稿均未给出登录密码框如何进入恢复、站点账号与首次向导如何复用工具检测。</div>
+            <div><b>后果：</b><span class="tag-inf">[推测]</span> 断网用户看到 <code>↗</code> 会以为需要联网而放弃点击离线帮助；工程落地时登录页、设置站点账号、订阅报错和首次向导会各写一套入口，产生交互割裂。</div>
+            <div><b>修正：</b>严格区分符号：外链下载独用 <code>↗</code> 并旁注 <code>需联网</code>；内置离线手册绝不用 <code>↗</code>，使用 <code>?</code> 或纯文字链接直接打开右侧离线帮助抽屉并定位到章节锚点。</div>
+            <div><b>影响维度：</b>可读性 / 离线心智 / 系统衔接</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="issue">
+        <div><span class="tag-p2">P2-06</span><br><span class="meta-line">布局与对齐</span></div>
+        <div>
+          <div class="issue-head">
+            <span class="issue-title">方案 A 拆分双列且健康工具左右撑开，全角空格排版破坏语义与对齐</span>
+            <span class="issue-loc">A: .row / A,B,C: 全角空格</span>
+          </div>
+          <div class="issue-grid">
+            <div><b>障碍：</b><span class="tag-obs">[观察]</span> A 将 <code>FFmpeg 可用</code> 与 <code>7-Zip 可用</code> 塞进同一 <code>justify-content:space-between</code> 行，<code>7-Zip</code> 被推到最右边缘；三稿大量用全角空格（<code>Raven　/　登录</code>、<code>离线可用　　　　×</code>）代替 CSS 间距。</div>
+            <div><b>后果：</b><span class="tag-inf">[推测]</span> <code>7-Zip</code> 视觉脱离左侧工具纵轴，易被扫读漏看；全角空格导致屏幕阅读器断读异常、B 的关闭 <code>×</code> 无独立点击热区且在 390px 下发生不可控折行。</div>
+            <div><b>修正：</b>健康工具每项独占一行并对齐同一列轨；彻底移除全角空格，使用 Flexbox/Grid 的 <code>gap</code> 与独立 <code>&lt;button&gt;</code> 容器。</div>
+            <div><b>影响维度：</b>可读性 / 对齐 / 语义结构</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="issue">
+        <div><span class="tag-p2">P2-07</span><br><span class="meta-line">误触与清晰度</span></div>
+        <div>
+          <div class="issue-head">
+            <span class="issue-title">登录恢复的关键后果提示位次靠后，密码表单缺少回显开关与明确取消语义</span>
+            <span class="issue-loc">A: 左栏 .row / C: .split 右栏</span>
+          </div>
+          <div class="issue-grid">
+            <div><b>障碍：</b><span class="tag-obs">[观察]</span> A 将“验证后可设置新口令，原登录会话将失效”放在主按钮 <code>验证本机身份</code> 下方以小号灰字呈现；C 的 <code>取消</code> 是无样式纯文字，缺少密码显示/隐藏切换、即时校验反馈与取消后果说明。</div>
+            <div><b>后果：</b><span class="tag-inf">[推测]</span> 用户点击验证前可能忽略旧会话将全部下线；在输入新口令阶段误点 <code>取消</code> 时不清楚是清空表单还是作废本次 Windows 身份验证。</div>
+            <div><b>修正：</b>将“保留图库、索引与站点账号；重设后退出旧会话”作为验证前首要说明置于主按钮上方；密码框提供显隐切换与 8–128 位即时校验行，明确标注次按钮为 <code>取消重设并返回登录</code>。</div>
+            <div><b>影响维度：</b>误触恢复 / 可读性</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="issue">
+        <div><span class="tag-p2">P2-08</span><br><span class="meta-line">焦点与 390 窄屏</span></div>
+        <div>
+          <div class="issue-head">
+            <span class="issue-title">缺少键盘焦点契约与焦点归位，390px 触控热区不足且横向导览无溢出提示</span>
+            <span class="issue-loc">全局 CSS · @media(max-width:630px)</span>
+          </div>
+          <div class="issue-grid">
+            <div><b>障碍：</b><span class="tag-obs">[观察]</span> 初案全部控件以 <code>span/div</code> 表达，无 <code>:focus-visible</code> 规则；<code>.button</code> 高度约 32px，B 的 390px 侧栏转为无滚动指示的 <code>overflow:auto</code> 横向条且项高约 32px，关闭 <code>×</code> 仅 13px 字高。</div>
+            <div><b>后果：</b><span class="tag-inf">[推测]</span> 键盘用户（Windows 桌面端高频场景）无法判断焦点位置，关闭帮助后焦点丢失回顶；390px 手机端触控误点率高，横向导航第 4 项以后容易被忽略。</div>
+            <div><b>修正：</b>全部采用原生 <code>&lt;button&gt;/&lt;a&gt;/&lt;input&gt;</code> 与统一 <code>2px #6ee7b7</code> 焦点环，定义完整 Tab 顺序与抽屉 Esc 回焦；390px 下触控高度不低于 44px，横向标签加右侧渐隐提示。</div>
+            <div><b>影响维度：</b>焦点 / 390 窄屏 / 无障碍</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <h3>三稿分维度对比矩阵</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>评估维度</th>
+          <th>方案 A（原位与行内）</th>
+          <th>方案 B（统一诊断中心）</th>
+          <th>方案 C（任务分步引导）</th>
+          <th>优化方案（融合收敛）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>登录前隐私隔离</td>
+          <td>结构易隔离，但示例把登录与设置并排</td>
+          <td>高风险，共用导航且底部常驻重设口令</td>
+          <td>中风险，登录前/后标签混在同一顶栏</td>
+          <td>鉴权硬隔离：登录前仅原位恢复+公开静默手册</td>
+        </tr>
+        <tr>
+          <td>外部工具修复闭环</td>
+          <td>缺官方下载与返回原任务</td>
+          <td>缺影响说明，按钮分布割裂</td>
+          <td>步骤清晰但遮挡其他工具总览</td>
+          <td>来源返回条 + 行内 3 步同轨 + 健康项平铺表</td>
+        </tr>
+        <tr>
+          <td>现有入口衔接</td>
+          <td>最贴近现有设置结构</td>
+          <td>需额外跳出至独立中心</td>
+          <td>与首次向导/设置列表重复</td>
+          <td>登录框、站点账号、订阅报错、首次向导共用组件</td>
+        </tr>
+        <tr>
+          <td>桌面 1280×800 密度</td>
+          <td>高密度，但健康工具行对齐失衡</td>
+          <td>中等，留白分布不均</td>
+          <td>偏低，双栏分步空间浪费</td>
+          <td>单屏 608px 内完成核心任务，无首屏滚动</td>
+        </tr>
+        <tr>
+          <td>390 窄屏与端侧降级</td>
+          <td>未定义手机/网页只读态</td>
+          <td>横滑侧栏无提示，热区不足</td>
+          <td>未定义移动端只读降级</td>
+          <td>纯只读说明降级 + 44px 触控行高 + 单列重排</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="proposal">
+    <h2>2. 明确优化方案与关键取舍</h2>
+    <div class="callout">
+      <strong>推荐定案：A 架构底座（登录原位恢复 + 设置行内工具台）+ C 步骤轨道纪律（缺失项行内 01/02/03 线性操作）+ B 离线手册（仅作独立只读抽屉，不承载高危操作）</strong>
+    </div>
+
+    <div class="two-col">
+      <div>
+        <h3>一、登录后：设置 / 外部工具行内工作台（主展示态）</h3>
+        <ul>
+          <li><strong>来源任务返回条</strong>：仅当从 <code>画师订阅</code>、<code>站点账号</code> 或 <code>首次向导</code> 跳转进入时出现（高 40px），左侧标明被阻塞的来源任务，右侧提供单一 <code>返回画师订阅</code> 出口；顶栏不再重复放置返回按钮。</li>
+          <li><strong>故障项行内展开（gallery-dl）</strong>：纯黑平铺，以 <code>1px #26262a</code> 发丝线分隔，无圆角卡片与胶囊标签。依次排布：工具名与 <code>未检测到</code>（6px 圆点 + <code>#ffbc73</code> 纯文字）→ <code>2px #ffbc73</code> 左边线影响说明（附行内展开 <code>查看受影响的 3 个订阅 ›</code>）→ <code>01 官方下载 ↗（需联网）</code> / <code>02 路径框 + 选择程序…</code> / <code>03 重新检测 + 返回画师订阅并重试</code>。</li>
+          <li><strong>健康项统一平铺列表（FFmpeg / 7-Zip）</strong>：每项 56px 定高，严格对齐 5 列（名称、状态、版本与本机路径、职责、行内 <code>重新检测 / 更改路径</code>）。</li>
+          <li><strong>底部端侧提示</strong>：仅一行静态灰字说明本机路径只在已登录桌面端显示，绝不在工具页放口令重设入口。</li>
+        </ul>
+      </div>
+      <div>
+        <h3>二、登录前：密码框原位恢复 + 公开离线手册</h3>
+        <ul>
+          <li><strong>入口衔接</strong>：现有登录密码框下方固定一行低干扰辅助行：左 <code>忘记管理员口令</code>，右 <code>离线帮助</code>（无 <code>↗</code>）。</li>
+          <li><strong>本机桌面端原位 2 步</strong>：点击 <code>忘记管理员口令</code> 原位替换表单区，不离开登录页。步骤 1 先说明“保留图库、索引与站点账号；重设后退出所有旧会话”，再给主按钮 <code>验证本机身份</code> 与 <code>返回登录</code>；Windows 身份验证通过后原位进入步骤 2（<code>新口令</code>、<code>再次输入</code>、显隐切换、8–128 位即时校验、<code>保存新口令并返回登录</code>、<code>取消重设</code>）。</li>
+          <li><strong>网页/手机只读态</strong>：检测到非本机桌面端访问时，不渲染 <code>验证本机身份</code>，改为展示 3 条编号说明指导用户在宿主电脑操作。</li>
+          <li><strong>登录前离线帮助</strong>：点击 <code>离线帮助</code> 滑出右侧静态手册抽屉（仅公开章节：开始使用、口令恢复说明、局域网访问、外部工具准备），零路径、零检测结果、零用户信息。</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3>三、现有模块衔接路径</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>现有模块</th>
+          <th>触发条件</th>
+          <th>跳转与传参</th>
+          <th>完成后闭环动作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>登录密码框</td>
+          <td>忘记口令 / 需查阅帮助</td>
+          <td>原位切恢复步骤 / 打开登录前只读离线手册抽屉</td>
+          <td>新口令保存后清空旧会话并回焦登录密码框</td>
+        </tr>
+        <tr>
+          <td>画师订阅工具</td>
+          <td>同步失败（缺 <code>gallery-dl</code>）</td>
+          <td>内联报错条直达 <code>设置 / 外部工具?from=subscriptions&amp;tool=gallery-dl</code></td>
+          <td>重测通过后步骤 03 <code>返回画师订阅并重试</code> 升格为主按钮</td>
+        </tr>
+        <tr>
+          <td>设置 · 站点账号</td>
+          <td>站点依赖未满足</td>
+          <td>账号行内提示直达 <code>设置 / 外部工具?from=site-accounts</code></td>
+          <td>顶部返回条与步骤 03 文案自动适配为“返回站点账号”</td>
+        </tr>
+        <tr>
+          <td>首次向导</td>
+          <td>初始环境检测步骤</td>
+          <td>直接复用同一 <code>ToolRow</code> 紧凑模式（允许“稍后配置”）</td>
+          <td>跳过后在设置侧栏保留 <code>外部工具 1</code> 静默数字提示</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>四、核心设计取舍（Trade-offs）</h3>
+    <ol>
+      <li><strong>舍弃方案 B 的“全周期统一诊断中心”</strong>：接受离线帮助与实时诊断分开承载，换取登录前零隐私泄漏边界，并消除已登录场景误触口令重设的隐患。</li>
+      <li><strong>舍弃方案 C 的“纯单步向导壳”</strong>：仅将分步轨道收敛到单个异常工具的行内展开区，换取已登录桌面用户一眼查看 3 个工具状态与路径的高密度效率。</li>
+      <li><strong>舍弃卡片、胶囊与持续动画</strong>：用发丝线、左边线和文本色彩层次建立秩序，牺牲视觉装饰感，换取 Windows 专业素材管理工具的克制感与 1280×800 单屏无滚动承载力。</li>
+      <li><strong>网页与手机端不保留禁用态本地按钮</strong>：直接替换为操作指引文本，放弃跨端 DOM 100% 相同，换取更低挫败感与更清晰的“宿主电脑执行”心智。</li>
+    </ol>
+  </section>
+
+  <section id="hifi">
+    <h2>3. Nano Banana 高保真界面生成报告与核验</h2>
+    <table>
+      <tbody>
+        <tr>
+          <th style="width:190px">实际工具与模型</th>
+          <td>评审与设计：<code>Gemini 4 Neon (High)</code> · 图像生成：Antigravity 内置 <code>invoke_subagent(TypeName="image-generator")</code> 调起 <code>generate_image</code>（<strong>Nano Banana</strong>）</td>
+        </tr>
+        <tr>
+          <th>原图绝对路径（终版 v3）</th>
+          <td class="mono">C:\Users\Black201\.t3\userdata\providers\antigravity\ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32\antigravity-acp\brain\c212e20f-745b-4e22-9040-c1f878052da1\raven_rc4_external_tools_desktop_v3_1798246686118.jpg</td>
+        </tr>
+        <tr>
+          <th>本次目录同源副本</th>
+          <td class="mono">C:\Users\Black201\Documents\New project 6\docs\rc4-neon-review\raven-rc4-external-tools-desktop.jpg</td>
+        </tr>
+        <tr>
+          <th>真实尺寸与比例说明</th>
+          <td><code>1344 × 756 px</code>（JPEG，<code>16:9</code>）。因 <code>generate_image</code> 原生不支持 <code>16:10</code>（1280×800），采用最接近的宽屏桌面比例 <code>16:9</code> 且<strong>未拉伸</strong>任何控件；下方实现规格严格按 <code>1280×800 CSS px</code> 给出。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <figure class="mockup-frame">
+      <img src="./raven-rc4-external-tools-desktop.jpg" alt="Raven RC4 桌面端已登录外部工具缺失状态高保真界面（Nano Banana 生成）">
+      <figcaption class="mockup-meta">
+        <span>展示场景：桌面端已登录本机管理员 · 设置 / 外部工具 · gallery-dl 缺失（FFmpeg 与 7-Zip 可用）</span>
+        <span>真实像素：1344×756（16:9 无拉伸）</span>
+      </figcaption>
+    </figure>
+
+    <h3>视觉核验与修正记录</h3>
+    <ul>
+      <li><strong>首版核验发现的结构与字形问题</strong>：1. 顶栏右侧 <code>← 返回画师订阅</code> 与下方来源条右侧 <code>返回画师订阅</code> 垂直重复；2. 步骤 <code>03 重新检测并返回</code> 中栏空白，与 01/02 未对齐同一列轨；3. <code>重新检测全部</code>、<code>压缩包图集解压</code> 与 7-Zip 行 <code>更改路径</code> 个别小号中文笔画略糊。</li>
+      <li><strong>二次定向修正结果（当前终版 v3）</strong>：结构问题已全部修正（顶栏移除重复返回入口仅留 <code>? 离线帮助</code>；步骤 03 中栏已补齐 <code>检测通过后即可解锁重试</code> 并与步骤 01 描述、步骤 02 输入框左缘严格对齐）。</li>
+      <li><strong>图生图已知微小瑕疵（工程实现以规格文本为准）</strong>：Nano Banana 局部重绘保留了原图个别小字像素，导致右上 <code>重新检测全部</code> 的“检”、7-Zip 行 <code>压缩包图集解压</code> 的“图”和 <code>更改路径</code> 的“路”存在轻微笔画柔和，另 <code>查看安装说明</code> 默认带下划线、<code>选择程序...</code> 为英文三点。实际前端开发严格按第 4 节中文字符与无默认下划线样式实现。</li>
+    </ul>
+
+    <h3>实际生成提示词（首版 + 修正指令）</h3>
+    <pre>【首版生成提示词（Nano Banana / generate_image）】
+Generate ONE high-fidelity flat UI screen mockup image using Nano Banana for the Windows desktop asset manager app "Raven" (External Tools diagnostic &amp; fix screen, logged-in local admin state).
+Target viewport ratio: 16:10 (1280x800 CSS px). If 16:10 is not supported by the generator, use the closest supported landscape ratio (16:9 or 3:2) WITHOUT stretching UI elements.
+CRITICAL FRAMING &amp; STYLE RULES: Single full-bleed desktop application viewport, 100% orthographic straight-on flat UI screenshot. NO monitor bezel, NO Windows desktop wallpaper, NO 3D perspective, NO callouts, NO arrows, NO collage. Pure OLED black (#000000), white primary text (#FFFFFF), mint-emerald accent (#6EE7B7), warm amber warning (#FFBC73), neutral gray (#9CA3AF), 1px hairlines (#26262A). NO decorative floating cards, NO pill/capsule badges, NO gray eyebrow subtitles above headings, NO English em-dashes, NO glow.
+LAYOUT &amp; TEXT:
+1. Top bar (44px): mint diamond + "Raven / 设置 / 外部工具"; right "? 离线帮助".
+2. Left sidebar (200px, 1px #26262A right border): 常规与图库 / 站点账号 / 外部工具 (active: 2px #6EE7B7 left bar, #0D1F18 bg, #6EE7B7 text, plain #FFBC73 "1") / 局域网访问 / 备份与索引 / 管理员口令 / 离线手册与日志; footer "本机桌面端 · 管理员".
+3. Main workspace:
+- Contextual return strip (40px, #0A0A0C): amber square + "来源任务：画师订阅同步已暂停（缺少 gallery-dl）" | right "返回画师订阅".
+- Header row: "外部工具" + "2 项可用 · 1 项缺失" | right button "重新检测全部".
+- Expanded gallery-dl flat section: "gallery-dl" + #FFBC73 dot + "未检测到" | right "查看安装说明"; 2px #FFBC73 left-border impact strip "影响范围：画师订阅与站点增量下载已暂停，本地图库浏览与预览不受影响。 查看受影响的 3 个订阅 ›"; numbered rows 01 官方下载 (下载 Windows 版 gallery-dl.exe 并保存到固定目录 | 需联网 + 官方下载 ↗), 02 选择本机程序 (input 尚未指定 gallery-dl.exe 路径 + solid #6EE7B7 button 选择程序…), 03 重新检测并返回 (重新检测 + disabled 返回画师订阅并重试).
+- Healthy flat rows (56px each): FFmpeg (可用 | v7.1 C:\Tools\ffmpeg\bin\ffmpeg.exe | 视频缩略图与转码 | 重新检测 更改路径), 7-Zip (可用 | v24.08 C:\Program Files\7-Zip\7z.exe | 压缩包图集解压 | 重新检测 更改路径).
+- Bottom footer line: "本机路径仅在已登录的桌面端显示；网页与手机端仅提供配置说明。"
+
+【二次定向修正指令（生成 v3）】
+1. Remove the redundant "← 返回画师订阅" link from the top-right bar (keep ONLY "? 离线帮助" at the top right).
+2. In Step 03 ("03 重新检测并返回"), add concise muted gray helper text "检测通过后即可解锁重试" aligned on the exact same vertical left edge as Step 01's "下载 Windows 版..." and Step 02's input field.
+3. Sharpen CJK strokes on "重新检测全部", "压缩包图集解压", and 7-Zip's "更改路径", keeping 16:9 unstretched flat layout identical.</pre>
+  </section>
+
+  <section id="spec">
+    <h2>4. 目标 1280×800 CSS px 实现规格</h2>
+
+    <h3>4.1 区域尺寸、对齐与间距（首屏总高 608px，800px 视口无滚动）</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>区域 / 元素</th>
+          <th>宽度 / 高度（CSS px）</th>
+          <th>内边距 / 间距（CSS px）</th>
+          <th>对齐与边框规则</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>顶栏 Top Bar</td>
+          <td class="mono">100% × 44px</td>
+          <td class="mono">padding: 0 20px; gap: 12px</td>
+          <td>左右 <code>space-between</code>，底边 <code>1px solid #26262a</code></td>
+        </tr>
+        <tr>
+          <td>左侧设置导航栏</td>
+          <td class="mono">200px × calc(100vh - 44px)</td>
+          <td class="mono">项高 38px; padding: 0 16px</td>
+          <td>右边 <code>1px solid #26262a</code>；选中项左 <code>2px solid #6ee7b7</code>，计数右对齐无胶囊</td>
+        </tr>
+        <tr>
+          <td>来源任务返回条</td>
+          <td class="mono">100% × 40px</td>
+          <td class="mono">padding: 0 28px; gap: 10px</td>
+          <td>满宽横条，背景 <code>#0a0a0c</code>，底边 <code>1px solid #26262a</code></td>
+        </tr>
+        <tr>
+          <td>主区标题行</td>
+          <td class="mono">100% × 60px</td>
+          <td class="mono">padding: 18px 28px 14px</td>
+          <td>左标题与状态摘要基线对齐（<code>gap: 12px</code>），右 <code>重新检测全部</code> 按钮</td>
+        </tr>
+        <tr>
+          <td>gallery-dl 行内展开区</td>
+          <td class="mono">100% × ~304px</td>
+          <td class="mono">padding: 16px 28px 20px</td>
+          <td>上下 <code>1px solid #26262a</code>，无外框圆角；影响区左 <code>2px solid #ffbc73</code>，<code>padding: 10px 12px</code></td>
+        </tr>
+        <tr>
+          <td>步骤轨道（01 / 02 / 03）</td>
+          <td class="mono">Grid: 140px 1fr auto</td>
+          <td class="mono">row-gap: 12px; col-gap: 16px</td>
+          <td>左栏：<code>24px</code> 等宽编号 + <code>10px</code> 间距 + 步骤名；中栏严格左对齐 <code>x=368px</code>；右栏控件右对齐</td>
+        </tr>
+        <tr>
+          <td>健康工具行（FFmpeg / 7-Zip）</td>
+          <td class="mono">Grid: 104px 72px 1fr 140px 132px</td>
+          <td class="mono">height: 56px; padding: 0 28px</td>
+          <td>单行垂直居中，每行底边 <code>1px solid #26262a</code>，路径超长 <code>text-overflow: ellipsis</code> + tooltip</td>
+        </tr>
+        <tr>
+          <td>底部端侧说明行</td>
+          <td class="mono">100% × 44px</td>
+          <td class="mono">padding: 12px 28px</td>
+          <td>吸底或紧随列表，顶边 <code>1px solid #26262a</code></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>4.2 字号与字体栈</h3>
+    <table>
+      <thead>
+        <tr><th>层级</th><th>字体栈</th><th>字号 / 行高 / 字重</th><th>应用场景</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>页面主标题</td><td>Sans</td><td class="mono">20px / 28px / 600</td><td>主区 <code>外部工具</code>、登录恢复标题</td></tr>
+        <tr><td>顶栏与工具名</td><td>Sans</td><td class="mono">15px / 22px / 600</td><td>顶栏面包屑当前项、<code>gallery-dl</code>、<code>FFmpeg</code>、<code>7-Zip</code></td></tr>
+        <tr><td>正文与按钮</td><td>Sans</td><td class="mono">13.5px / 20px / 400–600</td><td>步骤标题、影响说明、主/次按钮、侧栏导航</td></tr>
+        <tr><td>辅助说明与页脚</td><td>Sans</td><td class="mono">12.5px / 18px / 400</td><td><code>2 项可用 · 1 项缺失</code>、<code>需联网</code>、底部端侧提示</td></tr>
+        <tr><td>路径与编号</td><td>Mono</td><td class="mono">12.5px / 18px / 400</td><td><code>01/02/03</code>、版本号 <code>v7.1</code>、Windows 可执行文件路径</td></tr>
+      </tbody>
+    </table>
+    <p>字体栈：Sans 为 <code>"Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif</code>；Mono 为 <code>"Cascadia Mono", Consolas, monospace</code>。</p>
+
+    <h3>4.3 颜色令牌（纯黑高对比体系）</h3>
+    <table>
+      <thead>
+        <tr><th>令牌名</th><th>色值</th><th>用途与对比度</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>背景主色</td><td class="mono"><span class="swatch" style="background:#000000"></span>#000000</td><td>应用全局纯黑画布</td></tr>
+        <tr><td>次级表面 / 按钮</td><td class="mono"><span class="swatch" style="background:#0a0a0c"></span>#0a0a0c / <span class="swatch" style="background:#141417"></span>#141417</td><td>来源条背景、输入框 <code>#09090b</code>、次按钮填充</td></tr>
+        <tr><td>发丝线 / 控件边框</td><td class="mono"><span class="swatch" style="background:#26262a"></span>#26262a / <span class="swatch" style="background:#3f3f46"></span>#3f3f46</td><td>区块 1px 分隔线、输入框与次按钮 1px 描边</td></tr>
+        <tr><td>主文 / 次文 / 辅文</td><td class="mono"><span class="swatch" style="background:#ffffff"></span>#ffffff / <span class="swatch" style="background:#d4d4d8"></span>#d4d4d8 / <span class="swatch" style="background:#9ca3af"></span>#9ca3af</td><td>主文 21:1、次文 14.3:1、说明文字 8.0:1（全部高于 WCAG AA）</td></tr>
+        <tr><td>强调与可用</td><td class="mono"><span class="swatch" style="background:#6ee7b7"></span>#6ee7b7（字 <span class="swatch" style="background:#041f17"></span>#041f17）</td><td>主按钮填充（对比度 13.4:1）、可用状态、激活左边线、焦点环</td></tr>
+        <tr><td>缺失与警告</td><td class="mono"><span class="swatch" style="background:#ffbc73"></span>#ffbc73（底 <span class="swatch" style="background:#0c0a07"></span>#0c0a07）</td><td><code>未检测到</code> 文字与 6px 圆点、影响条左边线（12.5:1）</td></tr>
+        <tr><td>校验失败</td><td class="mono"><span class="swatch" style="background:#f87171"></span>#f87171</td><td>选错可执行文件、口令校验不通过、失效路径报错</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.4 控件与图标规格</h3>
+    <ul>
+      <li><strong>主按钮（Primary）</strong>：高度 <code>34px</code>（390px 下 <code>44px</code>），<code>padding: 0 14px</code>，<code>border-radius: 4px</code>，背景 <code>#6ee7b7</code>，字色 <code>#041f17</code>（600）。整屏同一时刻仅允许 1 个主按钮（缺失态为 <code>选择程序…</code>；就绪态让渡给 <code>返回画师订阅并重试</code>）。</li>
+      <li><strong>次按钮（Secondary）</strong>：高度 <code>34px</code>，<code>border-radius: 4px</code>，背景 <code>#141417</code>，描边 <code>1px solid #3f3f46</code>，hover 边框提亮至 <code>#6ee7b7</code>，无阴影无发光。</li>
+      <li><strong>禁用态（Disabled）</strong>：背景 <code>#111113</code>，边框 <code>1px solid #26262a</code>，字色 <code>#6b7280</code>，<code>cursor: not-allowed</code>，保留清晰预期文案（如 <code>返回画师订阅并重试</code>）配合相邻说明解释解锁条件。</li>
+      <li><strong>路径输入/展示框</strong>：高度 <code>34px</code>，背景 <code>#09090b</code>，边框 <code>1px solid #3f3f46</code>，<code>border-radius: 4px</code>，支持粘贴本机路径或由 <code>选择程序…</code> 回填；路径失焦时自动触发一次快速存在性校验。</li>
+      <li><strong>状态指示</strong>：统一采用 <code>6px × 6px</code> 实心圆点（可用 <code>#6ee7b7</code>、缺失 <code>#ffbc73</code>、失效 <code>#f87171</code>）紧跟纯文字，<strong>严禁</strong>使用胶囊底色或边框标签。</li>
+      <li><strong>图标规则</strong>：全部 <code>14px</code> 或 <code>16px</code> 线性 SVG（<code>stroke-width: 1.5</code>），仅用于：品牌菱形（10px 实心）、离线帮助问号（<code>?</code>）、外链下载箭头（<code>↗</code>，严禁用于离线帮助）、展开尖括号（<code>›</code>）。<strong>严禁任何持续旋转/呼吸动画</strong>。</li>
+    </ul>
+  </section>
+
+  <section id="states">
+    <h2>5. 图外状态反馈与异常恢复矩阵</h2>
+
+    <h3>5.1 关键动态与图外状态反馈（无持续动画）</h3>
+    <table>
+      <thead>
+        <tr><th>交互节点</th><th>即时界面反馈</th><th>完成态转换</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>点击 <code>选择程序…</code> 并选中 <code>gallery-dl.exe</code></td>
+          <td>路径框立即回填所选绝对路径；自动触发检测，步骤 03 <code>重新检测</code> 按钮文案静态切为 <code>正在检测…</code> 并置灰（<code>aria-busy="true"</code>）。</td>
+          <td>检测通过后（约 0.3–1s）：<code>gallery-dl</code> 状态转为 <code>#6ee7b7 可用</code> + 版本号；侧栏 <code>1</code> 消失；顶部来源条切为 <code>gallery-dl 已就绪</code>；步骤 03 <code>返回画师订阅并重试</code> 升格为 <code>#6ee7b7</code> 主按钮，并 <code>aria-live="polite"</code> 播报“已检测到 gallery-dl，可返回重试”。</td>
+        </tr>
+        <tr>
+          <td>点击 <code>查看受影响的 3 个订阅 ›</code></td>
+          <td>在影响说明块下方原位展开紧凑列表（每行显示画师名、站点、上次失败时间），不跳转不弹窗，按钮切换为 <code>收起受影响订阅</code>。</td>
+          <td><code>gallery-dl</code> 恢复后列表自动折叠，避免占用高度。</td>
+        </tr>
+        <tr>
+          <td>点击 <code>? 离线帮助</code> 或 <code>查看安装说明</code></td>
+          <td>右侧滑入 <code>420px</code> 纯黑抽屉（左边界 <code>1px solid #3f3f46</code>，无遮罩模糊），自动定位至 <code>#external-tools</code> 章节。</td>
+          <td>点击关闭按钮或按 <code>Esc</code> 关闭抽屉，焦点精确回落至原触发按钮。</td>
+        </tr>
+        <tr>
+          <td>登录前点击 <code>验证本机身份</code></td>
+          <td>按钮静态切为 <code>等待 Windows 身份验证…</code> 并禁用，下方提示“请在系统弹出的 Windows 安全窗口中完成验证”。</td>
+          <td>验证通过后原位切换至新口令表单，顶部显示单行确认 <code>✓ 已通过本机 Windows 身份验证</code>，焦点自动落入 <code>新口令</code> 输入框。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 异常恢复矩阵</h3>
+    <table>
+      <thead>
+        <tr><th>异常场景</th><th>判定条件</th><th>错误呈现位置与文案</th><th>恢复路径</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>选错文件</td>
+          <td>所选非 <code>.exe</code>、选成压缩包、或执行 <code>--version</code> 特征不符</td>
+          <td>步骤 02 输入框描边变 <code>#f87171</code>，正下方单行红字：<code>所选文件不是有效的 gallery-dl.exe（检测到：7z.exe）。请重新选择。</code></td>
+          <td>保留输入框可编辑，焦点回落 <code>选择程序…</code>，不覆盖已有健康工具状态。</td>
+        </tr>
+        <tr>
+          <td>权限不足或被安全软件拦截</td>
+          <td>进程启动返回 <code>EACCES</code> 或超时（&gt;5s）</td>
+          <td>步骤 02 下方红字：<code>无法运行该程序（权限不足或被安全软件拦截）。建议移至非系统盘目录后重试。</code></td>
+          <td>提供行内链接 <code>查看权限排错说明</code>（打开离线手册锚点）与 <code>重新检测</code>。</td>
+        </tr>
+        <tr>
+          <td>已配路径后续失效</td>
+          <td>工具曾配置但文件被移动或删除</td>
+          <td>工具状态回退为 <code>路径已失效</code>（<code>#ffbc73</code>），路径框保留原失效路径并在下方提示 <code>找不到原文件，请重新定位</code>。</td>
+          <td>点击 <code>选择程序…</code> 重新绑定，或清空路径改走系统 PATH 检测。</td>
+        </tr>
+        <tr>
+          <td>断网点击 <code>官方下载 ↗</code></td>
+          <td>离线环境打开外链失败</td>
+          <td>按钮旁事先标注 <code>需联网</code>；若离线，手册中提示可在其他联网设备下载后拷贝至本机再执行步骤 02。</td>
+          <td>不阻断步骤 02 本地路径选择。</td>
+        </tr>
+        <tr>
+          <td>Windows 身份验证取消/失败</td>
+          <td>用户取消 UAC/凭据窗或系统验证拒绝</td>
+          <td>留在登录恢复步骤 1，按钮下方显示 <code>未完成本机 Windows 身份验证，原口令未变更。</code></td>
+          <td>可直接再点 <code>验证本机身份</code>，或点 <code>返回登录</code> 回到密码框。</td>
+        </tr>
+        <tr>
+          <td>网页或手机端访问敏感操作</td>
+          <td>非本机桌面客户端会话</td>
+          <td>登录恢复与外部工具页不显示可执行按钮与绝对路径，改为 <code>2px #6ee7b7</code> 左边线只读说明块。</td>
+          <td>引导用户回到宿主 Windows 电脑桌面端执行，返回原浏览页无死胡同。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="a11y-mobile">
+    <h2>6. 键盘焦点顺序、390px 窄屏重排与视觉锚点</h2>
+
+    <h3>6.1 键盘焦点顺序（Desktop 1280×800）</h3>
+    <ol>
+      <li><strong>登录后 · 外部工具页 Tab 顺序</strong>：顶栏 <code>离线帮助</code> → 左侧设置导航项（支持上下方向键切换、Enter 激活）→ 来源条 <code>返回画师订阅</code> → <code>重新检测全部</code> → <code>gallery-dl</code> 的 <code>查看安装说明</code> → <code>查看受影响的 3 个订阅</code> → 步骤 01 <code>官方下载 ↗</code> → 步骤 02 路径框 → 步骤 02 <code>选择程序…</code> → 步骤 03 <code>重新检测</code> →（就绪后）步骤 03 <code>返回画师订阅并重试</code> → <code>FFmpeg</code> 行的 <code>重新检测</code> / <code>更改路径</code> → <code>7-Zip</code> 行的 <code>重新检测</code> / <code>更改路径</code>。</li>
+      <li><strong>登录前 · 原位恢复 Tab 顺序</strong>：<code>新口令</code> 输入框 → 显隐切换按钮 → <code>再次输入</code> 输入框 → 显隐切换按钮 → <code>保存新口令并返回登录</code> → <code>取消重设</code> → <code>离线帮助</code>。</li>
+      <li><strong>抽屉焦点陷阱</strong>：离线帮助抽屉打开时焦点自动进入抽屉关闭按钮，<code>Tab</code> 在抽屉内循环，<code>Esc</code> 立即关闭并归还焦点至触发元素。</li>
+    </ol>
+
+    <h3>6.2 390 CSS px 窄屏重排与网页/手机只读降级</h3>
+    <div class="wire-grid">
+      <div>
+        <ul>
+          <li><strong>顶栏与导航</strong>：顶栏高度 <code>48px</code>，面包屑精简为 <code>设置 / 外部工具</code>；左侧 200px 侧栏收折为顶部单行横向滚动标签条（项高 <code>44px</code>，右侧 <code>24px</code> 线性黑渐隐提示可滑）。</li>
+          <li><strong>来源条重排</strong>：改为上下两行紧凑排版（上行状态，下行全宽 <code>返回画师订阅</code> 按钮，高 <code>44px</code>）。</li>
+          <li><strong>端侧分支（关键）</strong>：在 390px 手机端访问时，属于远程浏览器场景：
+            <ul>
+              <li>隐藏本机 Windows 绝对路径（不显示 <code>C:\Tools\...</code>），仅显示工具名、状态（<code>未检测到 / 可用</code>）与职责。</li>
+              <li><code>gallery-dl</code> 隐藏 <code>选择程序…</code> 输入框与按钮，改为展示“请在本机 Windows 桌面端 Raven → 设置 → 外部工具 中完成下载与定位”的只读 3 步说明，仅保留 <code>官方下载 ↗（需联网）</code> 与 <code>离线帮助</code>。</li>
+            </ul>
+          </li>
+          <li><strong>窄屏桌面窗口（若用户在 Windows 本机将窗口缩窄至 390px）</strong>：保留全部本机控件，步骤 01/02/03 由 3 列改为单列堆叠，输入框与主按钮宽度 <code>100%</code>、高度 <code>44px</code>；健康工具行改为 2 行块，路径支持横滚不撑破视口。</li>
+        </ul>
+      </div>
+      <div class="wire-box" aria-label="390px 手机端只读态结构示意">
+        <h4>390px 手机端（网页只读态结构）</h4>
+        <div class="wire-row"><span><strong>设置 / 外部工具</strong></span><span style="color:#6ee7b7">? 帮助</span></div>
+        <div class="wire-row" style="color:#9ca3af"><span>常规 · 站点账号 · <b style="color:#6ee7b7">外部工具 1</b> · 局域网 ›</span></div>
+        <div class="wire-row" style="color:#ffbc73"><span>画师订阅同步已暂停（缺 gallery-dl）</span></div>
+        <div class="wire-row"><span><strong>gallery-dl</strong> · <span style="color:#ffbc73">未检测到</span></span></div>
+        <div class="wire-row" style="border-left:2px solid #6ee7b7;padding-left:8px;color:#d4d4d8"><span>手机与网页仅提供说明。请在宿主电脑打开 Raven 桌面端，在「设置 / 外部工具」选择 gallery-dl.exe 并重新检测。</span></div>
+        <div class="wire-row"><span><strong>FFmpeg</strong></span><span style="color:#6ee7b7">● 可用</span></div>
+        <div class="wire-row"><span><strong>7-Zip</strong></span><span style="color:#6ee7b7">● 可用</span></div>
+        <div class="wire-row" style="color:#71717a"><span>已隐藏本机绝对路径（仅桌面端可见）</span></div>
+      </div>
+    </div>
+
+    <h3>6.3 视觉锚点（1280×800 对齐基准线）</h3>
+    <table>
+      <thead>
+        <tr><th>锚点名称</th><th>CSS 坐标基准</th><th>约束元素</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>A1 · 导航分割线</td><td class="mono">x = 200px</td><td>左侧导航右缘发丝线，贯穿顶栏以下全高</td></tr>
+        <tr><td>A2 · 内容左基线</td><td class="mono">x = 228px</td><td>来源条图标、<code>外部工具</code> 主标题、<code>gallery-dl</code>、影响条左边线、步骤编号 <code>01/02/03</code>、<code>FFmpeg</code>、<code>7-Zip</code>、底注文字严格共线</td></tr>
+        <tr><td>A3 · 步骤中栏起线</td><td class="mono">x = 384px</td><td>步骤 01 说明文本、步骤 02 路径框左缘、步骤 03 <code>检测通过后即可解锁重试</code> 严格共线</td></tr>
+        <tr><td>A4 · 右侧动作终线</td><td class="mono">x = 1252px</td><td>顶栏 <code>? 离线帮助</code>、来源条 <code>返回画师订阅</code>、<code>重新检测全部</code>、<code>查看安装说明</code>、步骤 01–03 最右按钮、工具行 <code>更改路径</code> 右缘严格共线</td></tr>
+        <tr><td>A5 · 主 CTA 重心</td><td class="mono">步骤 02 → 步骤 03</td><td>缺失态仅 <code>选择程序…</code> 为实心 <code>#6ee7b7</code>；检测通过后实心色唯一转移至 <code>返回画师订阅并重试</code>，形成单焦点视觉牵引</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="acceptance">
+    <h2>7. 可验证验收标准（18 项）</h2>
+    <ul class="checklist">
+      <li><span class="id">AC-01</span><span>纯黑视觉红线：画布 <code>#000000</code>、主文 <code>#ffffff</code>、强调 <code>#6ee7b7</code>；全页无装饰卡片、无胶囊/药丸状态标签、无章节上方灰副标题、无英文长破折号、无持续旋转或呼吸动画。</span></li>
+      <li><span class="id">AC-02</span><span>首屏承载：1280×800 CSS px 下，顶部来源条、<code>gallery-dl</code> 影响与 01–03 步骤、<code>FFmpeg</code> 与 <code>7-Zip</code> 可用行及底注全部落入首屏无垂直滚动。</span></li>
+      <li><span class="id">AC-03</span><span>无重复返回控制：顶栏仅保留 <code>? 离线帮助</code>，来源返回动作唯一承载于来源条与步骤 03。</span></li>
+      <li><span class="id">AC-04</span><span>影响清晰可见：<code>gallery-dl</code> 缺失时明确说明暂停画师订阅与下载且不影响本地图库预览，支持原位展开受影响订阅列表。</span></li>
+      <li><span class="id">AC-05</span><span>下载与本地选择：步骤 01 提供带 <code>↗</code> 与 <code>需联网</code> 标记的 <code>官方下载 ↗</code>；步骤 02 支持本机文件选择器回填路径与手动粘贴。</span></li>
+      <li><span class="id">AC-06</span><span>就地闭环重试：选定有效 <code>gallery-dl.exe</code> 后自动检测，通过瞬间翻转为 <code>可用</code>，侧栏计数清零，步骤 03 <code>返回画师订阅并重试</code> 解锁为唯一实心主按钮，点击直达原任务并触发重试。</span></li>
+      <li><span class="id">AC-07</span><span>健康工具展示：<code>FFmpeg</code> 与 <code>7-Zip</code> 逐行对齐展示 <code>可用</code>、版本号、本机路径、用途及 <code>重新检测 / 更改路径</code>。</span></li>
+      <li><span class="id">AC-08</span><span>离线与外链区分：所有内置离线帮助入口绝不使用 <code>↗</code>，断网环境下可正常打开并定位到对应章节。</span></li>
+      <li><span class="id">AC-09</span><span>登录前原位恢复：从现有登录密码框下方进入 <code>忘记管理员口令</code>，原位执行 Windows 本机身份验证 → 8–128 位新口令设置；验证前即显式声明保留图库/索引/站点账号且退出全部旧会话。</span></li>
+      <li><span class="id">AC-10</span><span>登录前零泄露：未登录状态下，恢复步骤与离线手册均不渲染任何本机路径、系统用户名、站点账号、图库统计或工具检测状态。</span></li>
+      <li><span class="id">AC-11</span><span>口令重设后防误触：已登录外部工具页不出现口令重设入口；步骤 2 <code>取消重设</code> 明确回退登录页且不修改原口令。</span></li>
+      <li><span class="id">AC-12</span><span>网页与手机只读降级：非本机桌面端访问时，隐藏 <code>验证本机身份</code>、<code>选择程序…</code> 及一切本机绝对路径，替换为清晰的只读操作指引。</span></li>
+      <li><span class="id">AC-13</span><span>异常恢复：选错 exe、文件无权限、曾配路径被删、Windows 验证取消 4 类错误均在操作行正下方给出可读原因与直接重试路径，不清空健康项配置。</span></li>
+      <li><span class="id">AC-14</span><span>现有模块衔接：画师订阅报错条、设置站点账号依赖提示均可带来源参数跳入外部工具页，首次向导复用同一行内检测组件。</span></li>
+      <li><span class="id">AC-15</span><span>键盘完整可达：所有控件为原生语义元素，具备 <code>2px #6ee7b7</code> 焦点环，全流程可纯键盘完成，抽屉按 <code>Esc</code> 关闭并精确回焦。</span></li>
+      <li><span class="id">AC-16</span><span>390px 窄屏无溢出：390 CSS px 下无意外横向页面滚动，所有可点控件高度 ≥44px，横向导览栏带右侧可滑视觉提示。</span></li>
+      <li><span class="id">AC-17</span><span>间距语义规范：禁止使用全角空格作为布局间距，所有分隔与对齐由 CSS Flex/Grid 控制。</span></li>
+      <li><span class="id">AC-18</span><span>无障碍状态播报：检测开始与完成通过 <code>aria-busy</code> 与 <code>aria-live="polite"</code> 同步通知读屏软件，状态不仅依赖颜色表达（同步配文字与符号）。</span></li>
+    </ul>
+  </section>
+
+  <footer class="doc-foot">
+    Raven RC4 UI/UX 独立评审文档 · 输出目录：C:\Users\Black201\Documents\New project 6\docs\rc4-neon-review · 未修改应用代码，未读取任何个人数据或环境变量。
+  </footer>
+</div>
+</body>
+</html>

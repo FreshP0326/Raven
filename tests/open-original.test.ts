@@ -1,20 +1,12 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeTempDir } from "./temp-directory.js";
+import { mkdir, readdir, readFile, utimes } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   isBlockedOpenExtension,
   openOriginalWith,
   sanitizeOpenFilename,
 } from "../scripts/raven-open-original.mjs";
-
-const tempRoots: string[] = [];
-
-async function makeTempDir() {
-  const dir = await mkdtemp(join(tmpdir(), "open-original-test-"));
-  tempRoots.push(dir);
-  return dir;
-}
 
 function makeStream(bytes: Uint8Array) {
   return new ReadableStream<Uint8Array>({
@@ -24,10 +16,6 @@ function makeStream(bytes: Uint8Array) {
     },
   });
 }
-
-afterEach(async () => {
-  await Promise.all(tempRoots.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-});
 
 describe("sanitizeOpenFilename", () => {
   it("preserves normal filenames and normalizes ext to lowercase", () => {
@@ -92,7 +80,7 @@ describe("isBlockedOpenExtension", () => {
 
 describe("openOriginalWith", () => {
   it("downloads the original, stages it, calls openPath, and keeps the staged file", async () => {
-    const userDataDir = await makeTempDir();
+    const userDataDir = makeTempDir("open-original-test-");
     const payload = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
     const fetchMock = vi.fn(async () => ({
       status: 200,
@@ -124,7 +112,7 @@ describe("openOriginalWith", () => {
   });
 
   it("omits ?deleted=1 when deleted is false", async () => {
-    const userDataDir = await makeTempDir();
+    const userDataDir = makeTempDir("open-original-test-");
     const fetchMock = vi.fn(async () => ({
       status: 200,
       headers: new Headers({
@@ -146,7 +134,7 @@ describe("openOriginalWith", () => {
   });
 
   it("rejects invalid ids before calling fetch", async () => {
-    const userDataDir = await makeTempDir();
+    const userDataDir = makeTempDir("open-original-test-");
     const fetchMock = vi.fn();
     const openPath = vi.fn(async () => "");
 
@@ -165,7 +153,7 @@ describe("openOriginalWith", () => {
     [403, "此分享不允许打开原文件"],
     [404, "原文件不存在或已移出素材库"],
   ] as const)("maps HTTP %i responses to clear error messages", async (status, expected) => {
-    const userDataDir = await makeTempDir();
+    const userDataDir = makeTempDir("open-original-test-");
     const cancel = vi.fn(async () => undefined);
     const body = Object.assign(makeStream(new Uint8Array()), { cancel });
     const result = await openOriginalWith(
@@ -182,7 +170,7 @@ describe("openOriginalWith", () => {
   });
 
   it("prefers server JSON error messages on non-200 responses", async () => {
-    const userDataDir = await makeTempDir();
+    const userDataDir = makeTempDir("open-original-test-");
     const result = await openOriginalWith(
       {
         fetch: async () => ({
@@ -203,7 +191,7 @@ describe("openOriginalWith", () => {
   it.each(["tool.exe", "script.js", "bookmark.url"])(
     "blocks dangerous extension %s before writing to disk or calling openPath",
     async (filename) => {
-      const userDataDir = await makeTempDir();
+      const userDataDir = makeTempDir("open-original-test-");
       const cancel = vi.fn(async () => undefined);
       const body = Object.assign(makeStream(new Uint8Array([1, 2, 3])), { cancel });
       const openPath = vi.fn(async () => "");
@@ -231,7 +219,7 @@ describe("openOriginalWith", () => {
   );
 
   it("cleans up the staged directory when openPath returns an error string", async () => {
-    const userDataDir = await makeTempDir();
+    const userDataDir = makeTempDir("open-original-test-");
     const result = await openOriginalWith(
       {
         fetch: async () => ({
@@ -252,7 +240,7 @@ describe("openOriginalWith", () => {
   });
 
   it("expires open-* directories older than 24 hours while retaining recent and unrelated directories", async () => {
-    const userDataDir = await makeTempDir();
+    const userDataDir = makeTempDir("open-original-test-");
     const root = join(userDataDir, "open-external");
     const expiredDir = join(root, "open-old123");
     const recentDir = join(root, "open-new456");

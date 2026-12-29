@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>网络与下载系统实施方案</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.65 system-ui, "Microsoft YaHei", sans-serif; background: #000; color: #f2f2f2; }
+    body { max-width: 1120px; margin: 0 auto; padding: 48px 28px 80px; }
+    h1, h2, h3 { line-height: 1.25; }
+    h1 { font-size: clamp(2rem, 5vw, 3.2rem); margin: 0 0 12px; }
+    h2 { margin-top: 56px; padding-bottom: 10px; border-bottom: 1px solid #444; }
+    h3 { margin-top: 32px; }
+    p, li { max-width: 82ch; }
+    a { color: #a8d5ff; }
+    code { font-family: ui-monospace, Consolas, monospace; color: #d8e7ff; }
+    table { border-collapse: collapse; width: 100%; margin: 20px 0 28px; font-size: .94rem; }
+    th, td { text-align: left; vertical-align: top; border-bottom: 1px solid #383838; padding: 10px 12px; }
+    th { color: #c6d9ef; font-weight: 650; }
+    .lead { color: #cfcfcf; font-size: 1.15rem; max-width: 76ch; }
+    .note { border-left: 3px solid #a8d5ff; padding-left: 16px; color: #d4d4d4; }
+    .evidence { color: #aaa; font-size: .92rem; }
+    .phase { margin-top: 40px; padding-top: 8px; }
+    .tag { color: #9ecbff; }
+    ul, ol { padding-left: 24px; }
+    @media (max-width: 680px) { body { padding: 28px 16px 56px; } table { display: block; overflow-x: auto; } }
+  </style>
+</head>
+<body>
+  <header>
+    <p class="tag">发布前方案 · 只读调研依据</p>
+    <h1>网络与下载系统实施方案</h1>
+    <p class="lead">目标是让用户用一份可检查的代理设置访问各站点，让应用可控地下载图片和视频，并在中断或单项失败后安全恢复。</p>
+    <p>本页记录最初的实施方案。PR 1 至 PR 5 的范围已落实到当前功能分支，具体验证与尚未覆盖的行为以 PR 描述为准。</p>
+  </header>
+
+  <h2>执行顺序与依赖</h2>
+  <table>
+    <thead><tr><th>交付</th><th>依赖</th><th>主要结果</th><th>涉及文件范围</th></tr></thead>
+    <tbody>
+      <tr><td>PR 1 · 网络设置与传输服务</td><td>无，基于当前主分支</td><td>持久化设置、代理调度、站点节奏、连接诊断</td><td>新增网络设置模块；服务端配置与启动；<code>online-gallery.ts</code>、<code>creator-gallery.ts</code>；对应测试</td></tr>
+      <tr><td>PR 2 · 可控直接下载</td><td>PR 1</td><td>站点适配、流式写盘、并发与限流、可配置大小上限</td><td>新增下载传输模块；<code>creator-gallery.ts</code>、<code>creator-sync.ts</code>；订阅计划类型；对应测试</td></tr>
+      <tr><td>PR 3 · 批次失败恢复</td><td>PR 2</td><td>单项失败时保留已成功下载和入库的进度</td><td><code>creator-sync.ts</code>；<code>vault/internal/creator-sync.ts</code>；任务状态与进度测试</td></tr>
+      <tr><td>PR 4 · 在线图库下载对接</td><td>PR 1、PR 2</td><td>在线原图、预览与图库导入共用受控请求；显示单项结果</td><td><code>online-gallery.ts</code>；在线图库客户端组件；在线图库测试</td></tr>
+      <tr><td>PR 5 · 配置界面与发布验收</td><td>PR 1 至 PR 4</td><td>集中展示代理、站点可用性、组件状态、上限和失败恢复</td><td>设置组件与样式；安装包和用户指南；端到端验收脚本或测试</td></tr>
+    </tbody>
+  </table>
+  <p>该顺序是一条串行交付链。PR 4 的代码依赖 PR 1 和 PR 2，但可在 PR 3 之外并行开发。PR 5 的设置结构按用户选定的方向 A 实现，并融合站点明细诊断。</p>
+
+  <h2>现状与设计决定</h2>
+  <ul>
+    <li>画师同步从 <code>RAVEN_GALLERY_PROXIES</code> 读取代理，online-gallery 路由直接调用 Node.js <code>fetch</code>。两条路径当前没有统一设置来源。</li>
+    <li>画师同步有扫描与下载并发、有限重试和故障代理轮换。头像获取有独立节奏控制。在线图片代理有 50 MiB 上限，Pixiv 图片路由有 25 MiB 上限。这些限制不能覆盖用户选择的视频下载。</li>
+    <li>同步批次按连续索引 <code>next</code> 保存进度，并发下载后依次入库。较早项目失败会使同批尚未入库的成功下载随临时目录清理。</li>
+    <li><code>inspectDownload</code> 支持 jpg、png、gif、webp、avif、mp4 和 webm，并在来源提供 MD5 时进行比较。当前同步调用里的 <code>--filesize-max SIZE</code> 由 gallery-dl 作为来源响应大小过滤条件使用，不构成应用对所有响应流的字节级硬限制。</li>
+    <li>Windows 包不附带 gallery-dl。首版继续将其作为可选工具和元数据适配器。直接传输先接入经过验证的站点，不要求首版覆盖 gallery-dl 支持的全部站点。</li>
+  </ul>
+
+  <h2>设置与数据模型</h2>
+  <p>网络偏好属于应用级管理员设置，不应写入某一个 Vault 的同步策略。Raven 的 Node 服务单独运行，因此所有请求以服务端读取的持久设置为准。UI 保存设置后，新请求使用新值。已开始的请求保留开始时的设置快照。</p>
+  <table>
+    <thead><tr><th>字段</th><th>建议模型</th><th>行为</th></tr></thead>
+    <tbody>
+      <tr><td>模式</td><td><code>direct</code>、<code>system</code>、<code>manual</code></td><td>当前实现中直连不传代理。系统模式由 Node 请求客户端读取代理环境变量，gallery-dl 子进程也使用代理环境变量。它不会读取 Windows Internet Settings 或解析 PAC。</td></tr>
+      <tr><td>代理端点</td><td>一个当前端点与可选故障切换端点列表</td><td>当前支持无认证 HTTP、HTTPS、SOCKS5 代理。日志、错误和诊断报告不得包含凭据。</td></tr>
+      <tr><td>站点请求间隔</td><td>每站点最小间隔和 429 冷却策略</td><td>为同一站点协调搜索、详情、头像与文件请求。首版使用单实例内调度，不承诺跨多个服务器进程协调。</td></tr>
+      <tr><td>传输并发</td><td>应用级上限，另保留订阅任务的请求数</td><td>所有直接下载受全局上限约束。站点自身限流优先于并发数。</td></tr>
+      <tr><td>重试策略</td><td>超时、连接重置、部分 5xx 和 429 分开处理</td><td>网络故障有限退避重试。429 根据站点要求冷却。账号错误、403、格式错误和超限不做相同请求重试。</td></tr>
+      <tr><td>单文件大小上限</td><td>正整数字节数；UI 提供 MiB、GiB 选择</td><td>覆盖由 Raven 接收的在线原图和直接下载。管理员可调整。初始值、允许范围和视频预设由发布样本和磁盘约束验证后确定。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>设置持久化与代理密码</h3>
+  <p>网络设置需要在服务重启后保留，也需要隔离敏感字段。不要把带用户名和密码的代理 URL 直接写进普通配置值。PR 1 应先验证 Windows 随包 Node 进程可用的凭据保护方案，以及源码运行模式的行为。若安全存储不可用，首版应限制为无认证代理并明确说明，不回退到明文存储。</p>
+  <p>当前手动代理地址仅接受不含凭据的 HTTP、HTTPS 或 SOCKS5 URL。系统模式读取代理环境变量，不会自动发现 Windows 系统代理或 PAC。gallery-dl 的文件大小选项是元数据筛选，下载完成后才进行精确大小检查，因此该路径仍没有实时流式硬上限。在线图库代理响应有流式字节限制。</p>
+
+  <h2>代理与请求调度</h2>
+  <ol>
+    <li>服务端创建一个网络服务，负责读取设置、校验目标 URL、选择代理和调度站点请求。</li>
+    <li>所有站点 HTTP 请求通过网络服务发起。gallery-dl 子进程接收同一请求的代理快照。直连不传代理参数。</li>
+    <li>目标为本机地址、Eagle API 或本地服务时绕过外部代理。</li>
+    <li>每站点共享并发计数、最小请求间隔和限流截止时间。等待队列可取消，应用退出时停止队列中的请求。</li>
+    <li>诊断逐项检测站点入口和文件域名。每项显示连通性、响应时间、当前代理与失败类别。</li>
+  </ol>
+  <p>诊断不能只请求站点主页。Pixiv 搜索 API、Pixiv 图片域名、Danbooru 和 Gelbooru 的搜索入口及媒体域名应分别检查。测试用无凭据的公开入口，避免诊断意外触发用户账号操作或下载大文件。</p>
+
+  <h2>直接下载与视频</h2>
+  <h3>保留站点识别，替换适用的文件传输</h3>
+  <p>gallery-dl 继续识别作品并提供站点适配。新增的直接传输模块只接受经服务端验证的来源标识和 HTTPS 资源 URL。它负责流式接收、请求头、重定向检查、代理、超时、重试、临时文件、字节上限、文件识别和来源校验。</p>
+  <table>
+    <thead><tr><th>来源</th><th>首版处理</th><th>进入直接下载的条件</th></tr></thead>
+    <tbody>
+      <tr><td>Danbooru</td><td>候选首站</td><td>原图 URL 来自已校验的 gallery-dl 输出或受限站点 API。确认身份凭据能在新传输中使用，并覆盖重定向与 MD5。</td></tr>
+      <tr><td>Gelbooru</td><td>候选首站</td><td>验证无凭据与已有 API 凭据两种情况。确认 URL、下载域名允许列表和原图权限。</td></tr>
+      <tr><td>Pixiv</td><td>原型后决定</td><td>同步计划目前没有持久的每页资源 URL。需确认 gallery-dl 输出模式能否稳定给出每个分页 URL、页码、认证需求和作品 MD5。</td></tr>
+      <tr><td>自定义 gallery-dl 来源</td><td>保留 gallery-dl 下载</td><td>只有未来能通过同一资源契约验证 URL、认证、大小和类型时才启用直接下载。</td></tr>
+    </tbody>
+  </table>
+
+  <h3>大小上限与视频格式</h3>
+  <ul>
+    <li>在线图库的原图路由使用配置的大小上限，并从目前的整块内存缓冲改成有界流式处理。</li>
+    <li>直接传输先检查 <code>Content-Length</code>。读取响应体时持续计数字节数。任一检查超过上限，立即取消响应并删除不完整临时文件。</li>
+    <li>传输完成后检查真实文件类型和 MD5。文件扩展名取自检测到的类型，不信任来源文件名。</li>
+    <li>图片和视频共用同一上限。首版只接受目前图库导入可处理的 jpg、png、gif、webp、avif、mp4 和 webm。压缩包和 Pixiv ugoira 先不纳入直接下载。</li>
+    <li>下载失败或上限被触发时，临时文件必须删除。只有通过校验的文件可交给导入服务。</li>
+  </ul>
+  <p class="note">gallery-dl 旧路径可以用其 <code>--filesize-max</code> 过滤已声明大小的响应，但它不能为未知长度响应提供应用级实时字节上限。首版文案应区分“导入前校验”和“传输中硬上限”。需要对所有旧路径也执行硬上限时，必须监视其临时文件增长并可安全终止子进程，或迁移该来源到直接传输。不能把旧路径写成已全面受硬上限保护。</p>
+
+  <h2>并发、限流和恢复</h2>
+  <p>全局传输并发和单站点请求间隔是不同控制。全局并发限制同时占用的连接数。站点间隔限制请求启动速率。站点返回 429 时记录冷却期限，并阻止队列立即重试。</p>
+  <p>每次下载使用独立临时目录，先完成校验再入库。批次内其他下载失败时，继续提交已成功且校验通过的项目。随后将失败项留在当前计划中供重试。成功入库仍沿用现有幂等键和数据库检查。</p>
+  <p>首版不引入永久下载缓存。进程崩溃后，未入库的临时下载可以重新获取。只有实测显示视频重下耗时或流量成为常见问题，才增加有期限的持久暂存与清理任务。</p>
+
+  <h2>阶段交付与验收</h2>
+  <section class="phase">
+    <h3>PR 1 · 网络设置与传输服务</h3>
+    <p><strong>一个变化。</strong> 设置有单一服务端读写路径，所有目标站点请求可使用同一代理解析与调度服务。</p>
+    <p><strong>结果。</strong> 重启后设置保留。用户能分别看到站点连通状态。诊断输出不包含代理密码、账号 cookie、站点 API 密钥或原始异常文本。</p>
+    <p><strong>验证。</strong> 单元测试覆盖代理 URL 校验、脱敏、直连和代理选择、取消队列及 429 冷却。真实端到端检查覆盖各站点搜索 API 和媒体域名。针对每个真实场景记录 Trunk 基线。性能指标是同时请求上限和代理调度额外延迟。PR 前先测基线，再设门槛为不超过配置并发，调度额外延迟不高于基线 10%。该数值是建议门槛，不是实测结果。</p>
+  </section>
+  <section class="phase">
+    <h3>PR 2 · 可控直接下载</h3>
+    <p><strong>一个变化。</strong> 对通过来源原型的站点，用应用传输模块下载文件。对其余来源保留 gallery-dl。</p>
+    <p><strong>结果。</strong> 图像与视频共享用户设置的单文件上限。传输可以取消。来源校验失败、超限和媒体格式不支持均给出独立结果。</p>
+    <p><strong>验证。</strong> 单元测试覆盖已知长度、未知长度、流中途超限、断连重试、MD5 不符、恶意重定向和取消写盘。真实测试使用一张公开小图、一个大于上限的流、一个公开 MP4 或 WebM 文件。性能指标是瞬时内存峰值和额外 CPU。Trunk 基线用同一测试文件和命令测量。门槛是内存增长不随文件总大小线性增长，超过上限后 1 MiB 内停止接收。数值是建议门槛，需由实现复测确认。</p>
+  </section>
+  <section class="phase">
+    <h3>PR 3 · 批次失败恢复</h3>
+    <p><strong>一个变化。</strong> 一项失败不再阻止其他已成功下载项入库。</p>
+    <p><strong>结果。</strong> 用户能看到成功、失败与可重试项目。重试不会重复导入已完成内容。</p>
+    <p><strong>验证。</strong> 用可控传输让同批第二项失败、第三项成功。通过断言确认第三项入库，第二项待重试，恢复后无重复。性能指标是同样批次相对 Trunk 多余的重复下载字节。基线先用当前实现测量。门槛是单项失败不导致其他成功项重下。此门槛对应可观察行为。</p>
+  </section>
+  <section class="phase">
+    <h3>PR 4 · 在线图库下载对接</h3>
+    <p><strong>一个变化。</strong> 在线图库图片展示、原图下载与图库导入使用共享代理及有界传输。</p>
+    <p><strong>结果。</strong> 批量导入逐项报告结果。失败项保留选择，可单独重试。</p>
+    <p><strong>验证。</strong> 测试相同原图分别用于缩略图、预览、浏览器保存和图库导入。拒绝其他站点的 URL 与重定向。真实检查用公开图像；性能指标是导入相同样本的峰值内存和总耗时。Trunk 基线使用现有 50 MiB 缓冲路由测量同样样本。通过门槛是内存不随批次总下载量线性增长，且请求数不超配置并发。</p>
+  </section>
+  <section class="phase">
+    <h3>PR 5 · 设置界面与发布验收</h3>
+    <p><strong>一个变化。</strong> 将已稳定的网络设置、站点测试、下载组件状态和恢复入口整合到 UI。</p>
+    <p><strong>结果。</strong> 新用户无需编辑配置文件，就能设置代理、执行测试、调整单文件大小上限并处理失败项。</p>
+    <p><strong>验证。</strong> 当前分支包含配置界面、管理员路由及自动化测试。全量测试、类型检查、lint 与构建结果记录在 PR 中。浅色 / 深色和全部六套主题配色的人工视觉验收、实际 Windows 系统代理发现、真实媒体下载样本仍需后续验证。</p>
+  </section>
+
+  <h2>需要原型确定的事项</h2>
+  <ol>
+    <li>Windows Internet Settings 与 PAC 自动解析。</li>
+    <li>带认证代理与 SOCKS5 的安全持久化及 gallery-dl 子进程支持。</li>
+    <li>Danbooru、Gelbooru 和 Pixiv 的元数据输出是否包含直接下载所需 URL、MD5、文件类别和认证信息。逐站点记录已验证版本与失败降级方式。</li>
+    <li>视频上限的默认值和最大值。使用项目预期支持的视频样本测量下载大小、内存、处理能力和磁盘需求后再定。</li>
+  </ol>
+  <p class="evidence">证据来自当前仓库实现及自动化测试。测试覆盖不等于真实站点当前可用性。真实站点、Windows 系统代理/PAC、认证代理、SOCKS5 和视频样本未验证。</p>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>社交账号批量审核交互方案</title>
+<style>
+:root{color-scheme:dark;font:14px/1.5 Inter,"Segoe UI","Microsoft YaHei",sans-serif;background:#000;color:#f5f5f5;--line:#303030;--panel:#101010;--muted:#999;--accent:#8e83ff;--primary:#6458db}
+*{box-sizing:border-box}body{margin:0;background:#000;color:#f5f5f5}main{max-width:1120px;margin:auto;padding:24px 16px 42px}h1{font-size:20px;margin:0 0 5px}h2{font-size:15px;margin:0}p{margin:0;color:var(--muted)}.intro{margin:0 0 20px}.option{padding:16px 0;border-top:1px solid var(--line)}.option-head{display:flex;gap:10px;align-items:baseline;margin-bottom:12px}.option-head span{font-size:12px;color:var(--muted)}.mock{border:1px solid #292929;background:var(--panel);padding:14px}.toolbar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:8px}.grow{flex:1;min-width:150px}.muted,small{color:var(--muted)}small{font-size:12px}.count{color:#c3bdff}.primary,button{font:inherit;color:#eee;border:1px solid #444;background:#1c1c1c;padding:7px 11px;cursor:default}.primary{background:var(--primary);border-color:#776be9;font-weight:650}.soft{background:transparent}.check{accent-color:var(--accent);width:16px;height:16px;vertical-align:middle}.creator{padding:11px 0;border-top:1px solid #252525}.creator:first-of-type{border-top:0}.creator-head{display:flex;gap:9px;align-items:center;margin-bottom:8px}.creator-name{font-weight:650}.account{display:flex;align-items:center;gap:9px;padding:6px 0 6px 26px;color:#ddd}.tag{display:inline-flex;gap:5px;align-items:center;border:1px solid #363636;background:#171717;padding:4px 8px;max-width:100%;overflow-wrap:anywhere}.status{font-size:11px;color:var(--muted)}.add{color:#99d8b2}.remove{color:#e9ab9d}.footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);margin-top:11px;padding-top:12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.cell{border:1px solid #303030;padding:12px}.cell h2{margin-bottom:4px}.compact{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid #292929}.compact:first-of-type{margin-top:8px}.selectbox{width:17px;height:17px;display:grid;place-items:center;border:1px solid #8e83ff;color:#d7d3ff;font-weight:bold}.drag{border:1px dashed #6960a9;background:#171622;padding:7px 10px;color:#c8c2ff}.note{font-size:12px;color:var(--muted);margin-top:7px}.warning{color:#e9c978}.selected-count{color:#c6c0ff}@media(max-width:640px){main{padding:16px 10px 30px}.grid{grid-template-columns:1fr}.option{padding:12px 0}.mock{padding:10px}}
+</style>
+</head>
+<body><main>
+<h1>社交账号变更审核</h1>
+<p class="intro">三种批量选择布局。每个勾选项代表接受对应账号的远端变更，未勾选项保留现有绑定。确认前可以逐项取消，应用时只处理仍勾选的变更。</p>
+
+<section class="option"><div class="option-head"><b>A · 全选后逐项调整</b><span>保留当前创作者列表，顶部提供全选与确认</span></div>
+<div class="mock">
+<div class="toolbar"><span class="grow"><b>待审核账号变更</b> <span class="count">4 位创作者 · 7 项变更</span></span><button>全选变更</button><button class="soft">清空选择</button><button class="primary">确认应用（7）</button></div>
+<div class="creator"><div class="creator-head"><input class="check" type="checkbox" checked><span class="creator-name">闷茶子</span><small>2 项账号变更</small></div>
+<div class="account"><input class="check" type="checkbox" checked><span class="tag">@okahntem</span><span class="status add">新增 · 接受</span></div>
+<div class="account"><input class="check" type="checkbox" checked><span class="tag">pixiv 14320305</span><span class="status remove">来源已移除 · 接受移除</span></div></div>
+<div class="creator"><div class="creator-head"><input class="check" type="checkbox" checked><span class="creator-name">あすはら</span><small>1 项账号变更</small></div><div class="account"><input class="check" type="checkbox"><span class="tag">@asuhara_old</span><span class="status remove">来源已移除 · 保留当前绑定</span></div></div>
+<div class="footer"><span class="grow selected-count">已选 2 项变更</span><span class="muted">未勾选的变更不会应用</span><button class="primary">确认应用（2）</button></div>
+</div></section>
+
+<section class="option"><div class="option-head"><b>B · 按创作者分组</b><span>先用创作者复选框批量选中，再展开调整账号</span></div>
+<div class="mock">
+<div class="toolbar"><span class="grow"><b>社交账号审核</b> <span class="count">4 位创作者待处理</span></span><button>全选创作者</button><button class="soft">清空选择</button></div>
+<div class="grid"><div class="cell"><div class="creator-head"><input class="check" type="checkbox" checked><span class="creator-name">闷茶子</span><small>2 项变更</small></div>
+<div class="compact"><span class="selectbox">✓</span><span class="grow">@okahntem</span><span class="status add">新增</span></div><div class="compact"><span class="selectbox">✓</span><span class="grow">pixiv 14320305</span><span class="status remove">移除</span></div></div>
+<div class="cell"><div class="creator-head"><input class="check" type="checkbox"><span class="creator-name">あすはら</span><small>1 项变更</small></div><div class="compact"><span class="selectbox"></span><span class="grow">@asuhara_old</span><span class="status remove">移除</span></div><div class="note">未选中，将保留现有绑定</div></div></div>
+<div class="footer"><span class="grow selected-count">已选 1 位创作者 · 2 项变更</span><button class="primary">确认应用所选变更（2）</button></div>
+</div></section>
+
+<section class="option"><div class="option-head"><b>C · 拖选账号变更</b><span>延续鼠标拖动交互，复选框仍可单独调整</span></div>
+<div class="mock">
+<div class="toolbar"><span class="grow"><b>社交账号审核</b> <span class="count">4 位创作者 · 7 项变更</span></span><button>全选变更</button><button class="primary">确认应用（7）</button></div>
+<div class="drag">按住左键拖过多个复选框，可批量切换；已关联其他创作者的账号不可选</div>
+<div class="creator"><div class="creator-head"><input class="check" type="checkbox" checked><span class="creator-name">闷茶子</span><small>新增与移除共 2 项</small></div><div class="account"><input class="check" type="checkbox" checked><span class="tag">@okahntem</span><span class="status add">新增</span></div><div class="account"><input class="check" type="checkbox" checked><span class="tag">pixiv 14320305</span><span class="status remove">移除</span></div></div>
+<div class="creator"><div class="creator-head"><input class="check" type="checkbox"><span class="creator-name">あすはら</span><small>已取消 1 项</small></div><div class="account"><input class="check" type="checkbox"><span class="tag">@asuhara_old</span><span class="status remove">来源已移除 · 保留当前绑定</span></div></div>
+<div class="footer"><small class="grow">框选或拖动都只影响账号变更勾选状态</small><button class="primary">确认应用所选变更（2）</button></div>
+</div></section>
+
+<p class="note warning">建议核对删除项的文案：勾选表示接受远端状态，因此账号来源已移除时会解除当前绑定；取消勾选则保留现有绑定。</p>
+</main></body></html>

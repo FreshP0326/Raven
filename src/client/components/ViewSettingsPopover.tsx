@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useOpenPresence, useSlidingIndicator } from "../motion";
 import {
   ArrowDown,
   ArrowUp,
@@ -11,7 +12,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import {
-  SORT_FIELD_OPTIONS,
+  EAGLE_SORT_FIELD_OPTIONS, SORT_FIELD_OPTIONS,
   SUBTITLE_FIELD_OPTIONS,
   type GalleryDisplayPreferences,
   type SortFieldOptionValue,
@@ -28,6 +29,7 @@ const VIEW_MODES: ReadonlyArray<{ value: ViewMode; label: string; Icon: typeof C
 interface ViewSettingsPopoverProps {
   viewMode: ViewMode;
   onViewModeChange: (value: ViewMode) => void;
+  supportsPublication?: boolean;
   sort: GallerySort;
   sortOrder: GallerySortOrder;
   onSortChange: (value: SortFieldOptionValue) => void;
@@ -75,6 +77,7 @@ function ToggleChip({
 export function ViewSettingsPopover({
   viewMode,
   onViewModeChange,
+  supportsPublication,
   sort,
   sortOrder,
   onSortChange,
@@ -96,6 +99,15 @@ export function ViewSettingsPopover({
   const wrapRef = useRef<HTMLDivElement>(null);
   const sortMenuRef = useRef<HTMLDivElement>(null);
   const subtitleMenuRef = useRef<HTMLDivElement>(null);
+  const layoutSegRef = useRef<HTMLDivElement>(null);
+  const orderSegRef = useRef<HTMLDivElement>(null);
+  const qualitySegRef = useRef<HTMLDivElement>(null);
+  const popoverPresence = useOpenPresence(open, 100);
+  const sortMenuPresence = useOpenPresence(open && innerMenu === "sort", 100);
+  const subtitleMenuPresence = useOpenPresence(open && innerMenu === "subtitle" && display.showSubtitle, 100);
+  useSlidingIndicator(layoutSegRef, "button.is-active", `${open}:${viewMode}`);
+  useSlidingIndicator(orderSegRef, "button.is-active", `${open}:${sort}:${sortOrder}`);
+  useSlidingIndicator(qualitySegRef, "button.is-active", `${open}:${display.thumbnailQuality}`);
 
   const normalizedSort: SortFieldOptionValue = sort === "oldest" ? "newest" : sort;
   const activeSortLabel = SORT_FIELD_OPTIONS.find((option) => option.value === normalizedSort)?.label ?? "添加日期";
@@ -166,12 +178,12 @@ export function ViewSettingsPopover({
         <ChevronDown size={13} className="view-trigger-chevron" aria-hidden="true" />
       </button>
 
-      {open && (
-        <div className="view-popover" role="dialog" aria-label="视图设置">
+      {popoverPresence.mounted && (
+        <div className="view-popover" data-presence={popoverPresence.state} inert={popoverPresence.exiting || undefined} role="dialog" aria-label="视图设置">
           <section className="vp-section">
             <div className="vp-section-title">布局与排列</div>
 
-            <div className="vp-layout-segmented" role="radiogroup" aria-label="布局方式">
+            <div className="vp-layout-segmented" ref={layoutSegRef} role="radiogroup" aria-label="布局方式">
               {VIEW_MODES.map(({ value, label, Icon }) => {
                 const active = viewMode === value;
                 return (
@@ -206,9 +218,9 @@ export function ViewSettingsPopover({
                     <span>{activeSortLabel}</span>
                     <ChevronDown size={12} aria-hidden="true" />
                   </button>
-                  {innerMenu === "sort" && (
-                    <div className="vp-select-menu" role="listbox" aria-label="排序字段">
-                      {SORT_FIELD_OPTIONS.map((option) => {
+                  {sortMenuPresence.mounted && (
+                    <div className="vp-select-menu" data-presence={sortMenuPresence.state} inert={sortMenuPresence.exiting || undefined} role="listbox" aria-label="排序字段">
+                      {(supportsPublication ? SORT_FIELD_OPTIONS : EAGLE_SORT_FIELD_OPTIONS).map((option) => {
                         const active = normalizedSort === option.value;
                         return (
                           <button
@@ -231,7 +243,7 @@ export function ViewSettingsPopover({
                   )}
                 </div>
 
-                <div className={`vp-order-segmented${isRandom ? " is-disabled" : ""}`} role="radiogroup" aria-label="排列方向">
+                <div className={`vp-order-segmented${isRandom ? " is-disabled" : ""}`} ref={orderSegRef} role="radiogroup" aria-label="排列方向">
                   <button
                     type="button"
                     role="radio"
@@ -262,7 +274,7 @@ export function ViewSettingsPopover({
 
             <div className="vp-row">
               <span className="vp-row-label">画质</span>
-              <div className="vp-quality-segmented" role="radiogroup" aria-label="缩略图画质">
+              <div className="vp-quality-segmented" ref={qualitySegRef} role="radiogroup" aria-label="缩略图画质">
                 <button
                   type="button"
                   role="radio"
@@ -335,8 +347,8 @@ export function ViewSettingsPopover({
                   <span>{activeSubtitleLabel}</span>
                   <ChevronDown size={12} aria-hidden="true" />
                 </button>
-                {innerMenu === "subtitle" && display.showSubtitle && (
-                  <div className="vp-select-menu" role="listbox" aria-label="简介字段">
+                {subtitleMenuPresence.mounted && (
+                  <div className="vp-select-menu" data-presence={subtitleMenuPresence.state} inert={subtitleMenuPresence.exiting || undefined} role="listbox" aria-label="简介字段">
                     {SUBTITLE_FIELD_OPTIONS.map((option) => {
                       const active = display.subtitleField === option.value;
                       return (

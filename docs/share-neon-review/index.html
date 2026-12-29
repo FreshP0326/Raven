@@ -1,0 +1,915 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raven 右键分享设计评审与实施指导</title>
+<style>
+  :root {
+    --bg: #000000;
+    --surface: #0e0e11;
+    --surface-raised: #16161b;
+    --surface-hover: rgba(255, 255, 255, 0.075);
+    --line: rgba(255, 255, 255, 0.085);
+    --line-strong: rgba(255, 255, 255, 0.16);
+    --text-primary: #ffffff;
+    --text-secondary: #a3a3a3;
+    --text-tertiary: #89898f;
+    --accent: #6ee7b7;
+    --accent-ink: #052e23;
+    --accent-dim: rgba(110, 231, 183, 0.12);
+    --accent-border: rgba(110, 231, 183, 0.32);
+    --danger: #ffaaa1;
+    --danger-dim: rgba(255, 143, 132, 0.12);
+    --danger-border: rgba(255, 143, 132, 0.32);
+    --warn: #f0c15d;
+    --warn-dim: rgba(240, 193, 93, 0.12);
+    --shadow-pop: 0 18px 46px rgba(0, 0, 0, 0.52), 0 2px 6px rgba(255, 255, 255, 0.085);
+    --shadow-dialog: 0 24px 70px rgba(0, 0, 0, 0.58);
+    --font-sans: "MiSans VF", "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text-primary);
+    font: 400 13px/1.55 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  .page {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 28px 24px 64px;
+  }
+  header.doc-head {
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--line-strong);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px 24px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+  }
+  .meta-line {
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+  nav.toc {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 24px;
+  }
+  nav.toc a {
+    color: var(--text-secondary);
+    text-decoration: none;
+    font-size: 12px;
+    padding: 4px 0;
+  }
+  nav.toc a:hover, nav.toc a:focus-visible {
+    color: var(--accent);
+    outline: none;
+  }
+  section {
+    padding: 22px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  section:last-of-type {
+    border-bottom: 0;
+  }
+  h2 {
+    margin: 0 0 14px;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+  h3 {
+    margin: 18px 0 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+  p {
+    margin: 0 0 10px;
+    color: var(--text-primary);
+  }
+  .muted { color: var(--text-secondary); }
+  .accent { color: var(--accent); }
+  .warn { color: var(--warn); }
+  .danger { color: var(--danger); }
+  code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--accent);
+    background: var(--surface-raised);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+  pre {
+    margin: 8px 0 12px;
+    padding: 12px 14px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 10px 0 14px;
+    font-size: 12.5px;
+  }
+  th, td {
+    text-align: left;
+    vertical-align: top;
+    padding: 8px 10px;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  th {
+    background: var(--surface);
+    color: var(--text-secondary);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  td.num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .sev-p0 { color: var(--danger); font-weight: 600; white-space: nowrap; }
+  .sev-p1 { color: var(--warn); font-weight: 600; white-space: nowrap; }
+  .sev-p2 { color: var(--text-secondary); font-weight: 600; white-space: nowrap; }
+  .tag-obs { color: var(--accent); font-weight: 600; }
+  .tag-inf { color: var(--warn); font-weight: 600; }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .block {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 14px 16px;
+  }
+  .block-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    padding-bottom: 8px;
+    margin-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  ul, ol {
+    margin: 6px 0 10px;
+    padding-left: 18px;
+  }
+  li {
+    margin: 4px 0;
+  }
+  figure.mockup {
+    margin: 10px 0 14px;
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  figure.mockup img {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    background: #000;
+  }
+  figcaption {
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--text-secondary);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .swatch {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    border-radius: 2px;
+    border: 1px solid var(--line-strong);
+    vertical-align: -1px;
+    margin-right: 5px;
+  }
+  .kbd {
+    display: inline-block;
+    min-width: 20px;
+    padding: 0 5px;
+    border: 1px solid var(--line-strong);
+    border-radius: 4px;
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    text-align: center;
+  }
+  .menu-spec {
+    width: 232px;
+    padding: 5px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-pop);
+    font-size: 13px;
+  }
+  .menu-spec .scope {
+    margin: 2px 4px 4px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    background: var(--accent-dim);
+    color: var(--accent);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .menu-spec .row {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--text-primary);
+    font-size: 13px;
+    font-weight: 400;
+  }
+  .menu-spec .row.is-active {
+    background: var(--accent-dim);
+    color: var(--accent);
+  }
+  .menu-spec .row.is-danger {
+    color: var(--danger);
+  }
+  .menu-spec .row .label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .menu-spec .row .hint { font-size: 12px; color: var(--text-tertiary); }
+  .menu-spec .row.is-active .hint { color: var(--accent); }
+  .menu-spec hr {
+    border: 0;
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--line);
+  }
+  @media (max-width: 900px) {
+    .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 600px) {
+    .page { padding: 16px 14px 48px; }
+    table { display: block; overflow-x: auto; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="doc-head">
+    <h1>Raven 右键分享设计评审与实施指导</h1>
+    <div class="meta-line">目标视口 1440×900 CSS px · 默认 7 天 / 可选 30 天与永久 · 口令 6 至 128 位 · 默认禁止原图下载 · 仅虚构数据</div>
+  </header>
+
+  <nav class="toc" aria-label="文档导航">
+    <a href="#critique">1. 三稿独立质疑</a>
+    <a href="#solution">2. 优化方案与取舍</a>
+    <a href="#mockup">3. 高保真示例图与核查</a>
+    <a href="#menus">4. 三类真实右键菜单规格</a>
+    <a href="#dialogs">5. 弹窗、一次性结果态与设置页规格</a>
+    <a href="#interaction">6. 交互反馈、异常恢复、焦点与窄屏重排</a>
+    <a href="#acceptance">7. 视觉锚点与验收标准</a>
+  </nav>
+
+  <section id="critique">
+    <h2>1. 三稿独立质疑（按影响排序，区分观察与推测）</h2>
+    <p>对照初稿 <code>docs/share-options.html</code>、原设置页截图以及当前项目源码 <code>ContextMenu.tsx</code>、<code>context-menu.css</code>、<code>MediaMenu.tsx</code>、<code>CreatorRows.tsx</code>、<code>App.tsx</code>、<code>AccessControlCards.tsx</code>、<code>tokens.css</code>，逐稿审校如下。</p>
+
+    <h3>方案 A：居中弹窗</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>影响</th>
+          <th>位置</th>
+          <th>障碍（观察 / 推测）</th>
+          <th>后果</th>
+          <th>修正</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="sev-p0">P0 高</td>
+          <td>A 稿表单区（对象行下方）</td>
+          <td><span class="tag-obs">[观察]</span> 缺少原设置页与需求要求保留的「分享名称」输入字段；对象为单文件时未给出「不暴露父目录」的显式范围承诺。<br><span class="tag-inf">[推测]</span> 用户向不同接收人多次分享同一对象时，设置页列表会出现多条同名记录，无法辨别应撤销哪一条。</td>
+          <td>管理页链接不可区分，易误撤销正在使用的分享或被迫改原文件夹名。</td>
+          <td>在表单首行保留「分享名称」输入，默认预填对象名，允许一步覆盖且不阻塞直接提交；单文件显式声明「仅此文件，不含父目录与其他文件」。</td>
+        </tr>
+        <tr>
+          <td class="sev-p0">P0 高</td>
+          <td>A 稿左侧触发菜单</td>
+          <td><span class="tag-obs">[观察]</span> 菜单仅画 3 行虚构项，使用全绿图标 <code>#71e4be</code> 与实心绿底 <code>#13342d</code>，完全偏离项目真实 <code>232px / #16161b / 32px / #a3a3a3 / #6ee7b7 12%</code> 规范，也未体现文件夹（12项）、单文件（QuickBar+13项）、创作者（13项）的真实分组。<br><span class="tag-inf">[推测]</span> 若按初稿插在菜单前排，会破坏「新建子文件夹 / 预览大图 / 立即同步作品」的高频肌肉记忆。</td>
+          <td>右键视觉割裂，误触率上升。</td>
+          <td>严格沿用 <code>ContextMenu.tsx</code> 与 <code>context-menu.css</code>，保持原 Row 顺序与分隔线，仅在各菜单外发/导出组末尾插入 14px Lucide <code>Share2</code> 入口。</td>
+        </tr>
+        <tr>
+          <td class="sev-p1">P1 中</td>
+          <td>A 稿「访问口令」行</td>
+          <td><span class="tag-obs">[观察]</span> 占位仅写「可选，至少 6 位」，缺失 128 位上限说明、显示/隐藏切换与内联错误位。<br><span class="tag-inf">[推测]</span> 粘贴密码管理器超长口令或输错字符时无法即时核对，且创建后不可回看。</td>
+          <td>发出无法解锁的链接，被迫重置或撤销重建。</td>
+          <td>输入框标明「留空则免口令，6 至 128 位」，右侧配 14px 显隐切换按钮，1 至 5 位或超 128 位失焦与提交时内联报错，并在结果态支持「复制链接与口令」。</td>
+        </tr>
+        <tr>
+          <td class="sev-p1">P1 中</td>
+          <td>A 稿底部按钮与文末「创建成功」块</td>
+          <td><span class="tag-obs">[观察]</span> 未定义点击「创建链接」后是否原地切换为成功态，也无关闭保护；成功块无二维码预览图，失败恢复折叠在 <code>&lt;details&gt;</code> 内。<br><span class="tag-inf">[推测]</span> 若提交后关闭弹窗改为自动消失提示条，一次性链接会永久丢失；剪贴板失败时用户不会主动点开折叠说明。</td>
+          <td>用户丢失唯一可见的完整链接，只能进设置重置。</td>
+          <td>提交成功后在同弹窗原地切换结果态，直接渲染 <code>104×104</code> 二维码与全选只读 URL，禁点遮罩误关，剪贴板失败时自动展开琥珀色内联手动复制恢复。</td>
+        </tr>
+        <tr>
+          <td class="sev-p2">P2 低</td>
+          <td>A 稿有效期选择与标题副标题</td>
+          <td><span class="tag-obs">[观察]</span> 「7 天 / 30 天 / 永久」以全角空格拼排而非等宽分段；「取消」无按钮热区；标题旁附浅灰副标题。</td>
+          <td>键盘焦点与点击热区不清，违背无章节浅灰副标题要求。</td>
+          <td>复用 <code>.ui-segmented</code> 三等分按钮组与标准 32px 次按钮，删除章节副标题。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>方案 B：右键子菜单</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>影响</th>
+          <th>位置</th>
+          <th>障碍（观察 / 推测）</th>
+          <th>后果</th>
+          <th>修正</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="sev-p0">P0 极高</td>
+          <td>B 稿二级浮层 <code>.quick</code> 与真实 <code>ContextMenu.tsx</code></td>
+          <td><span class="tag-obs">[观察]</span> 真实 <code>ContextMenu.tsx</code> 的二级菜单在 <code>onPointerLeave</code> 触发 <code>120ms</code> 关闭，点击普通项会立即 <code>menu.close()</code>，且外部 <code>pointerdown / wheel / scroll</code> 立即销毁整棵菜单树。<br><span class="tag-inf">[推测]</span> 用户斜向滑向「创建并复制链接」时易闪退；更严重的是，若点击后自动关闭且剪贴板写入失败或用户需保存二维码，仅显示一次的完整链接会当场永久丢失。</td>
+          <td>高频闪退与一次性链接永久丢失，构成阻断级故障。</td>
+          <td>子菜单仅作为标准轻量命令分发层；一旦触发「快速创建链接」，立即关闭菜单并在稳定的 <code>440px</code> 结果弹窗中承接一次性链接、二维码与手动复制恢复。</td>
+        </tr>
+        <tr>
+          <td class="sev-p0">P0 高</td>
+          <td>B 稿主按钮「创建并复制链接」</td>
+          <td><span class="tag-obs">[观察]</span> 点击即持久化建链，跳过分享名称、口令与已有链接提示，也没有即时撤销。<br><span class="tag-inf">[推测]</span> 误点或重复点击会在后台静默生成多条不可回看 URL 的孤儿链接，增大私密素材误暴露风险。</td>
+          <td>安全边界模糊、垃圾链接堆积、无法当场反悔。</td>
+          <td>快捷创建落到结果弹窗后提供一步「撤销」反悔按钮；子菜单末尾显示「管理已有链接」与当前已有条数提示，阻止重复创建。</td>
+        </tr>
+        <tr>
+          <td class="sev-p0">P0 高</td>
+          <td>B 稿 <code>.quick</code> 卡片容器</td>
+          <td><span class="tag-obs">[观察]</span> 在右键子菜单内塞入 <code>#19191e</code> 卡片块、大段灰色说明和满宽薄荷绿实心按钮，与项目现有 <code>.ctx-panel</code>（<code>232px / padding 5 / 32px 行高</code>）体系冲突。</td>
+          <td>右键交互视觉异化，像拼接的外部插件。</td>
+          <td>子菜单 100% 沿用 <code>.ctx-panel</code> 与 <code>.ctx-row</code>（顶部复用 <code>.ctx-count</code> 范围条 + 标准 32px 行 + 分隔线），彻底去除菜单内卡片与实心大按钮。</td>
+        </tr>
+        <tr>
+          <td class="sev-p1">P1 中</td>
+          <td>B 稿末行「自定义有效期、口令和下载权限 ›」</td>
+          <td><span class="tag-obs">[观察]</span> 使用子菜单箭头 <code>›</code> 指向弹窗动作，文案长达 16 字在 <code>232px</code> 菜单内必然截断。<br><span class="tag-inf">[推测]</span> 用户会误以为要展开第三级菜单，实际弹出弹窗破坏预期，且窄视口极易裁切。</td>
+          <td>操作预期错乱、长文案截断。</td>
+          <td>精简为「自定义分享…」，严格遵守 Raven 惯例：<code>›</code> 仅用于级联子菜单，中文省略号 <code>…</code> 用于打开弹窗。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>方案 C：右侧面板</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>影响</th>
+          <th>位置</th>
+          <th>障碍（观察 / 推测）</th>
+          <th>后果</th>
+          <th>修正</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="sev-p0">P0 高</td>
+          <td>C 稿右侧常驻面板 <code>.side</code></td>
+          <td><span class="tag-obs">[观察]</span> Raven 已有左侧 <code>248px</code> 导航栏与右侧按 <code>I</code> 呼出的 Inspector 信息/标签栏（<code>inspector.css</code>）；C 稿再引入带 <code>2px</code> 绿边的分享侧栏。<br><span class="tag-inf">[推测]</span> 在 <code>1440×900</code> 下推挤画布会触发网格重排闪烁，同时打开标签编辑与分享会产生右栏互斥覆盖，窄屏直接遮蔽全画布。</td>
+          <td>打断浏览与整理上下文，布局抖动，窄屏不可用。</td>
+          <td>弃用右侧分享面板；采用不触发画布重排的浮动级联子菜单与居中聚焦弹窗。</td>
+        </tr>
+        <tr>
+          <td class="sev-p0">P0 高</td>
+          <td>C 稿底部「已有链接 · 1 / 查看详情」</td>
+          <td><span class="tag-obs">[观察]</span> 在库内创建容器里混入链接管理区块，却只提供模糊的「查看详情」，无预览、重置、撤销；与「设置仅管理链接」职责冲突。<br><span class="tag-inf">[推测]</span> 用户点「查看详情」看不到已隐藏的 URL，仍需跳去设置页，形成双入口分裂。</td>
+          <td>两套管理界面割裂，增加状态同步成本与认知负担。</td>
+          <td>库内绝不嵌入链接管理列表，仅在分享子菜单末尾以「管理已有链接」加计数提示直达 <code>设置 / 安全与分享 / 分享链接</code>。</td>
+        </tr>
+        <tr>
+          <td class="sev-p1">P1 中</td>
+          <td>C 稿中部 <code>footer</code></td>
+          <td><span class="tag-obs">[观察]</span> 「创建链接」位于表单与「已有链接」之间，无「取消」按钮，仅靠右上角 <code>×</code> 关闭，且同样缺失「分享名称」与结果态。</td>
+          <td>表单起止边界模糊，易误认为更改有效期会修改下方已有链接。</td>
+          <td>将新建与结果态统一收敛至有明确页脚动作的居中弹窗。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>初稿共享区与原设置页截图问题</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>影响</th>
+          <th>位置</th>
+          <th>障碍（观察 / 推测）</th>
+          <th>后果</th>
+          <th>修正</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="sev-p0">P0 高</td>
+          <td>原设置截图「新建分享链接」卡片</td>
+          <td><span class="tag-obs">[观察]</span> 原设置页仍包含完整的「新建分享链接」表单且仅支持选文件夹，顶部带绿色圆点胶囊「自动保存」。</td>
+          <td>违背「右键创建、设置仅管理」目标与无装饰胶囊约束。</td>
+          <td>删除设置页「新建分享链接」表单与装饰性状态胶囊，仅保留纯链接管理列表与一行空态指引。</td>
+        </tr>
+        <tr>
+          <td class="sev-p0">P0 高</td>
+          <td>初稿「设置 / 分享链接」行</td>
+          <td><span class="tag-obs">[观察]</span> 未标示对象类型（文件夹 / 单文件 / 创作者），未显示口令保护状态，也无法修改名称；操作全部用纯文本横排。</td>
+          <td>三类对象混排后无法核对分享边界（尤其单文件是否隔离父目录）。</td>
+          <td>每行以类型图标（<code>Folder</code> / <code>Image</code> / <code>User</code>）+ 可改名标题 + 明确范围摘要（单文件标「仅单文件，不含父目录」）+ 对齐操作列（原图开关、预览、重置、撤销）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="solution">
+    <h2>2. 优化方案与设计取舍</h2>
+    <p>最终方案：<strong>「真实右键级联分享子菜单（快捷与自定义分流）+ 440px 聚焦弹窗（自定义表单 / 原地切换一次性结果态）+ 设置页纯管理列表」</strong>。</p>
+
+    <div class="grid-3">
+      <div class="block">
+        <div class="block-title">路径一：百度网盘式快速创建（2 步）</div>
+        <ol>
+          <li>库内右键文件夹 / 单文件 / 创作者，悬停或按 <span class="kbd">→</span> 展开 <code>分享 ›</code> 子菜单。</li>
+          <li>核对顶部范围条（如 <code>仅此文件 · 不含父目录</code>），点 <code>快速创建链接</code>（<code>7天·禁原图</code>）。</li>
+          <li>菜单关闭，立即创建默认链接并尝试自动复制，同时弹出 <code>440px</code> 结果弹窗展示一次性完整链接、<code>104×104</code> 二维码、保存二维码、失败手动复制恢复与即时「撤销」。</li>
+        </ol>
+      </div>
+      <div class="block">
+        <div class="block-title">路径二：自定义参数创建（3 步）</div>
+        <ol>
+          <li>在 <code>分享 ›</code> 子菜单点 <code>自定义分享…</code>。</li>
+          <li>弹出 <code>440px</code> 居中弹窗：预填分享名称、3 等分有效期（默认 <code>7 天</code> / <code>30 天</code> / <code>永久</code>）、可选口令（<code>6 至 128 位</code>，带显隐切换）、允许下载原图开关（默认关）。</li>
+          <li>点「创建链接」后，<strong>原地切换</strong>为同一套一次性结果态；若设置了口令，额外提供「复制链接和口令」。</li>
+        </ol>
+      </div>
+      <div class="block">
+        <div class="block-title">路径三：设置页纯管理</div>
+        <ol>
+          <li>通过子菜单 <code>管理已有链接</code>（带当前对象有效条数提示）或设置入口直达 <code>设置 / 安全与分享 / 分享链接</code>。</li>
+          <li>设置页无新建表单，仅按对象类型图标、名称（支持行内改名）、范围边界、口令/到期/访问计数展示列表。</li>
+          <li>每行提供 <code>原图下载</code> 开关、<code>预览</code>（单文件预览禁止出现父目录路径与目录树）、<code>重置</code>（弹出同款一次性新链接+二维码框）、<code>撤销</code>。</li>
+        </ol>
+      </div>
+    </div>
+
+    <h3>核心取舍说明</h3>
+    <ul>
+      <li><strong>为什么不选纯方案 A（点「分享…」直接弹窗）</strong>：用户明确希望像百度网盘一样高频快捷分享；当 80% 场景都采用默认权限（7 天、免口令、禁原图）时，级联子菜单把高频动作压缩到悬停后一次点击，同时把完整配置保留在「自定义分享…」。</li>
+      <li><strong>为什么重写方案 B 的子菜单结构</strong>：源码 <code>ContextMenu.tsx</code> 的 <code>120ms</code> 离开销毁与键盘拦截决定了子菜单不能承载输入表单或一次性链接结果。将子菜单彻底收敛为 100% 原生 <code>232px</code> 行式菜单，把一次性链接和二维码交给稳定弹窗，既保住速度又彻底杜绝丢链接。</li>
+      <li><strong>为什么否决方案 C（右侧面板）</strong>：避免与 Raven 既有右侧 Inspector 冲突及画布重排，同时坚守「库内仅创建、设置仅管理」的单一职责边界。</li>
+      <li><strong>为什么「快速创建链接」仍弹出结果窗而非底部 Toast</strong>：因为完整链接仅显示一次且需保留「保存二维码」「手动复制恢复」与防误建「撤销」。固定不自动消失的轻量结果窗是唯一能同时满足四项硬约束的容器。</li>
+    </ul>
+  </section>
+
+  <section id="mockup">
+    <h2>3. 高保真界面示例图与审校记录</h2>
+    <figure class="mockup">
+      <img src="raven-share-context-menu-16x9.jpg" alt="Raven 库内右键单文件并展开分享级联子菜单高保真界面示例">
+      <figcaption>
+        <span>生成工具：<code>invoke_subagent(image-generator)</code> → <code>generate_image</code>（Nano Banana / <code>gemini-nano-banana-3</code>）</span>
+        <span>实际像素：<code>1344×756</code>（16:9，最接近 1440×900 16:10 的支持比例，未拉伸）</span>
+      </figcaption>
+    </figure>
+
+    <div class="grid-2">
+      <div class="block">
+        <div class="block-title">逐项视觉检查结论</div>
+        <ul>
+          <li><strong>结构与控件完整性（0 缺失）</strong>：完整呈现单视口正视满幅库内真实状态；无设备模型、透视、标注或已关闭菜单拼贴；13 条命令及顶部快捷操作区、4 条分隔线、QuickBar（星级+心形）、<code>分享 ›</code> 悬停薄荷绿态与级联子菜单 4 要素均完整。</li>
+          <li><strong>误字核查（3 处小字号笔画瑕疵）</strong>：
+            <br>1. 次工具栏下拉按钮 <code>全部评分</code> 中「评」字笔画偏失真；
+            <br>2. 分享子菜单首行 <code>快速创建链接</code> 中「速」字偏似「达」；
+            <br>3. 首行右侧提示 <code>7天·禁原图</code> 中「禁」「图」笔画偏软。</li>
+          <li><strong>布局与图标偏差（4 处）</strong>：
+            <br>1. 主右键菜单左缘落在第二列卡片上，距高亮目标 <code>海边的风.png</code> 右缘偏右约 140px，真实实现应锚定在右键点击坐标（目标卡片内部或右缘）；
+            <br>2. 二级子菜单顶缘高于 <code>分享 ›</code> 约 28px，真实代码遵循 <code>top = parent.top - 6px</code>（仅触底时上推）；
+            <br>3. 子菜单末行 <code>管理已有链接</code> 复用了滑块图标，真实实现应改用 Lucide <code>Settings2</code>（14px）与 <code>SlidersHorizontal</code> 区分；
+            <br>4. 菜单省略号渲染为 ASCII <code>...</code>，真实文案统一使用中文省略号 <code>…</code>（U+2026）。</li>
+          <li><strong>二次修图状态</strong>：已针对上述细微瑕疵发起 1 次定向修图请求，服务端返回 <code>HTTP 503 (No capacity available for model gemini-nano-banana-3)</code>。鉴于无关键结构错误、控件 0 缺失，按规范不降级替代出图，直接交付 v1 并以下方 <code>1440×900 CSS px</code> 规格作为精确实现依据。</li>
+        </ul>
+      </div>
+      <div class="block">
+        <div class="block-title">实际使用的生成提示词（核心摘要，完整版见返回正文）</div>
+        <pre>Flat orthographic 16:9 dark-mode desktop UI screenshot of Raven media manager (target 1440x900 CSS px, closest supported ratio without stretching). Pure black #000000 canvas, #0e0e11 248px left sidebar (文件夹/创作者 switch, folder tree with 夏日速写 42 selected in #6ee7b7/12%), 50px+40px topbars, 4x2 fictional watercolor card grid. Card "海边的风.png" has 2px solid #6ee7b7 outline. Open solid #16161b 232px right-click menu (no glass blur, 5px padding, 10px radius, 32px rows, 13px regular #ffffff, 14px #a3a3a3 Lucide icons) preserving exact Raven admin single-item row order and dividers, with "分享 ›" active in rgba(110,231,183,0.12) and #6ee7b7. Cascaded 232px solid #16161b Share submenu 9px to its right: top scope strip "仅此文件 · 不含父目录", rows "快速创建链接" (hint "7天·禁原图"), "自定义分享…", divider, "管理已有链接" (hint "1 条"). Zero bezels, perspective, annotations, pills, or collage.</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="menus">
+    <h2>4. 1440×900 视口实施规格：库内真实右键菜单与三类入口</h2>
+    <p>以下所有数值均以目标视口 <code>1440×900 CSS px</code> 为基准，严格继承 <code>src/client/components/context-menu.css</code> 与 <code>src/client/styles/tokens.css</code>。库内主画布与侧栏调用 <code>ContextMenu</code> 时 <code>glass=false</code>，<strong>禁止添加毛玻璃</strong>；仅在大图灯箱等既有 <code>glass=true</code> 环境中沿用 <code>.ctx-glass</code>。</p>
+
+    <h3>4.1 面板与行级视觉规格</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>元素</th>
+          <th>尺寸与间距（CSS px）</th>
+          <th>字体与字重</th>
+          <th>颜色与边框</th>
+          <th>图标与特殊规则</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>主菜单 &amp; 分享子菜单容器 <code>.ctx-panel</code></td>
+          <td class="num">width: 232px<br>padding: 5px<br>radius: 10px<br>max-height: 888px</td>
+          <td class="num">13px / 400</td>
+          <td><span class="swatch" style="background:#16161b"></span>背景 <code>#16161b</code><br>边框 <code>1px solid rgba(255,255,255,0.085)</code><br>阴影 <code>0 18px 46px rgba(0,0,0,0.52), 0 2px 6px rgba(255,255,255,0.085)</code></td>
+          <td>子菜单偏移：<code>left = parent.right + 9px</code>，<code>top = parent.top - 6px</code>，右/下溢出按 <code>ContextMenu.tsx</code> 翻转并保留 <code>6px</code> 视口边距。</td>
+        </tr>
+        <tr>
+          <td>普通菜单行 <code>.ctx-row</code></td>
+          <td class="num">height: 32px<br>padding: 0 10px<br>gap: 9px<br>radius: 6px</td>
+          <td class="num">主文 13px / 400<br>右提示 12px / 400</td>
+          <td>主文 <span class="swatch" style="background:#ffffff"></span><code>#ffffff</code><br>右提示 <span class="swatch" style="background:#89898f"></span><code>#89898f</code></td>
+          <td>Lucide <code>14px</code>，默认 <span class="swatch" style="background:#a3a3a3"></span><code>#a3a3a3</code>；有子菜单时右侧 <code>ChevronRight 13px</code>。</td>
+        </tr>
+        <tr>
+          <td>悬停 / 键盘焦点 / 子菜单展开态</td>
+          <td class="num">同上（无位移）</td>
+          <td class="num">13px / 400</td>
+          <td>底色 <span class="swatch" style="background:rgba(110,231,183,0.12)"></span><code>rgba(110,231,183,0.12)</code><br>文字与图标 <span class="swatch" style="background:#6ee7b7"></span><code>#6ee7b7</code></td>
+          <td><code>:hover</code>、<code>:focus-visible</code>、<code>[data-active="true"]</code> 完全同色底，无额外发光或外框。</td>
+        </tr>
+        <tr>
+          <td>分隔线 <code>hr</code></td>
+          <td class="num">height: 1px<br>margin: 4px 6px</td>
+          <td class="num">无</td>
+          <td><code>rgba(255,255,255,0.085)</code></td>
+          <td>保持既有分组边界不变。</td>
+        </tr>
+        <tr>
+          <td>子菜单顶部范围条 <code>.ctx-count</code></td>
+          <td class="num">min-height: 26px<br>padding: 4px 9px<br>margin: 2px 4px 4px<br>radius: 6px</td>
+          <td class="num">12px / 500</td>
+          <td>底色 <code>rgba(110,231,183,0.12)</code><br>文字 <code>#6ee7b7</code></td>
+          <td>非按钮只读锚点，无装饰胶囊圆角（固定 <code>6px</code>），单行截断。</td>
+        </tr>
+        <tr>
+          <td>右键目标高亮 <code>.ctx-target</code></td>
+          <td class="num">outline: 2px<br>outline-offset: -2px</td>
+          <td class="num">继承目标</td>
+          <td>轮廓 <code>#6ee7b7</code><br>底色 <code>rgba(110,231,183,0.12)</code></td>
+          <td>单文件卡片、文件夹行、创作者行右键打开期间持续高亮。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>4.2 三类对象精确 Row 顺序与分享插入位（仅管理员且非回收站显示）</h3>
+    <div class="grid-3">
+      <div class="block">
+        <div class="block-title">单文件（App.tsx 4501+ / MediaRows）</div>
+        <ol>
+          <li><code>QuickBar</code>（5星 + 收藏心形）</li>
+          <li class="muted">分隔线</li>
+          <li>编辑笔记…（仅 txt）/ 预览大图 / 并排对比… / 查看相似图片</li>
+          <li class="muted">分隔线</li>
+          <li>编辑信息 / 标签… / 快速分类… / 移动到文件夹… / 添加到其他素材库… / 加入选择</li>
+          <li class="muted">分隔线</li>
+          <li>复制 › / 打开来源网页 / 下载原图 / <strong class="accent">分享 ›（Share2 14px，仅 !multi）</strong></li>
+          <li class="muted">分隔线</li>
+          <li class="danger">移入回收站…（Del）</li>
+        </ol>
+        <p class="muted">子菜单范围条：<code>仅此文件 · 不含父目录</code></p>
+      </div>
+      <div class="block">
+        <div class="block-title">文件夹（App.tsx 4435+）</div>
+        <ol>
+          <li>新建子文件夹（Shift+N）/ 导入素材到此文件夹…</li>
+          <li class="muted">分隔线</li>
+          <li>重命名（F2）/ 更改图标与颜色 › / 移动到文件夹… / 添加到其他素材库…</li>
+          <li class="muted">分隔线</li>
+          <li>检查相似图片 / 展开或折叠所有子文件夹 / 复制文件夹路径 / 导出文件夹… / <strong class="accent">分享 ›（Share2 14px）</strong></li>
+          <li class="muted">分隔线</li>
+          <li class="danger">删除文件夹…</li>
+        </ol>
+        <p class="muted">子菜单范围条：<code>此文件夹及子文件夹</code></p>
+      </div>
+      <div class="block">
+        <div class="block-title">创作者（CreatorRows.tsx，!group &amp;&amp; !topic）</div>
+        <ol>
+          <li>同步控制行 / 同步头像与资料 / 订阅或取消订阅</li>
+          <li class="muted">分隔线</li>
+          <li>收藏或取消收藏 / 全部标为已读 / 添加到分组 ›</li>
+          <li class="muted">分隔线</li>
+          <li>编辑创作者信息… / 打开主页 / 复制名称 / <strong class="accent">分享 ›（Share2 14px）</strong></li>
+          <li class="muted">分隔线</li>
+          <li>检查相似图片 / 合并到其他创作者…</li>
+          <li class="muted">分隔线</li>
+          <li class="danger">删除创作者…</li>
+        </ol>
+        <p class="muted">子菜单范围条：<code>本库内该创作者作品</code></p>
+      </div>
+    </div>
+
+    <h3>4.3 分享级联子菜单结构示意（宽 232px，高 147px）</h3>
+    <div style="display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start;">
+      <div class="menu-spec" aria-label="分享子菜单静态结构对照">
+        <div class="scope">仅此文件 · 不含父目录</div>
+        <div class="row"><span class="muted">Link2</span><span class="label">快速创建链接</span><span class="hint">7天·禁原图</span></div>
+        <div class="row"><span class="muted">Sliders</span><span class="label">自定义分享…</span></div>
+        <hr>
+        <div class="row"><span class="muted">Settings2</span><span class="label">管理已有链接</span><span class="hint">1 条</span></div>
+      </div>
+      <div style="flex:1;min-width:280px;">
+        <ul>
+          <li><strong>快速创建链接</strong>：Lucide <code>Link2</code> 14px，右侧 12px <code>#89898f</code> 提示 <code>7天·禁原图</code>；点击立即调用创建接口并弹出结果弹窗。</li>
+          <li><strong>自定义分享…</strong>：Lucide <code>SlidersHorizontal</code> 14px；点击关闭菜单并打开 <code>440px</code> 自定义分享弹窗。</li>
+          <li><strong>管理已有链接</strong>：Lucide <code>Settings2</code> 14px；若当前对象存在有效链接，右侧 <code>#89898f</code> 显示 <code>N 条</code>（为 0 时不显示数字）；点击直达 <code>设置 / 安全与分享 / 分享链接</code> 并定位该对象。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="dialogs">
+    <h2>5. 1440×900 视口实施规格：自定义弹窗、一次性结果态与设置页</h2>
+
+    <h3>5.1 自定义分享弹窗（居中，440px 宽）</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>区域</th>
+          <th>尺寸与对齐（CSS px）</th>
+          <th>排版与颜色</th>
+          <th>控件与交互细节</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>遮罩与窗口壳体</td>
+          <td class="num">scrim: 1440×900<br>dialog: width 440px<br>max-height: 760px<br>radius: 12px</td>
+          <td>遮罩 <code>rgba(0,0,0,0.72)</code><br>壳体 <code>#0e0e11</code>，边框 <code>1px solid rgba(255,255,255,0.16)</code><br>阴影 <code>0 24px 70px rgba(0,0,0,0.58)</code></td>
+          <td>水平垂直居中于 <code>1440×900</code>，入场仅一次 <code>140ms ease-out</code> 过渡，无持续动画。</td>
+        </tr>
+        <tr>
+          <td>标题栏</td>
+          <td class="num">height: 48px<br>padding: 0 12px 0 18px<br>border-bottom: 1px</td>
+          <td><code>15px / 600 / #ffffff</code></td>
+          <td>左：<code>分享文件</code> / <code>分享文件夹</code> / <code>分享创作者</code>；右：<code>32×32</code> 图标按钮 Lucide <code>X</code> 16px。无浅灰副标题。</td>
+        </tr>
+        <tr>
+          <td>对象范围锚点行</td>
+          <td class="num">padding: 10px 12px<br>margin: 14px 18px 0<br>radius: 8px</td>
+          <td>背景 <code>#16161b</code>，边框 <code>1px solid rgba(255,255,255,0.085)</code><br>名称 <code>13px / 600 / #ffffff</code><br>边界说明 <code>12px / 400 / #a3a3a3</code></td>
+          <td>左侧 16px Lucide 图标（<code>Image</code> / <code>Folder</code> / <code>User</code>，<code>#6ee7b7</code>）。单文件强制声明：<code>仅此文件，不会暴露父目录或其他文件</code>（不展示父目录路径）。若已有生效链接，右侧附纯文本跳转链接 <code>已有 N 条</code>。</td>
+        </tr>
+        <tr>
+          <td>表单区（纵向间距 14px，左右内边距 18px）</td>
+          <td class="num">padding: 14px 18px 16px<br>field-gap: 14px<br>label-gap: 6px<br>input-height: 36px</td>
+          <td>标签 <code>12px / 500 / #a3a3a3</code><br>输入值 <code>13px / 400 / #ffffff</code><br>占位 <code>#89898f</code></td>
+          <td>
+            1. <strong>分享名称</strong>：必填，<code>maxLength=80</code>，默认预填对象名，背景 <code>#000000</code>，聚焦框 <code>#6ee7b7</code> + <code>2px rgba(110,231,183,0.12)</code>。<br>
+            2. <strong>有效期</strong>：3 等分 <code>.ui-segmented</code>（高 <code>36px</code>，内边距 <code>3px</code>，radius <code>8px</code>），选项 <code>7 天</code>（默认选中，<code>#6ee7b7</code> 底 + <code>#052e23</code> 字 <code>600</code>）、<code>30 天</code>、<code>永久</code>。<br>
+            3. <strong>访问口令</strong>：<code>type="password"</code>，<code>minLength=6</code>，<code>maxLength=128</code>，占位 <code>留空则免口令，6 至 128 位</code>，右侧内嵌 <code>28×28</code> 按钮切换 <code>Eye / EyeOff</code> 14px，实时长度计数仅在输入 1 至 5 位或达到 128 位时显现。<br>
+            4. <strong>允许下载原图</strong>：单行左右对齐，高 <code>32px</code>，左 <code>13px / 400 / #ffffff</code>，右 <code>38×22</code> <code>.settings-switch</code>，默认关闭。
+          </td>
+        </tr>
+        <tr>
+          <td>底部操作栏</td>
+          <td class="num">height: 56px<br>padding: 0 18px<br>gap: 8px<br>border-top: 1px</td>
+          <td>次按钮 <code>12.5px / 500 / #ffffff</code><br>主按钮 <code>12.5px / 600 / #052e23</code></td>
+          <td>右对齐：<code>取消</code>（高 <code>34px</code>，<code>#16161b</code>）+ <code>创建链接</code>（高 <code>34px</code>，<code>#6ee7b7</code>，Lucide <code>Link2</code> 14px）。提交中禁用并改为 <code>创建中…</code>。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>5.2 一次性创建成功态（同弹窗原地切换 / 快速创建直出，440px 宽）</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>区域</th>
+          <th>尺寸与对齐（CSS px）</th>
+          <th>排版与颜色</th>
+          <th>控件与安全规则</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>标题栏</td>
+          <td class="num">height: 48px<br>padding: 0 12px 0 18px</td>
+          <td><code>15px / 600 / #ffffff</code>，图标 <code>CheckCircle2 16px #6ee7b7</code></td>
+          <td>标题 <code>分享链接已创建</code>；禁止点击外部遮罩直接关闭，必须点「完成」或 <code>×</code> / <code>Esc</code>。</td>
+        </tr>
+        <tr>
+          <td>名称与范围摘要</td>
+          <td class="num">padding: 14px 18px 0<br>gap: 4px</td>
+          <td>名称 <code>14px / 600 / #ffffff</code><br>摘要 <code>12px / 400 / #a3a3a3</code></td>
+          <td>展示分享名称（支持点右侧 14px <code>Pencil</code> 就地改名并 <code>PATCH</code> 保存）；下方一行摘要：<code>仅此文件（不含父目录）· 7 天有效 · 免口令 · 禁止原图下载</code>。</td>
+        </tr>
+        <tr>
+          <td>二维码 + 完整链接区</td>
+          <td class="num">padding: 14px 18px<br>gap: 14px<br>QR: 104×104px（白底 8px 静区）</td>
+          <td>URL 输入框等宽 <code>12px / 400 / #ffffff</code>，背景 <code>#000000</code>，高 <code>34px</code><br>警示条 <code>12px / 500 / #f0c15d</code></td>
+          <td>左：<code>104×104</code> 实时可扫二维码；右：只读完整 URL 输入框（点击自动全选 <code>user-select: all</code>）+ 按钮行 <code>复制链接</code>（自动复制成功后切为 <code>已复制</code> 2 秒，若设口令则附 <code>复制链接与口令</code>）+ <code>保存二维码</code>（导出 512px PNG）。下方固定琥珀色提示：<code>AlertTriangle 13px</code> + <code>完整链接仅显示一次，关闭前请复制或保存二维码</code>。</td>
+        </tr>
+        <tr>
+          <td>剪贴板失败恢复条（按需自动展开）</td>
+          <td class="num">margin: 0 18px 12px<br>padding: 9px 11px<br>radius: 8px</td>
+          <td>背景 <code>rgba(240,193,93,0.12)</code><br>边框 <code>1px solid rgba(240,193,93,0.32)</code><br>文字 <code>12px / 400 / #f0c15d</code></td>
+          <td>自动/手动复制抛错时立即显示，并自动 <code>focus() + select()</code> 链接输入框：<code>复制失败，已自动全选上方链接，请按 Ctrl+C 手动复制，无需重新创建。</code></td>
+        </tr>
+        <tr>
+          <td>底部操作栏</td>
+          <td class="num">height: 54px<br>padding: 0 18px<br>border-top: 1px</td>
+          <td>左危险文本按钮 <code>#ffaaa1</code><br>右主完成按钮 <code>#6ee7b7</code> / <code>#052e23</code></td>
+          <td>左：<code>撤销此链接</code>（方便快速创建误点后 1 步反悔）；右：<code>管理所有链接</code>（幽灵按钮）+ <code>完成</code>（高 <code>34px</code>）。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>5.3 设置页纯管理视图（<code>设置 / 安全与分享 / 分享链接</code>）</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>区域</th>
+          <th>尺寸与对齐（CSS px）</th>
+          <th>排版与颜色</th>
+          <th>控件与变更要点</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>顶栏与分区切换</td>
+          <td class="num">沿用 SettingsModal 1040×760<br>内容列 max-width: 720px</td>
+          <td>面包屑 <code>14px</code>，移除原绿色「自动保存」圆点胶囊</td>
+          <td>保留 <code>口令与设备 | 访客权限 | 分享链接</code> 三段切换；彻底移除原「新建分享链接」表单卡片。</td>
+        </tr>
+        <tr>
+          <td>重置成功一次性结果条</td>
+          <td class="num">margin-bottom: 14px<br>padding: 14px 16px<br>radius: 10px</td>
+          <td>背景 <code>rgba(110,231,183,0.08)</code><br>边框 <code>1px solid rgba(110,231,183,0.32)</code></td>
+          <td>仅在点击「重置」生成新令牌后显现，结构与 5.2 完全一致（<code>104×104</code> 二维码 + 只读全选 URL + 复制 + 保存二维码 + 失败手动复制恢复 + 仅显示一次警告）。</td>
+        </tr>
+        <tr>
+          <td>链接管理表头与筛选</td>
+          <td class="num">height: 44px<br>padding: 0 16px<br>border-bottom: 1px</td>
+          <td>标题 <code>14px / 600 / #ffffff</code><br>计数 <code>12px / #89898f</code></td>
+          <td>左：<code>分享链接</code> + 生效条数（纯数字文本，无胶囊）；右：轻量类型筛选下拉（全部 / 文件夹 / 单文件 / 创作者）。无浅灰说明副标题。</td>
+        </tr>
+        <tr>
+          <td>单条链接行</td>
+          <td class="num">min-height: 64px<br>padding: 12px 16px<br>gap: 12px<br>border-top: 1px</td>
+          <td>名称 <code>14px / 600 / #ffffff</code><br>状态文字 <code>12px / 500</code>（生效 <code>#6ee7b7</code> / 过期 <code>#f0c15d</code> / 已撤销 <code>#89898f</code> / 目标缺失 <code>#ffaaa1</code>）<br>元数据 <code>12px / #a3a3a3</code></td>
+          <td>
+            左列：类型图标（<code>Folder</code> / <code>Image</code> / <code>User</code> 15px <code>#a3a3a3</code>）+ 分享名称（双击或点 13px <code>Pencil</code> 内联改名）+ 纯文字状态标（去胶囊，改 <code>· 生效中</code>）。第二行元数据：<code>单文件（不含父目录）· 已设口令 · 访问 3 次 · 剩余 6 天</code>。<br>
+            右列（不折行对齐，gap <code>8px</code>）：<code>原图</code> 紧凑开关（<code>32×18</code>，默认关）+ <code>预览</code>（高 <code>30px</code>，<code>Eye 13px</code>）+ <code>重置</code>（高 <code>30px</code>，<code>RefreshCw 13px</code>）+ <code>撤销</code>（高 <code>30px</code>，<code>Trash2 13px</code>，<code>#ffaaa1</code>）。已撤销行隐藏原图开关与重置/撤销。
+          </td>
+        </tr>
+        <tr>
+          <td>空态</td>
+          <td class="num">min-height: 72px<br>padding: 20px 16px</td>
+          <td><code>13px / 400 / #a3a3a3</code></td>
+          <td>单行纯文案：<code>暂无分享链接。在素材库右键文件夹、单文件或创作者选择「分享」即可创建。</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="interaction">
+    <h2>6. 交互反馈、异常恢复、焦点顺序与窄屏重排</h2>
+
+    <div class="grid-2">
+      <div class="block">
+        <div class="block-title">交互反馈矩阵</div>
+        <ul>
+          <li><strong>快速创建中</strong>：菜单关闭，在窗口居中立即显示带静态骨架/文字 <code>正在创建分享链接…</code> 的 <code>440px</code> 容器（无持续跳动动画），成功后直接渲染完整结果。</li>
+          <li><strong>自动复制成功</strong>：结果窗「复制链接」按钮切为 <code>Check 13px + 已复制</code> 持续 <code>2000ms</code>，<code>aria-live="polite"</code> 播报「已复制分享链接」。</li>
+          <li><strong>原图开关即时切换</strong>：设置页行内切换后先禁用该行开关防连点，成功后在行尾/表头状态区提示 <code>已更新原图下载权限</code>（允许下载为新会话生效）。</li>
+          <li><strong>重置与撤销确认</strong>：重置与撤销为不可逆破坏性操作，保留内联/轻量确认（重置说明「旧链接与现有访问会话将立即失效」；撤销说明「访问者将立即失去访问权限」）。</li>
+          <li><strong>单文件访客预览</strong>：点击「预览」打开 <code>GuestPreviewModal</code>，单文件模式隐藏文件夹树与父目录面包屑，顶栏仅展示 <code>单文件 · 仅此文件，不含父目录</code> 与当前单张作品卡片。</li>
+        </ul>
+      </div>
+      <div class="block">
+        <div class="block-title">异常恢复策略</div>
+        <ul>
+          <li><strong>剪贴板权限被拒 / 非 HTTPS 上下文</strong>：不静默吞错、不要求重建；立即展示琥珀色内联恢复条，自动聚焦并全选只读链接输入框，支持 <span class="kbd">Ctrl+C</span> 手动复制与「保存二维码」双通道兜底。</li>
+          <li><strong>口令长度校验失败</strong>：输入 1 至 5 位或超过 128 位时，输入框边框切 <code>#ffaaa1</code>，下方内联 <code>role="alert"</code> 提示 <code>口令需为 6 至 128 位，留空则免口令</code>，禁止提交并保持已填内容不清空。</li>
+          <li><strong>创建接口超时 / 5xx / 断网</strong>：自定义弹窗保留全部表单输入值，在页脚上方内联显示错误原因与「重试」；快速创建失败时在 <code>440px</code> 容器内显示错误与「重试」「改为自定义设置…」。</li>
+          <li><strong>源对象已被移入回收站或删除</strong>：右键时若对象失效返回 404，提示 <code>该对象已移除，无法创建分享</code>；设置页已有记录状态自动标为 <code>目标缺失</code>（<code>#ffaaa1</code>），仅允许「撤销」。</li>
+          <li><strong>二维码生成失败</strong>：隐藏损坏画布，保留完整只读 URL 与复制能力，并在二维码位内联提示 <code>二维码生成失败，请复制上方链接</code>。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-top:16px;">
+      <div class="block">
+        <div class="block-title">完整键盘焦点顺序</div>
+        <ol>
+          <li><strong>右键菜单内</strong>：<span class="kbd">↑</span>/<span class="kbd">↓</span> 在启用行间循环；焦点落到 <code>分享</code> 行时按 <span class="kbd">→</span> 或 <span class="kbd">Enter</span>/<span class="kbd">Space</span> 立即展开子菜单并将焦点移至首项 <code>快速创建链接</code>。</li>
+          <li><strong>分享子菜单内</strong>：<span class="kbd">↑</span>/<span class="kbd">↓</span> 遍历 <code>快速创建链接 → 自定义分享… → 管理已有链接</code>；按 <span class="kbd">←</span> 或 <span class="kbd">Esc</span> 关闭子菜单并归还焦点至父菜单 <code>分享</code> 行。</li>
+          <li><strong>自定义分享弹窗（Focus Trap）</strong>：打开时首焦点落入 <code>分享名称</code> 输入框（全文选中方便直接覆盖）→ <code>有效期</code> 分段（<span class="kbd">←</span>/<span class="kbd">→</span> 切换）→ <code>访问口令</code> 输入 → <code>显隐切换</code> → <code>允许下载原图</code> 开关 → <code>取消</code> → <code>创建链接</code> → 关闭 <code>×</code>。按 <span class="kbd">Esc</span> 关闭并归还焦点至库内原触发对象。</li>
+          <li><strong>一次性结果弹窗（Focus Trap）</strong>：打开时焦点直接落到 <code>复制链接</code> 按钮（若剪贴板自动复制失败，焦点自动落入并全选只读 <code>URL 输入框</code>）→ <code>保存二维码</code> → <code>撤销此链接</code> → <code>管理所有链接</code> → <code>完成</code>。关闭后焦点归还库内原触发对象。</li>
+        </ol>
+      </div>
+      <div class="block">
+        <div class="block-title">窄屏重排规则</div>
+        <ul>
+          <li><strong>中屏（≤1024px）</strong>：右键主菜单靠近右缘时自动向左展开（<code>left - 232 - 9</code>），级联子菜单同步向左翻转，确保左右两侧均保留 ≥<code>6px</code> 边距；不产生横向滚动条。</li>
+          <li><strong>小屏（≤680px）</strong>：
+            <br>1. 居中弹窗宽度自适应 <code>min(440px, calc(100vw - 24px))</code>，最大高度 <code>88dvh</code>，内容区独立纵向滚动，标题栏与页脚固定不滚出；
+            <br>2. 结果态二维码（<code>96×96</code>）与链接区由左右双列重排为纵向堆叠，按钮行允许自然换行且主按钮保持全宽优先；
+            <br>3. 设置页单条链接行由左右两列重排为上下两层（上：图标+名称+元数据；下：操作按钮条左对齐）。</li>
+          <li><strong>极窄屏（≤480px）</strong>：当主菜单宽度 <code>232px</code> 加上子菜单无法双列并排时，点击 <code>分享 ›</code> 改为同容器内「向下钻取替换视图」（顶部带 <code>← 返回</code> 行 + 范围条 + 3 个分享项），避免两层浮层重叠遮挡。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section id="acceptance">
+    <h2>7. 视觉锚点与验收标准</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>编号</th>
+          <th>视觉锚点 / 验收项</th>
+          <th>量化判定标准</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="num">AC-01</td>
+          <td>真实右键样式一致性</td>
+          <td>库内主菜单与分享子菜单均为 <code>232px</code> 宽、<code>padding: 5px</code>、<code>radius: 10px</code>、实色 <code>#16161b</code>（无毛玻璃）、行高 <code>32px</code>、水平 <code>10px</code>、<code>gap: 9px</code>、<code>13px/400</code>、圆角 <code>6px</code>、Lucide <code>14px</code> 图标默认 <code>#a3a3a3</code>、悬停与焦点均为 <code>rgba(110,231,183,0.12)</code> 同色底与 <code>#6ee7b7</code> 文字图标。</td>
+        </tr>
+        <tr>
+          <td class="num">AC-02</td>
+          <td>既有 Row 顺序与分组零破坏</td>
+          <td>文件夹、单文件、创作者三类右键菜单原有所有 Row 顺序与分隔线数量完全不变，仅在指定外发组末尾新增 <code>Share2 14px</code> 的 <code>分享 ›</code>，且仅管理员、非回收站、非多选（单文件）、非分组/非话题（创作者）时显示。</td>
+        </tr>
+        <tr>
+          <td class="num">AC-03</td>
+          <td>默认权限与约束准确</td>
+          <td>快速创建与自定义弹窗均默认 <code>7 天</code>、免口令、禁止下载原图；有效期支持 <code>7 天 / 30 天 / 永久</code>；口令严格校验空值或 <code>6 至 128</code> 位；保留 <code>复制 / 二维码 / 预览 / 重置 / 撤销 / 名称</code> 全部能力。</td>
+        </tr>
+        <tr>
+          <td class="num">AC-04</td>
+          <td>单文件防父目录泄露</td>
+          <td>单文件分享在子菜单范围条、自定义弹窗、结果态、设置页列表与访客预览 5 处均不出现父目录名称或目录树，并显式标明「仅此文件，不含父目录」。</td>
+        </tr>
+        <tr>
+          <td class="num">AC-05</td>
+          <td>一次性链接防丢失与恢复</td>
+          <td>快速创建与自定义创建及设置页重置均落入稳定结果态展示完整链接与 <code>104×104</code> 二维码；点击遮罩不关闭；剪贴板失败时自动展开琥珀色提示并全选链接文本，无需重建。</td>
+        </tr>
+        <tr>
+          <td class="num">AC-06</td>
+          <td>设置页纯管理边界与视觉纯净度</td>
+          <td><code>设置 / 安全与分享 / 分享链接</code> 不含任何新建表单；全界面 <code>#000</code> 基底、白主文、薄荷绿强调，0 个装饰胶囊、0 条章节浅灰副标题、0 个英文长破折号、0 个持续循环动画，全量使用虚构数据。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+</body>
+</html>

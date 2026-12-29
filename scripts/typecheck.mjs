@@ -1,6 +1,5 @@
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { collectFiles, fingerprint, runNodeTool } from "./tool-runner.mjs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +16,7 @@ const scriptTargets = [
   "scripts/raven-cli.mjs",
   "scripts/raven-desktop-launcher.mjs",
   "scripts/raven-desktop-links.mjs",
+  "scripts/raven-site-login.mjs",
   "scripts/raven-desktop.mjs",
   "scripts/raven-desktop-preload.cjs",
   "scripts/verify-entry-modes.mjs",
@@ -26,70 +26,9 @@ const scriptTargets = [
 
 const sourceExtensions = new Set([".ts", ".tsx", ".mts", ".cts"]);
 
-function collectSourceFiles(relDir) {
-  const absDir = join(root, relDir);
-  if (!existsSync(absDir)) return [];
-  const results = [];
-  const stack = [absDir];
-  while (stack.length > 0) {
-    const dir = stack.pop();
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(fullPath);
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      const lower = entry.name.toLowerCase();
-      if (lower.endsWith(".d.ts")) {
-        results.push(fullPath);
-        continue;
-      }
-      const dot = lower.lastIndexOf(".");
-      if (dot >= 0 && sourceExtensions.has(lower.slice(dot))) {
-        results.push(fullPath);
-      }
-    }
-  }
-  return results;
-}
-
-function fingerprint(files) {
-  const hash = createHash("sha256");
-  hash.update(`node:${process.version}\nts:${tsVersion}\n`);
-  const unique = [...new Set(files.map((file) => resolve(root, file)))].sort();
-  for (const file of unique) {
-    const st = statSync(file, { throwIfNoEntry: false });
-    if (!st) {
-      hash.update(`MISSING:${file}\n`);
-      continue;
-    }
-    hash.update(`${file}\0${st.size}\0${st.mtimeMs}\n`);
-  }
-  return hash.digest("hex");
-}
-
-function runTsc(name, args) {
-  return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [tscBin, ...args], {
-      cwd: root,
-      stdio: "inherit",
-      windowsHide: true,
-    });
-    child.once("error", (error) => {
-      console.error(`[typecheck:${name}] failed to spawn tsc:`, error);
-      resolvePromise(1);
-    });
-    child.once("exit", (code, signal) => {
-      if (signal) resolvePromise(1);
-      else resolvePromise(code ?? 1);
-    });
-  });
-}
-
 const sharedInputs = ["package.json", "pnpm-lock.yaml"];
-const serverFiles = collectSourceFiles("src/server");
-const clientFiles = collectSourceFiles("src/client");
+const serverFiles = collectFiles("src/server", sourceExtensions);
+const clientFiles = collectFiles("src/client", sourceExtensions);
 
 const checks = [
   {
@@ -136,7 +75,7 @@ mkdirSync(cacheDir, { recursive: true });
 
 const pending = [];
 for (const check of checks) {
-  const currentHash = fingerprint(check.inputs);
+  const currentHash = fingerprint(`ts:${tsVersion}`, check.inputs);
   const previousHash = existsSync(check.stampFile) ? readFileSync(check.stampFile, "utf8").trim() : "";
   if (!force && existsSync(check.buildInfo) && previousHash === currentHash) {
     continue;
@@ -154,7 +93,7 @@ if (pending.length === 0) {
 
 const results = await Promise.all(
   pending.map(async (check) => {
-    const code = await runTsc(check.name, check.args(check.buildInfo));
+    const code = await runNodeTool(check.name, tscBin, check.args(check.buildInfo));
     if (code === 0) {
       writeFileSync(check.stampFile, `${check.currentHash}\n`, "utf8");
     } else {

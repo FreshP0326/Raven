@@ -541,7 +541,7 @@ export function RemoteAccessSettingsPanel({ onNavigateSection }: { onNavigateSec
 
       <div className="remote-actions">
         <button type="button" className="security-button" disabled={checking || busy} onClick={() => void runCheck()}>
-          <RefreshCw size={13} aria-hidden="true" />{checking ? "验证中…" : "验证连接"}
+          <RefreshCw size={13} className={checking ? "spin" : undefined} aria-hidden="true" />{checking ? "验证中…" : "验证连接"}
         </button>
         <button type="button" className="security-button" disabled={busy} onClick={() => void save(false)}>
           仅保存

@@ -205,6 +205,7 @@ export function TagManagerModal({
     return matches;
   }, [allTags, groupTagDraft, normalizedTagMap]);
 
+  const gridVisible = !loading && !error && visibleTags.length > 0;
   const gridRef = useRef<HTMLDivElement>(null);
   const [gridWidth, setGridWidth] = useState(0);
   useLayoutEffect(() => {
@@ -216,7 +217,7 @@ export function TagManagerModal({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [loading, error]);
+  }, [gridVisible]);
 
   const columnCount = Math.max(1, Math.floor(((gridWidth || 700) + 8) / (210 + 8)));
   const rowCount = Math.ceil(visibleTags.length / columnCount);
@@ -632,7 +633,7 @@ export function TagManagerModal({
               </div>
             )}
 
-            {!loading && !error && visibleTags.length > 0 && (
+            {gridVisible && (
               <div ref={gridRef} className="tag-cards-grid is-virtualized">
                 <div style={{ position: "relative", height: rowVirtualizer.getTotalSize(), width: "100%" }}>
                   {rowVirtualizer.getVirtualItems().map((vRow) => {

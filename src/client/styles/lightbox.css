@@ -37,8 +37,6 @@
 .lightbox-placeholder.is-hidden { opacity: 0; pointer-events: none; }
 .lightbox-image { position: relative; z-index: 1; max-width: calc(100% - 110px); max-height: calc(100% - 86px); object-fit: contain; opacity: 0; transition: opacity var(--duration-slow) var(--ease-out); transform-origin: center; user-select: none; pointer-events: none; }
 .lightbox-stage.is-manipulating .lightbox-image, .lightbox-stage.is-manipulating .lightbox-placeholder { will-change: transform; }
-.lightbox-stage.is-animating .lightbox-placeholder { transition: opacity var(--duration-base) var(--ease-out), transform 240ms var(--ease-out); }
-.lightbox-stage.is-animating .lightbox-image { transition: opacity var(--duration-slow) var(--ease-out), transform 240ms var(--ease-out); }
 .lightbox-placeholder + .lightbox-image { position: absolute; }
 .lightbox-original { position: absolute; }
 .lightbox-image.is-loaded { opacity: 1; pointer-events: auto; }
@@ -109,7 +107,9 @@
 .lightbox-info-head button { width: 36px; height: 36px; display: grid; place-items: center; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
 .lightbox-info-head button:hover { background: var(--surface-hover); color: var(--text-primary); }
 .lightbox-info-loading, .lightbox-info-error { min-height: 120px; padding: var(--space-6); display: flex; align-items: center; justify-content: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-xs); }
-.lightbox-info-loading svg { color: var(--accent); }
+.lightbox-info-loading svg { color: var(--accent); animation: raven-spin 0.85s linear infinite; }
+.preview-status svg { animation: raven-spin 0.85s linear infinite; }
+.native-preview-status, .preview-status { animation: popover-in var(--duration-fast) var(--ease-out) both; }
 
 .lightbox-info-error { flex-direction: column; color: var(--danger); text-align: center; }
 .lightbox-info-error button { height: 30px; padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-raised); color: var(--text-primary); cursor: pointer; transition: border-color var(--duration-base) var(--ease-out), background-color var(--duration-base) var(--ease-out); }

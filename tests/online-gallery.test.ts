@@ -1,29 +1,86 @@
+import { makeTempDir } from "./temp-directory.js";
 import Fastify from "fastify";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 import { registerOnlineGalleryRoutes, resolvePixivTagTranslations } from "../src/server/online-gallery.js";
 import { clearSiteAccountsKeyCache } from "../src/server/site-accounts.js";
-
-const dirs: string[] = [];
-async function makeDataDir() {
-  const dir = await mkdtemp(join(tmpdir(), "online-gallery-test-"));
-  dirs.push(dir);
-  return dir;
-}
+import { PixivGallery } from "../src/server/pixiv-gallery.js";
 
 describe("online gallery", () => {
   beforeEach(() => {
     process.env.RAVEN_DISABLE_DPAPI = "1";
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     delete process.env.RAVEN_DISABLE_DPAPI;
     clearSiteAccountsKeyCache();
     vi.unstubAllGlobals();
-    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  it("restricts local gallery connections and probes to this device and persists disconnects", async () => {
+    const dir = makeTempDir("online-gallery-test-");
+    const app = Fastify();
+    registerOnlineGalleryRoutes(app, async () => true, dir, new PixivGallery(dir, async () => ({ rows: [], more: false })));
+    const base = "/api/admin/site-accounts/";
+    const connect = (enabled: boolean, remoteAddress = "127.0.0.1") => app.inject({
+      method: "PUT", url: base + "local-gallery/pixiv", remoteAddress, payload: { enabled },
+    });
+    const probe = (remoteAddress: string) => app.inject({
+      method: "POST", url: base + "verify-site-download", remoteAddress,
+      payload: { site: "pixiv", url: "https://www.pixiv.net/users/123", localGallery: true },
+    });
+    try {
+      expect((await connect(true, "192.0.2.1")).statusCode).toBe(403);
+      expect((await probe("192.0.2.1")).statusCode).toBe(403);
+      expect((await connect(true)).json().connection).toMatchObject({ connected: true, verified: true });
+      expect(new PixivGallery(dir).enabled).toBe(true);
+      expect((await connect(false)).json().connection.connected).toBe(false);
+      expect(new PixivGallery(dir).enabled).toBe(false);
+      expect((await probe("127.0.0.1")).statusCode).toBe(400);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("uses gallery-dl for authenticated Pixiv pages including discovery without a web account", async () => {
+    const dir = makeTempDir("online-gallery-test-");
+    const app = Fastify();
+    const gallery = new PixivGallery(dir, async (query, cursor) => {
+      if (["recommended", "discovery"].includes(query.mode) && query.page === 2) expect(cursor).toEqual({ offset: "30" });
+      if (query.mode === "latest" && query.page === 2) expect(query.lastId).toBe("42");
+      return {
+        rows: [{ id: "43", url: "https://i.pximg.net/preview.jpg", original: "https://i.pximg.net/full.jpg" }],
+        cursor: { offset: "30" }, nextId: "42", more: true,
+      };
+    });
+    registerOnlineGalleryRoutes(app, async () => true, dir, gallery);
+    const enable = (pixivGalleryDl: boolean, remoteAddress = "127.0.0.1") => app.inject({
+      method: "PUT", url: "/api/admin/online-gallery/settings", remoteAddress, payload: { source: "pixiv", pixivGalleryDl },
+    });
+    const url = "/api/admin/online-gallery/search?source=pixiv&mode=";
+    try {
+      expect((await enable(true, "192.0.2.1")).statusCode).toBe(403);
+      expect((await enable(true)).json()).toMatchObject({ configured: { pixiv: true }, pixivWeb: false });
+      expect(new PixivGallery(dir).enabled).toBe(true);
+      const verified = await app.inject({ method: "POST", url: "/api/admin/site-accounts/pixiv/verify" });
+      expect(verified.statusCode).toBe(200);
+      expect(verified.json().sites).toContainEqual(expect.objectContaining({ site: "pixiv", hasGalleryDl: true, lastVerifiedAt: expect.any(String) }));
+      expect((await app.inject(url + "discovery")).json().items).toMatchObject([{ id: "43" }]);
+      const first = await app.inject(url + "latest");
+      expect(first.json()).toMatchObject({ nextId: "42", items: [{ id: "43" }] });
+      expect(first.body).not.toContain("full.jpg");
+      expect(await gallery.original("43")).toBe("https://i.pximg.net/full.jpg");
+      for (const query of ["discovery&page=2", "latest&page=2&lastId=42", "recommended", "recommended&page=2", "favorites", "following"]) {
+        expect((await app.inject(url + query)).statusCode).toBe(200);
+      }
+      expect((await enable(false)).json().configured.pixiv).toBe(false);
+      expect(new PixivGallery(dir).enabled).toBe(false);
+      expect(await gallery.original("43")).toBeUndefined();
+      expect((await app.inject(url + "latest")).statusCode).toBe(403);
+      expect((await app.inject(url + "discovery")).statusCode).toBe(403);
+    } finally {
+      await app.close();
+    }
   });
 
   it("serves repeated inline previews from memory and bypasses the cache for attachments", async () => {
@@ -31,7 +88,7 @@ describe("online gallery", () => {
     const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "blue" } }).png().toBuffer();
     const upstream = vi.fn(async () => new Response(new Uint8Array(png)));
     vi.stubGlobal("fetch", upstream);
-    registerOnlineGalleryRoutes(app, async () => true, await makeDataDir());
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
     try {
       const url = "/api/admin/online-gallery/download?source=danbooru&url=https://cdn.donmai.us/a.png&inline=1";
       for (let i = 0; i < 3; i++) expect((await app.inject(url)).rawPayload).toEqual(png);
@@ -72,7 +129,7 @@ describe("online gallery", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const app = Fastify();
-    registerOnlineGalleryRoutes(app, async () => true, await makeDataDir());
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
     try {
       const response = await app.inject("/api/admin/online-gallery/search?source=pixiv&q=landscape");
       expect(response.statusCode).toBe(200);
@@ -89,11 +146,11 @@ describe("online gallery", () => {
   });
 
   it("persists Pixiv credentials encrypted across restarts", async () => {
-    const dataDir = await makeDataDir();
+    const dataDir = makeTempDir("online-gallery-test-");
     const calls: RequestInit[] = [];
     const fetchMock = vi.fn(async (_input: unknown, init?: RequestInit) => {
       if (init) calls.push(init);
-      return new Response(JSON.stringify({ error: false, body: { works: [], illust: { data: [] } } }), { status: 200 });
+      return new Response(JSON.stringify({ error: false, body: { thumbnails: { illust: [] }, illust: { data: [] } } }), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
     const app1 = Fastify();
@@ -150,7 +207,7 @@ describe("online gallery", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const app = Fastify();
-    registerOnlineGalleryRoutes(app, async () => true, await makeDataDir());
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
     try {
       const response = await app.inject({
         method: "POST",
@@ -173,7 +230,7 @@ describe("online gallery", () => {
       ),
     );
     const app = Fastify();
-    registerOnlineGalleryRoutes(app, async () => true, await makeDataDir());
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
     try {
       const response = await app.inject("/api/admin/online-gallery/search?source=danbooru&q=test");
       expect(response.statusCode).toBe(200);
@@ -197,7 +254,7 @@ describe("online gallery", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     const app = Fastify();
-    registerOnlineGalleryRoutes(app, async () => true, await makeDataDir());
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
     try {
       const response = await app.inject("/api/admin/online-gallery/pixiv-image?id=123");
       expect(response.statusCode).toBe(200);
@@ -222,7 +279,7 @@ describe("online gallery", () => {
       return Response.json(source === "danbooru" ? [{ ...post, preview_file_url: thumb }] : { post: [post] });
     }));
     const app = Fastify();
-    registerOnlineGalleryRoutes(app, async () => true, await makeDataDir());
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
     try {
       const result = await app.inject("/api/admin/online-gallery/search?source=" + source + "&q=landscape");
       const item = result.json().items[0];
@@ -245,7 +302,7 @@ describe("online gallery", () => {
     const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: "blue" } }).png().toBuffer();
     vi.stubGlobal("fetch", vi.fn(async () => new Response(png, { status: 200 })));
     const app = Fastify();
-    registerOnlineGalleryRoutes(app, async () => true, await makeDataDir());
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
     try {
       const response = await app.inject("/api/admin/online-gallery/download?source=danbooru&url=https%3A%2F%2Fcdn.donmai.us%2Fsample.png&filename=danbooru-1");
       expect(response.statusCode).toBe(200);
@@ -259,7 +316,7 @@ describe("online gallery", () => {
   });
 
   it("shares validated encrypted accounts across admin sessions and restarts while keeping credentials secret", async () => {
-    const dataDir = await makeDataDir();
+    const dataDir = makeTempDir("online-gallery-test-");
     const calls: URL[] = [];
     vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
       calls.push(url);
@@ -306,14 +363,57 @@ describe("online gallery", () => {
     }
   });
 
+  it("keeps Pixiv feeds private, follows upstream IDs and advances past filtered posts", async () => {
+    const app = Fastify();
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
+    const calls: URL[] = [];
+    const rows = ["9", "8", "7"].map(id => ({ id, url: "https://i.pximg.net/" + id + ".jpg", userName: "artist" }));
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      calls.push(url);
+      expect(new Headers(init.headers).get("cookie")).toBe("PHPSESSID=123_session");
+      const thumbnails = { illust: rows };
+      const body = url.pathname === "/ajax/top/illust" ? { thumbnails, page: { recommend: { ids: ["7", "9"] } } }
+        : url.pathname === "/ajax/discovery/artworks" ? { thumbnails, recommendedIllusts: [{ illustId: "8" }] }
+        : url.pathname === "/ajax/follow_latest/illust" ? { thumbnails, page: { ids: ["9"] } }
+        : { illusts: [...rows, { id: "6", isMasked: true }] };
+      return Response.json({ error: false, body });
+    });
+    const endpoint = "/api/admin/online-gallery/search?source=pixiv&mode=";
+    try {
+      for (const mode of ["recommended", "discovery", "following", "latest"]) {
+        expect((await app.inject(endpoint + mode)).statusCode).toBe(403);
+      }
+      expect((await app.inject(endpoint + "hot")).statusCode).toBe(400);
+      expect((await app.inject(endpoint.replace("pixiv", "danbooru") + "following")).statusCode).toBe(400);
+      expect((await app.inject(endpoint + "latest&lastId=invalid")).statusCode).toBe(400);
+      expect(calls).toHaveLength(0);
+      const login = await app.inject({ method: "PUT", url: "/api/admin/online-gallery/settings",
+        payload: { source: "pixiv", pixivSessionId: "123_session" } });
+      expect(login.statusCode).toBe(200);
+      const recommended = await app.inject(endpoint + "recommended");
+      expect(recommended.json().items.map((row: { id: string }) => row.id)).toEqual(["7", "9"]);
+      expect((await app.inject(endpoint + "discovery")).json().items).toMatchObject([{ id: "8" }]);
+      expect((await app.inject(endpoint + "following&page=2")).json().items).toMatchObject([{ id: "9" }]);
+      expect(calls.at(-1)?.searchParams.get("p")).toBe("2");
+      const latest = await app.inject(endpoint + "latest&page=2&lastId=10");
+      expect(calls.at(-1)?.pathname).toBe("/ajax/illust/new");
+      expect(calls.at(-1)?.searchParams.get("lastId")).toBe("10");
+      expect(latest.json().items).toHaveLength(3);
+      expect(latest.json().nextId).toBe("6");
+      expect(latest.body).not.toContain("123_session");
+    } finally {
+      await app.close();
+    }
+  });
+
   it("preserves tags across batches and maps popular, random and Pixiv ranking modes", async () => {
     const app = Fastify();
-    registerOnlineGalleryRoutes(app, async () => true, await makeDataDir());
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
     const calls: URL[] = [];
     vi.stubGlobal("fetch", async (url: URL) => {
       calls.push(url);
       return Response.json(url.pathname === "/ranking.php"
-        ? { contents: [{ illust_id: 45, user_name: "name", url: "https://i.pximg.net/art.jpg" }] } : []);
+        ? { contents: [{ illust_id: 45, rating_count: 2300, illust_page_count: "5", user_name: "name", url: "https://i.pximg.net/art.jpg" }] } : []);
     });
     try {
       const endpoint = "/api/admin/online-gallery/search?";
@@ -325,8 +425,17 @@ describe("online gallery", () => {
       await app.inject(endpoint + "source=danbooru&q=landscape&random=1");
       expect(calls[2].searchParams.get("tags")).toBe("landscape random:40");
       const result = await app.inject(endpoint + "source=pixiv&mode=popular");
-      expect(result.json().items[0]).toMatchObject({ id: "45", author: "name" });
-      expect(calls[0].searchParams.get("only")).toBe("id,file_url,large_file_url,preview_file_url,tag_string_artist,tag_string,image_width,image_height");
+      expect(result.json().items[0]).toMatchObject({ id: "45", author: "name", likes: 2300, pages: 5 });
+      expect(calls[0].searchParams.get("only")).toBe("id,file_url,large_file_url,preview_file_url,tag_string_artist,tag_string,image_width,image_height,score,fav_count,rating");
+      await app.inject(endpoint + "source=pixiv&mode=popular&period=monthly&date=2026-12-15");
+      expect(calls.at(-1)?.searchParams.get("mode")).toBe("monthly");
+      expect(calls.at(-1)?.searchParams.get("date")).toBe("20261215");
+      await app.inject(endpoint + "source=danbooru&mode=popular&period=weekly&date=2026-12-15");
+      expect(calls.at(-1)?.pathname).toBe("/explore/posts/popular.json");
+      expect(calls.at(-1)?.searchParams.get("scale")).toBe("week");
+      await app.inject(endpoint + "source=danbooru&mode=popular&period=hot");
+      expect(calls.at(-1)?.searchParams.get("tags")).toBe("order:rank");
+      expect((await app.inject(endpoint + "source=pixiv&mode=popular&period=daily&date=2026-02-30")).statusCode).toBe(400);
     } finally {
       await app.close();
     }
@@ -350,7 +459,7 @@ describe("online gallery", () => {
       }
       return new Response(new Uint8Array(png));
     });
-    registerOnlineGalleryRoutes(app, async () => true, await makeDataDir());
+    registerOnlineGalleryRoutes(app, async () => true, makeTempDir("online-gallery-test-"));
     try {
       const details = await app.inject({
         method: "POST",

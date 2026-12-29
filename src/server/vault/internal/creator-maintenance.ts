@@ -31,9 +31,6 @@ export function remoteTargets(db:Db, ids:unknown, opts?:{onlyStaleMs?:number}) {
   }));
 }
 
-function accounts(urls: string[]) {
-  return extractScrapedAccounts(urls);
-}
 
 function boundAccounts(db:Db,id:string,provider:string,urls:string[]) {
   const overrides=db.prepare("SELECT tag FROM creator_extra_sources WHERE creator_id=? AND provider=? ORDER BY rowid")
@@ -45,7 +42,7 @@ function boundAccounts(db:Db,id:string,provider:string,urls:string[]) {
     const ids=db.prepare("SELECT external_id FROM creator_identities WHERE creator_id=? AND provider='pixiv'").pluck().all(id) as string[];
     if (ids.length) return ids;
   }
-  const known=accounts(urls).get(provider as PrimarySyncProvider);
+  const known=extractScrapedAccounts(urls).get(provider as PrimarySyncProvider);
   return known?.size===1 ? [...known] : [];
 }
 
@@ -60,8 +57,8 @@ function conflict(db:Db,id:string,provider:string,tag:string) {
 export function accountChoices(db:Db,id:string,urls:string[]) {
   const probe=remoteTargets(db,[id])[0];
   if (!probe) return [];
-  const after=accounts(urls);
-  return [...new Set([...accounts(probe.urls).keys(),...after.keys()])].flatMap(provider=>{
+  const after=extractScrapedAccounts(urls);
+  return [...new Set([...extractScrapedAccounts(probe.urls).keys(),...after.keys()])].flatMap(provider=>{
     const current=boundAccounts(db,id,provider,probe.urls);
     const tags=[...new Set([...current,...(after.get(provider as PrimarySyncProvider) ?? [])])];
     if (!tags.length) return [];
@@ -117,8 +114,8 @@ export function saveFindings(db:Db,probe:Probe,findings:Finding[]) {
   if (rename && typeof rename.value==="string") applyRename(db,probe.id,probe.name,rename.value);
   const urls = findings.find(f=>f.kind==="urls")?.value;
   if (Array.isArray(urls)) {
-    const before = accounts(probe.urls);
-    const after = accounts(urls);
+    const before = extractScrapedAccounts(probe.urls);
+    const after = extractScrapedAccounts(urls);
     const changes:string[] = [];
     for (const provider of new Set([...before.keys(),...after.keys()])) {
       const old = new Set(before.get(provider));

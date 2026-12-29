@@ -102,10 +102,6 @@ export function classifyMediaType(extension: string): MediaType {
   return formatFor(extension)?.mediaType ?? "other";
 }
 
-export function isGalleryImageExtension(extension: string): boolean {
-  return GALLERY_IMAGE_EXTENSIONS.has(normalizeExtension(extension));
-}
-
 export function previewCapabilityFor(extension: string): PreviewCapability {
   return formatFor(extension)?.capability ?? "thumbnail-only";
 }

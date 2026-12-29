@@ -1,6 +1,6 @@
 import { indexImage, type ImageVersion } from "./creator-images.js";
 import { CreatorInputError } from "./creators.js";
-import { saveBatchProgress, type SyncPlan } from "./creator-sync.js";
+import { publicationRecorder, saveBatchProgress, type SyncPlan } from "./creator-sync.js";
 import { syncPolicy } from "./sync-settings.js";
 import { conversionDefaults } from "./creator-tasks.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -8,8 +8,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { link, mkdir, open, readdir, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
-import { classifyMediaType } from "../../media-types.js";
-import { mimeForExtension } from "../../lib/paths.js";
+import { classifyMediaType, mimeForExtension } from "../../media-types.js";
 import { materializePalette } from "../color-core.js";
 import { upsertFtsDocument } from "./fts-sync.js";
 import type { ObjectLeaseManager } from "./lease-manager.js";
@@ -220,6 +219,48 @@ export function computeMaxInFlightStagingBytes(freeBytes: number): number {
   return Math.min(MAX_STAGING_CAP_BYTES, Math.floor((freeBytes - MIN_FREE_SPACE_BYTES) * 0.25));
 }
 
+const RETAIN_BLOB = `UPDATE blobs
+  SET ref_count = ref_count + 1,
+  gc_state = 'live',
+  unreferenced_seq = NULL,
+  gc_marked_at = NULL,
+  verified_at = ?,
+  file_stat_sig = COALESCE(NULLIF(?, ''), file_stat_sig),
+  color_updated_rev = CASE WHEN ? = 1 THEN ? ELSE color_updated_rev END
+  WHERE id = ? AND gc_state IN ('live', 'pending_gc')`;
+
+const INSERT_BLOB = `INSERT INTO blobs (
+  content_hash, size, detected_mime, canonical_ext, width, height, aspect_ratio, duration_ms,
+  palette_version, color_updated_rev, palettes_json, palette_primary_css, palette_presence,
+  palette0_rgb, palette0_ratio, palette0_l, palette0_a, palette0_b,
+  palette1_rgb, palette1_ratio, palette1_l, palette1_a, palette1_b,
+  verified_at, file_stat_sig, ref_count, created_seq, gc_state, created_at
+  ) VALUES (
+  ?, ?, ?, ?, ?, ?, ?, ?,
+  1, ?, ?, ?, ?,
+  ?, ?, ?, ?, ?,
+  ?, ?, ?, ?, ?,
+  ?, ?, 1, ?, 'live', ?
+  )`;
+
+function paletteValues(palette: ReturnType<typeof materializePalette>) {
+  return [
+    palette.palettesJson,
+    palette.palettePrimaryCss,
+    palette.palettePresence,
+    palette.palette0Rgb,
+    palette.palette0Ratio,
+    palette.palette0L,
+    palette.palette0A,
+    palette.palette0B,
+    palette.palette1Rgb,
+    palette.palette1Ratio,
+    palette.palette1L,
+    palette.palette1A,
+    palette.palette1B,
+  ] as const;
+}
+
 /**
  * S2 ObjectStore:
  * - Fixed 4096-bucket SHA-256 immutable CAS (`objects/ab/c/<hash>`).
@@ -268,27 +309,28 @@ export class ObjectStore {
   async publishAndImportAsset(input: ImportAssetInput, edit?: { uid: string; version: string; text: string }): Promise<ImportAssetOutput> {
     const opId = `import:${randomUUID()}`;
     const opHandle = this.leases.beginOperation(opId, "import");
-    const stagingDir = join(this.canonicalVaultRoot, "staging");
-    await mkdir(stagingDir, { recursive: true });
-
-    const srcBytes = input.sourceBuffer;
-    const srcSize = srcBytes ? srcBytes.length : (await stat(input.sourcePath!)).size;
-    if (!this.opts?.bypassFreeSpaceCheck) {
-      const freeBytes = await this.getCachedFreeBytes();
-      const maxStaging = computeMaxInFlightStagingBytes(freeBytes);
-      if (maxStaging === 0 || this.inFlightStagingBytes + srcSize > maxStaging) {
-        opHandle.end();
-        throw new InsufficientStorageError(
-          `Insufficient disk space for staging (free=${freeBytes}, needed=${srcSize}, cap=${maxStaging})`,
-        );
-      }
-    }
-
-    this.inFlightStagingBytes += srcSize;
+    let reservedBytes = 0;
     let stagingTmpPath: string | null = null;
     let publishLease: Awaited<ReturnType<ObjectLeaseManager["acquirePublish"]>> | null = null;
 
     try {
+      const stagingDir = join(this.canonicalVaultRoot, "staging");
+      await mkdir(stagingDir, { recursive: true });
+
+      const srcBytes = input.sourceBuffer;
+      const srcSize = srcBytes ? srcBytes.length : (await stat(input.sourcePath!)).size;
+      if (!this.opts?.bypassFreeSpaceCheck) {
+        const freeBytes = await this.getCachedFreeBytes();
+        const maxStaging = computeMaxInFlightStagingBytes(freeBytes);
+        if (maxStaging === 0 || this.inFlightStagingBytes + srcSize > maxStaging) {
+          throw new InsufficientStorageError(
+            `Insufficient disk space for staging (free=${freeBytes}, needed=${srcSize}, cap=${maxStaging})`,
+          );
+        }
+      }
+
+      reservedBytes = srcSize;
+      this.inFlightStagingBytes += srcSize;
       const safeOp = opId.replace(/[^a-zA-Z0-9_-]/g, "_");
       let contentHash: string;
       let totalBytes: number;
@@ -314,6 +356,7 @@ export class ObjectStore {
         const hash = createHash("sha256");
         totalBytes = 0;
         const outHandle = await open(initialTmp, "wx");
+        stagingTmpPath = initialTmp;
         try {
           for await (const chunk of createReadStream(input.sourcePath!, { highWaterMark: STREAM_HIGH_WATER_MARK })) {
             totalBytes += chunk.length;
@@ -327,8 +370,9 @@ export class ObjectStore {
 
         contentHash = hash.digest("hex");
         // Rename to deterministic `publish-<sha256>-<opId>.tmp` so Windows power-loss replay can recover it
-        stagingTmpPath = join(stagingDir, `publish-${contentHash}-${safeOp}.tmp`);
-        await durableRename(initialTmp, stagingTmpPath);
+        const publishPath = join(stagingDir, `publish-${contentHash}-${safeOp}.tmp`);
+        await durableRename(initialTmp, publishPath);
+        stagingTmpPath = publishPath;
       }
 
       // Acquire PublishLease BEFORE inspecting or touching `objects/`
@@ -450,17 +494,7 @@ export class ObjectStore {
               db.prepare("UPDATE meta SET value = ? WHERE key = 'color_revision'").run(String(colorRev));
             }
             const upd = db
-              .prepare(
-                `UPDATE blobs
-                 SET ref_count = ref_count + 1,
-                     gc_state = 'live',
-                     unreferenced_seq = NULL,
-                     gc_marked_at = NULL,
-                     verified_at = ?,
-                     file_stat_sig = ?,
-                     color_updated_rev = CASE WHEN ? = 1 THEN ? ELSE color_updated_rev END
-                 WHERE id = ? AND gc_state IN ('live', 'pending_gc')`,
-              )
+              .prepare(RETAIN_BLOB)
               .run(now, fileStatSig, resurrected ? 1 : 0, colorRev, existingBlob.id);
             if (upd.changes !== 1) {
               throw new Error(`Failed to increment ref_count for blob ${existingBlob.id} (gc_state=${existingBlob.gc_state})`);
@@ -470,21 +504,7 @@ export class ObjectStore {
             colorRev += 1;
             db.prepare("UPDATE meta SET value = ? WHERE key = 'color_revision'").run(String(colorRev));
             const ins = db
-              .prepare(
-                `INSERT INTO blobs (
-                  content_hash, size, detected_mime, canonical_ext, width, height, aspect_ratio, duration_ms,
-                  palette_version, color_updated_rev, palettes_json, palette_primary_css, palette_presence,
-                  palette0_rgb, palette0_ratio, palette0_l, palette0_a, palette0_b,
-                  palette1_rgb, palette1_ratio, palette1_l, palette1_a, palette1_b,
-                  verified_at, file_stat_sig, ref_count, created_seq, gc_state, created_at
-                ) VALUES (
-                  ?, ?, ?, ?, ?, ?, ?, ?,
-                  1, ?, ?, ?, ?,
-                  ?, ?, ?, ?, ?,
-                  ?, ?, ?, ?, ?,
-                  ?, ?, 1, ?, 'live', ?
-                )`,
-              )
+              .prepare(INSERT_BLOB)
               .run(
                 contentHash,
                 totalBytes,
@@ -495,19 +515,7 @@ export class ObjectStore {
                 aspectRatio,
                 Math.max(0, Math.trunc(input.durationMs ?? 0)),
                 colorRev,
-                matPalette.palettesJson,
-                matPalette.palettePrimaryCss,
-                matPalette.palettePresence,
-                matPalette.palette0Rgb,
-                matPalette.palette0Ratio,
-                matPalette.palette0L,
-                matPalette.palette0A,
-                matPalette.palette0B,
-                matPalette.palette1Rgb,
-                matPalette.palette1Ratio,
-                matPalette.palette1L,
-                matPalette.palette1A,
-                matPalette.palette1B,
+                ...paletteValues(matPalette),
                 now,
                 fileStatSig,
                 nextSeq,
@@ -741,7 +749,7 @@ export class ObjectStore {
       if (stagingTmpPath) {
         await durableUnlink(stagingTmpPath, { ignoreMissing: true }).catch(() => {});
       }
-      this.inFlightStagingBytes = Math.max(0, this.inFlightStagingBytes - srcSize);
+      this.inFlightStagingBytes = Math.max(0, this.inFlightStagingBytes - reservedBytes);
       opHandle.end();
     }
   }
@@ -1180,32 +1188,8 @@ export class ObjectStore {
         const stmtCheckReq = db.prepare("SELECT asset_uid FROM import_requests WHERE request_key = ?");
         const stmtCheckUid = db.prepare("SELECT rowid_pk FROM assets WHERE uid = ?");
         const stmtFindBlob = db.prepare("SELECT id, gc_state FROM blobs WHERE content_hash = ?");
-        const stmtUpdateBlob = db.prepare(
-          `UPDATE blobs
-           SET ref_count = ref_count + 1,
-               gc_state = 'live',
-               unreferenced_seq = NULL,
-               gc_marked_at = NULL,
-               verified_at = ?,
-               file_stat_sig = COALESCE(NULLIF(?, ''), file_stat_sig),
-               color_updated_rev = CASE WHEN ? = 1 THEN ? ELSE color_updated_rev END
-           WHERE id = ? AND gc_state IN ('live', 'pending_gc')`,
-        );
-        const stmtInsertBlob = db.prepare(
-          `INSERT INTO blobs (
-            content_hash, size, detected_mime, canonical_ext, width, height, aspect_ratio, duration_ms,
-            palette_version, color_updated_rev, palettes_json, palette_primary_css, palette_presence,
-            palette0_rgb, palette0_ratio, palette0_l, palette0_a, palette0_b,
-            palette1_rgb, palette1_ratio, palette1_l, palette1_a, palette1_b,
-            verified_at, file_stat_sig, ref_count, created_seq, gc_state, created_at
-          ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?,
-            1, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?,
-            ?, ?, 1, ?, 'live', ?
-          )`,
-        );
+        const stmtUpdateBlob = db.prepare(RETAIN_BLOB);
+        const stmtInsertBlob = db.prepare(INSERT_BLOB);
         const stmtInsertAsset = db.prepare(
           `INSERT INTO assets (
             uid, blob_id, name, name_norm, ext, media_type, size, width, height,
@@ -1276,19 +1260,7 @@ export class ObjectStore {
                 aspectRatio,
                 Math.max(0, Math.trunc(input.durationMs ?? 0)),
                 colorRev,
-                matPalette.palettesJson,
-                matPalette.palettePrimaryCss,
-                matPalette.palettePresence,
-                matPalette.palette0Rgb,
-                matPalette.palette0Ratio,
-                matPalette.palette0L,
-                matPalette.palette0A,
-                matPalette.palette0B,
-                matPalette.palette1Rgb,
-                matPalette.palette1Ratio,
-                matPalette.palette1L,
-                matPalette.palette1A,
-                matPalette.palette1B,
+                ...paletteValues(matPalette),
                 now,
                 prepared.fileStatSig,
                 nextSeq,
@@ -1657,32 +1629,8 @@ export class ObjectStore {
           );
           const stmtCheckAssetLive = db.prepare("SELECT is_deleted FROM assets WHERE rowid_pk = ?");
           const stmtFindBlob = db.prepare("SELECT id, gc_state FROM blobs WHERE content_hash = ?");
-          const stmtUpdateBlob = db.prepare(
-            `UPDATE blobs
-             SET ref_count = ref_count + 1,
-                 gc_state = 'live',
-                 unreferenced_seq = NULL,
-                 gc_marked_at = NULL,
-                 verified_at = ?,
-                 file_stat_sig = ?,
-                 color_updated_rev = CASE WHEN ? = 1 THEN ? ELSE color_updated_rev END
-             WHERE id = ? AND gc_state IN ('live', 'pending_gc')`,
-          );
-          const stmtInsertBlob = db.prepare(
-            `INSERT INTO blobs (
-              content_hash, size, detected_mime, canonical_ext, width, height, aspect_ratio, duration_ms,
-              palette_version, color_updated_rev, palettes_json, palette_primary_css, palette_presence,
-              palette0_rgb, palette0_ratio, palette0_l, palette0_a, palette0_b,
-              palette1_rgb, palette1_ratio, palette1_l, palette1_a, palette1_b,
-              verified_at, file_stat_sig, ref_count, created_seq, gc_state, created_at
-            ) VALUES (
-              ?, ?, ?, ?, ?, ?, ?, ?,
-              1, ?, ?, ?, ?,
-              ?, ?, ?, ?, ?,
-              ?, ?, ?, ?, ?,
-              ?, ?, 1, ?, 'live', ?
-            )`,
-          );
+          const stmtUpdateBlob = db.prepare(RETAIN_BLOB);
+          const stmtInsertBlob = db.prepare(INSERT_BLOB);
           const stmtInsertAsset = db.prepare(
             `INSERT INTO assets (
               uid, blob_id, name, name_norm, ext, media_type, size, width, height,
@@ -1766,19 +1714,7 @@ export class ObjectStore {
               aspectRatio,
               0,
               colorRev,
-              matPalette.palettesJson,
-              matPalette.palettePrimaryCss,
-              matPalette.palettePresence,
-              matPalette.palette0Rgb,
-              matPalette.palette0Ratio,
-              matPalette.palette0L,
-              matPalette.palette0A,
-              matPalette.palette0B,
-              matPalette.palette1Rgb,
-              matPalette.palette1Ratio,
-              matPalette.palette1L,
-              matPalette.palette1A,
-              matPalette.palette1B,
+              ...paletteValues(matPalette),
               now,
               prepared.fileStatSig,
               nextSeq,
@@ -1788,13 +1724,16 @@ export class ObjectStore {
             return blobId;
           };
 
+          const recordPublication = publicationRecorder(db);
           const attachExistingAsset = (
+            post: SyncPlan["posts"][number],
             assetId: number,
             key: string,
             md5: string,
             aliases?: string[],
             work?: { id: string; page: number },
           ) => {
+            recordPublication(assetId, post);
             stmtLinkCreator.run(assetId, creatorId);
             if (targetFolderId !== null && stmtLinkFolder.run(assetId, targetFolderId).changes > 0) {
               folderDelta += 1;
@@ -1837,7 +1776,7 @@ export class ObjectStore {
               if (entry.matchAssetId) {
                 const live = stmtCheckAssetLive.get(entry.matchAssetId) as { is_deleted: number } | undefined;
                 if (!live || live.is_deleted) throw new CreatorInputError("已关联素材发生变化，请重试");
-                attachExistingAsset(entry.matchAssetId, entry.key, entry.md5, entry.aliases, entry.work);
+                attachExistingAsset(post, entry.matchAssetId, entry.key, entry.md5, entry.aliases, entry.work);
               } else {
                 const sigAssetId = entry.md5
                   ? (stmtFindExistingSig.pluck().get(creatorId, entry.md5) as number | undefined)
@@ -1847,7 +1786,7 @@ export class ObjectStore {
                   : (stmtFindExistingSync.get(entry.key, entry.md5, entry.md5, entry.key) as { asset_id: number | null; is_deleted: number | null } | undefined);
                 if (!existing) throw new CreatorInputError("已关联素材发生变化，请重试");
                 if (existing.asset_id && !existing.is_deleted) {
-                  attachExistingAsset(existing.asset_id, entry.key, entry.md5, entry.aliases, entry.work);
+                  attachExistingAsset(post, existing.asset_id, entry.key, entry.md5, entry.aliases, entry.work);
                 }
               }
               if (!entry.keepCursor) cursor += 1;
@@ -1883,6 +1822,7 @@ export class ObjectStore {
                 entry.sourceDomain,
                 old.rowid_pk,
               );
+              recordPublication(old.rowid_pk, post);
               stmtUpsertSyncItem.run(entry.key, entry.md5 || null, old.rowid_pk);
               for (const alias of entry.aliases ?? []) {
                 stmtUpsertSyncItem.run(alias, entry.md5 || null, old.rowid_pk);
@@ -1916,7 +1856,7 @@ export class ObjectStore {
             const existingReq = stmtCheckReq.get(requestKey) as { asset_id: number; asset_uid: string; is_deleted: number } | undefined;
             if (existingReq && (!existingReq.is_deleted || !workingPlan.full)) {
               if (!existingReq.is_deleted) {
-                attachExistingAsset(existingReq.asset_id, entry.key, entry.md5, entry.aliases, entry.work);
+                attachExistingAsset(post, existingReq.asset_id, entry.key, entry.md5, entry.aliases, entry.work);
               }
               if (!entry.keepCursor) cursor += 1;
               else post.result = { uid: "", time: now };
@@ -1933,7 +1873,7 @@ export class ObjectStore {
               : (stmtFindExistingSync.get(entry.key, entry.md5, entry.md5, entry.key) as { asset_id: number | null; is_deleted: number | null } | undefined);
             if (existingSync && ((existingSync.asset_id && !existingSync.is_deleted) || !workingPlan.full)) {
               if (existingSync.asset_id && !existingSync.is_deleted) {
-                attachExistingAsset(existingSync.asset_id, entry.key, entry.md5, entry.aliases, entry.work);
+                attachExistingAsset(post, existingSync.asset_id, entry.key, entry.md5, entry.aliases, entry.work);
               }
               if (!entry.keepCursor) cursor += 1;
               else post.result = { uid: "", time: now };
@@ -1975,6 +1915,7 @@ export class ObjectStore {
             upsertFtsDocument(db, assetRowid, nameNorm, "", ftsCursor);
             stmtLinkCreator.run(assetRowid, creatorId);
             indexImage(db, assetRowid, blobId, entry.md5, entry.image);
+            recordPublication(assetRowid, post);
             stmtUpsertSyncItem.run(entry.key, entry.md5 || null, assetRowid);
             for (const alias of entry.aliases ?? []) {
               stmtUpsertSyncItem.run(alias, entry.md5 || null, assetRowid);

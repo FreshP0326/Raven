@@ -1,4 +1,5 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { usePopoverDismiss } from "../usePopoverDismiss";
+import { memo, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ChevronRight,
@@ -129,23 +130,7 @@ export const StatusBar = memo(function StatusBar({
     [activity, index, canBrowseCreators, justFinished],
   );
 
-  useEffect(() => {
-    if (!popoverOpen) return;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (anchorRef.current && !anchorRef.current.contains(event.target as Node)) {
-        setPopoverOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setPopoverOpen(false);
-    };
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [popoverOpen]);
+  usePopoverDismiss(popoverOpen, anchorRef, setPopoverOpen);
 
   const creatorSync: SyncBarProgress | undefined = canBrowseCreators ? activity?.sync : undefined;
   const conversion = canBrowseCreators ? activity?.conversion : undefined;
@@ -316,7 +301,7 @@ export const StatusBar = memo(function StatusBar({
           >
             <span
               className={model.indeterminate ? "sb-fill is-indeterminate" : "sb-fill"}
-              style={model.indeterminate ? undefined : { width: `${model.percent}%` }}
+              style={model.indeterminate ? undefined : { ["--progress" as string]: Math.max(0, Math.min(1, (model.percent ?? 0) / 100)) }}
             />
           </span>
         )}
@@ -573,9 +558,9 @@ export const StatusBar = memo(function StatusBar({
                         style={
                           creatorSync.total === undefined
                             ? creatorSync.paused || creatorSync.failed
-                              ? { width: "0%" }
+                              ? { ["--progress" as string]: 0 }
                               : undefined
-                            : { width: `${creatorPercent}%` }
+                            : { ["--progress" as string]: Math.max(0, Math.min(1, (creatorPercent ?? 0) / 100)) }
                         }
                       />
                     </div>
@@ -649,7 +634,7 @@ export const StatusBar = memo(function StatusBar({
                     >
                       <span
                         className={!conversion.hasTotal ? "sb-pop-fill is-indeterminate" : "sb-pop-fill"}
-                        style={conversion.hasTotal ? { width: `${conversionPercent}%` } : undefined}
+                        style={conversion.hasTotal ? { ["--progress" as string]: Math.max(0, Math.min(1, (conversionPercent ?? 0) / 100)) } : undefined}
                       />
                     </span>
                     <span className="sb-sub-meta">
@@ -684,7 +669,7 @@ export const StatusBar = memo(function StatusBar({
                       >
                         <span
                           className={indexActivity.indeterminate ? "sb-pop-fill is-indeterminate" : "sb-pop-fill"}
-                          style={indexActivity.indeterminate ? undefined : { width: `${indexActivity.percent ?? 0}%` }}
+                          style={indexActivity.indeterminate ? undefined : { ["--progress" as string]: Math.max(0, Math.min(1, (indexActivity.percent ?? 0) / 100)) }}
                         />
                       </span>
                     )}

@@ -34,6 +34,7 @@ describe("gallery-display helpers", () => {
       .toEqual(DEFAULT_GALLERY_DISPLAY_PREFERENCES);
 
     expect(normalizeSortAndOrder("oldest", undefined)).toEqual({ sort: "newest", sortOrder: "asc" });
+    expect(normalizeSortAndOrder("published", undefined)).toEqual({ sort: "published", sortOrder: "desc" });
     expect(normalizeSortAndOrder("name", undefined)).toEqual({ sort: "name", sortOrder: "asc" });
     expect(normalizeSortAndOrder("size", undefined)).toEqual({ sort: "size", sortOrder: "desc" });
     expect(normalizeSortAndOrder("size", "asc")).toEqual({ sort: "size", sortOrder: "asc" });
@@ -87,6 +88,10 @@ describe("gallery-display helpers", () => {
       appliedColorAccuracy: 20,
       cursor: null,
     };
+    const creator = { ...base, creatorMode: true, creatorQuery: "creators=one", sort: "published", sortOrder: "desc" } as const;
+    expect(galleryPageParams(creator, true).get("limit")).toBe("24");
+    expect(galleryPageParams({ ...creator, cursor: "next" }, false).get("limit")).toBe("60");
+    expect(galleryPageParams({ ...creator, creatorQuery: "creators=one,two" }, true).get("limit")).toBe("60");
     expect(galleryPageParams({ ...base, sort: "newest", sortOrder: "desc" }, true).get("order")).toBeNull();
     expect(galleryPageParams({ ...base, sort: "newest", sortOrder: "asc" }, true).get("order")).toBe("asc");
     expect(galleryPageParams({ ...base, sort: "name", sortOrder: "asc" }, true).get("order")).toBeNull();

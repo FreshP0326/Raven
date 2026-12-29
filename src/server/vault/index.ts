@@ -99,3 +99,5 @@ export type CreatorSyncSummary = ReturnType<typeof import("./internal/creator-sy
 export type { AvatarAccount, AvatarPolicy, AvatarSite, CreatorAvatarRef } from "../avatar-sites.js";
 
 export { scanKey, type ScanState } from "./internal/creator-scan.js";
+
+export type { ShareTargetKind } from "./internal/media-access.js";

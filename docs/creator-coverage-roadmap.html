@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>创作者素材工作流缺口与实施排序</title>
+  <style>
+    :root{color-scheme:dark;--bg:#000;--panel:#101010;--line:#353535;--text:#fff;--muted:#b9b9b9;--accent:#a8d8ff;--high:#a9e3bd;--mid:#f0d38a;--low:#e5a4a4}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+    main{max-width:1100px;margin:auto;padding:36px 24px 64px}header{border-bottom:1px solid var(--line);padding-bottom:24px;margin-bottom:24px}
+    h1{font-size:clamp(1.8rem,4vw,2.7rem);line-height:1.2;margin:0 0 12px}h2{font-size:1.4rem;margin:36px 0 12px;border-bottom:1px solid var(--line);padding-bottom:8px}h3{font-size:1.05rem;margin:0 0 7px}
+    p{margin:8px 0;color:#e5e5e5}.muted,small{color:var(--muted)}.lede{font-size:1.05rem;max-width:850px}.note{border-left:3px solid var(--accent);padding:10px 14px;background:#101820;margin:18px 0}
+    table{width:100%;border-collapse:collapse;margin:14px 0 22px;font-size:.94rem}th,td{text-align:left;vertical-align:top;padding:10px 11px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:600;background:#0b0b0b}td strong{white-space:nowrap}
+    .score{font-variant-numeric:tabular-nums;white-space:nowrap}.tag{color:var(--accent)}.high{color:var(--high)}.medium{color:var(--mid)}.hard{color:var(--low)}
+    .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.item{border-top:1px solid var(--line);padding:13px 4px}.item p{margin:4px 0}.priority{font-weight:700;color:var(--accent)}
+    ul,ol{padding-left:22px}li{margin:5px 0}code{background:#181818;padding:1px 5px;color:#ddd}footer{margin-top:38px;border-top:1px solid var(--line);padding-top:14px;color:var(--muted);font-size:.9rem}
+    @media(max-width:720px){main{padding:24px 16px 44px}.grid{grid-template-columns:1fr}table{font-size:.85rem}th,td{padding:8px 7px} .wide{overflow-x:auto}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="tag">产品调研 · 排序建议</p>
+    <h1>创作者素材工作流缺口</h1>
+    <p class="lede">按插画、平面与视觉设计、影视动画游戏、摄影后期、内容创作与研究六类工作流，梳理值得补齐的能力与来源，并按用户价值和实现难度排序。</p>
+    <p class="muted">基于仓库代码、README 与更新日志的只读盘点。站点接入成本为初步估算，正式立项前应验证访问方式、账号要求、条款、下载质量和维护稳定性。</p>
+  </header>
+
+  <section>
+    <h2>当前基线</h2>
+    <p>项目已经具备本地多格式素材库、标签与全文检索、在线图库搜索/选图导入，以及画师订阅同步。订阅同步的显式来源为 Pixiv、Danbooru、Gelbooru 和 gallery-dl 自定义来源。在线图库搜索只明确实现 Pixiv、Danbooru、Gelbooru。</p>
+    <p>X、FANBOX、Bluesky、Misskey、Mastodon、Tumblr 等可出现在头像获取或资料链接流程中，这不能推断为作品订阅能力。YouTube、Bilibili、Vimeo 当前主要用于链接识别、书签或播放器入口。</p>
+    <div class="note"><strong>排序口径</strong><br>用户价值 5 表示覆盖人群广、能显著减少整理成本。难度 5 表示适配、授权、维护或数据建模复杂。综合顺序优先考虑高价值且可分阶段交付的项目，评分是产品判断，不是工期承诺。</div>
+  </section>
+
+  <section>
+    <h2>建议的综合推进顺序</h2>
+    <div class="wide">
+    <table>
+      <thead><tr><th>顺序</th><th>缺口与交付边界</th><th>用户价值</th><th>难度</th><th>适用人群</th><th>建议理由</th></tr></thead>
+      <tbody>
+        <tr><td class="priority">1</td><td><strong>作品来源与权利信息</strong><br>统一记录作者、原始页面、采集时间、许可/授权说明、使用限制和备注；支持检索与导出。</td><td class="score high">5 / 5</td><td class="score medium">2 / 5</td><td>六类人群</td><td>跨站通用，降低素材失去出处、误用授权的风险。不依赖某个站点 API，适合先做基础层。</td></tr>
+        <tr><td class="priority">2</td><td><strong>RSS / Atom 与播客订阅</strong><br>订阅信息源，保存条目元数据、链接、封面和发布时间；用户选择保存正文或媒体。</td><td class="score high">4 / 5</td><td class="score medium">2 / 5</td><td>内容创作者、研究者、设计师</td><td>标准化程度较高，能覆盖博客、新闻、播客和部分作品更新，接入面广且不绑定单一平台。</td></tr>
+        <tr><td class="priority">3</td><td><strong>摄影元数据检索</strong><br>读取 EXIF、IPTC、XMP，按相机、镜头、日期、焦距、曝光参数和关键词过滤。</td><td class="score high">4 / 5</td><td class="score medium">3 / 5</td><td>摄影师、后期团队、设计师</td><td>主要针对本地文件，可控性强；同时提升参考图和拍摄素材的查找效率。</td></tr>
+        <tr><td class="priority">4</td><td><strong>Behance / ArtStation 作品集来源</strong><br>作者主页发现、作品列表、项目多图、封面与原页面归档。先探测并验证数据可用性，再决定原生适配或通用导入。</td><td class="score high">4 / 5</td><td class="score hard">4 / 5</td><td>插画师、概念设计、视觉设计</td><td>直接补上作品集平台空白，专业相关性高。网页结构、访问限制及原图许可增加维护成本。</td></tr>
+        <tr><td class="priority">5</td><td><strong>系列、组图与跨来源去重</strong><br>把多页作品、项目图组、同一作品的不同分辨率关联起来；按内容哈希和来源 ID 辅助去重。</td><td class="score high">4 / 5</td><td class="score medium">3 / 5</td><td>插画、设计、摄影、研究</td><td>现有站点也能受益，避免新增来源后素材重复膨胀。应先明确“同一作品”和“相似版本”的区分规则。</td></tr>
+        <tr><td class="priority">6</td><td><strong>YouTube / Bilibili 创作者订阅</strong><br>频道或 UP 主更新列表、播放列表同步、标题/发布时间/封面/章节/字幕信息归档。</td><td class="score high">4 / 5</td><td class="score hard">4 / 5</td><td>影视、动画、游戏、内容创作者、研究者</td><td>现有视频链接能力可以延伸为持续追踪。媒体下载、账号登录和平台规则需分开处理。</td></tr>
+        <tr><td class="priority">7</td><td><strong>摄影作品站点</strong><br>评估 Flickr、SmugMug、500px 的公开作品、相册和授权元数据接入。</td><td class="score medium">3 / 5</td><td class="score hard">4 / 5</td><td>摄影师、后期团队</td><td>垂直人群价值明确，但平台覆盖分散，原图权限与 API 可用性需逐站验证。先选一个有稳定授权路径的站点做试点。</td></tr>
+        <tr><td class="priority">8</td><td><strong>影视与动画研究工具</strong><br>本地视频关键帧提取、时间码备注、字幕索引与检索、分镜/参考帧集合。</td><td class="score high">4 / 5</td><td class="score hard">4 / 5</td><td>影视、动画、游戏、研究者</td><td>可把视频素材从“能播放”推进到“可研究、可引用”。处理成本和交互设计复杂，建议先做单文件关键帧与时间码原型。</td></tr>
+        <tr><td class="priority">9</td><td><strong>设计项目与版本关系</strong><br>把客户/项目/交付批次、源文件、导出稿、字体和参考素材关联起来。</td><td class="score medium">3 / 5</td><td class="score medium">3 / 5</td><td>平面设计师、视觉设计团队</td><td>能改善项目整理，但需控制模型复杂度。优先复用现有文件夹、标签和备注，先验证结构化项目实体是否必要。</td></tr>
+        <tr><td class="priority">10</td><td><strong>更多社交视觉平台</strong><br>评估 DeviantArt、Cara、Tumblr、Instagram、Pinterest 的公开主页与作品流。</td><td class="score medium">3 / 5</td><td class="score hard">5 / 5</td><td>插画、视觉设计、内容创作者</td><td>潜在覆盖面大，但访问限制、反自动化机制与条款风险更高。避免一次承诺多站同步，先做可访问性验证。</td></tr>
+        <tr><td class="priority">11</td><td><strong>商业资源市场来源</strong><br>评估 Adobe Stock、Freepik、Gumroad、BOOTH、Unity/Unreal Marketplace 的购买记录或用户授权资源整理。</td><td class="score medium">3 / 5</td><td class="score hard">5 / 5</td><td>平面设计、影视、动画、游戏</td><td>用户价值取决于资源授权和账号访问。首阶段宜管理来源与许可记录，不默认抓取付费内容。</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>按实现难度分层</h2>
+    <div class="grid">
+      <div class="item"><h3 class="high">较易，难度 1–2</h3><p>来源与权利信息字段、RSS/Atom 与播客订阅基础、导出来源清单。</p><p class="muted">主要工作在数据模型、解析和同步状态。建议作为近期产品基础能力。</p></div>
+      <div class="item"><h3 class="medium">中等，难度 3</h3><p>EXIF/IPTC/XMP 检索、组图/系列关联、设计项目关系模型。</p><p class="muted">需评估索引体量、旧库兼容与批量编辑体验，可以分批导入元数据。</p></div>
+      <div class="item"><h3 class="hard">较难，难度 4</h3><p>Behance/ArtStation、YouTube/Bilibili、Flickr/SmugMug/500px、字幕与关键帧工作流。</p><p class="muted">需要站点验证、账号与限流处理，或增加媒体处理和索引链路。</p></div>
+      <div class="item"><h3 class="hard">高风险高维护，难度 5</h3><p>Instagram/Pinterest 等受限社交平台，以及商业资源市场自动化。</p><p class="muted">先验证服务规则和合法授权路径，再决定是否值得进入产品范围。</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>分阶段建议</h2>
+    <ol>
+      <li><strong>建立可信素材档案。</strong> 来源、作者、采集时间、许可、项目备注可搜索、可导出。</li>
+      <li><strong>提升本地资料检索。</strong> 摄影元数据与视频字幕/时间码各做窄范围试点，以真实素材验证检索价值。</li>
+      <li><strong>扩展标准化订阅源。</strong> 先完成 RSS/Atom 和播客，再测量用户对更新追踪与内容保存的需求。</li>
+      <li><strong>试点专业作品集。</strong> 从 Behance 或 ArtStation 中选一个，验证主页、分页、多图、原图访问与稳定性后再定原生适配。</li>
+      <li><strong>最后处理高维护站点。</strong> 社交网络和商业市场逐站调研，基于用户需求与访问合规性决定是否投入。</li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>每个站点进入开发前的检查项</h2>
+    <ul>
+      <li>是否有官方 API、RSS 或可持续的公开数据入口。</li>
+      <li>是否需要登录、Cookie 或付费账号，凭据如何本地保护与验证。</li>
+      <li>作品元数据、分页、多图、原图链接和删除/改名状态是否可获取。</li>
+      <li>服务条款是否允许自动访问或下载，授权信息能否随素材保留。</li>
+      <li>限流、代理、失败重试和站点变更的维护成本是否可接受。</li>
+      <li>明确该来源是“搜索”“订阅”“下载”“书签归档”中的哪种能力，避免能力名称造成误解。</li>
+    </ul>
+  </section>
+
+  <footer>本方案是基于当前仓库现状的产品排序建议，不代表第三方站点已有稳定 API 或允许自动下载。评分可在收集目标用户访谈与站点验证结果后调整。</footer>
+</main>
+</body>
+</html>

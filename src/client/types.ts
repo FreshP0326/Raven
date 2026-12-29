@@ -46,7 +46,7 @@ export interface MediaAccess {
   expiresAt: number;
 }
 
-export type GallerySort = "newest" | "oldest" | "btime" | "name" | "size" | "rating" | "ext" | "random";
+export type GallerySort = "newest" | "oldest" | "btime" | "published" | "name" | "size" | "rating" | "ext" | "random";
 
 export type GallerySortOrder = "desc" | "asc";
 
@@ -201,6 +201,7 @@ export interface AuthSessionSummary {
 }
 
 export interface LibraryResponse {
+  deferredCovers?: boolean;
   tagCount?: number;
   engine: LibraryEngineKind;
   contentRevision: string;

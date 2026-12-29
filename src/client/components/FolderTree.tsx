@@ -1,5 +1,5 @@
 import { memo, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { DragEvent, RefObject } from "react";
+import type { DragEvent, ReactNode, RefObject } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, Folder as FolderIcon, Images, Search, Tag, Trash2, X } from "lucide-react";
 import { FolderContext, FolderGlyph } from "./FolderMenu";
@@ -12,6 +12,7 @@ import type { Folder } from "../types";
 
 interface FolderTreeProps {
   folders: Folder[];
+  loadStatus?: ReactNode;
   selected: string | null;
   totalItemCount?: number;
   showCounts?: boolean;
@@ -336,6 +337,7 @@ const FolderSearchResult = memo(function FolderSearchResult({ folder, path, sele
 export const FolderTree = memo(function FolderTree({
   onBlankMenu,
   folders,
+  loadStatus,
   selected,
   totalItemCount,
   showCounts = true,
@@ -579,7 +581,7 @@ export const FolderTree = memo(function FolderTree({
           }
         }}
       >
-        {isSearching ? (
+        {isSearching ? loadStatus ?? (
           results.length > 0 ? (
             <div className="folder-search-results" aria-label="文件夹搜索结果">
               <small>{results.length.toLocaleString()} 个结果</small>
@@ -634,6 +636,7 @@ export const FolderTree = memo(function FolderTree({
                 {showCounts && typeof tagCount === "number" && tagCount > 0 && <span className="folder-count">{tagCount.toLocaleString()}</span>}
               </button>
             )}
+            {loadStatus}
             {virtualized ? (
               <div
                 ref={folderListRef}

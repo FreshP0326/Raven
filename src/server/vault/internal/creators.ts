@@ -5,7 +5,7 @@ import type Database from "better-sqlite3";
 
 // Loaded dynamically because read-worker-process.ts runs creators.ts directly under Node 24 type stripping.
 const subSuffix = import.meta.url.endsWith(".ts") ? "ts" : "js";
-const { isUnsupportedSyncUrl, normalizeProviderSource, sites, UNSUPPORTED_SYNC_MESSAGE }: typeof import("../../subscription.js") =
+const { gallerySiteForUrl, isUnsupportedSyncUrl, normalizeProviderSource, sites, UNSUPPORTED_SYNC_MESSAGE }: typeof import("../../subscription.js") =
   await import(`../../subscription.${subSuffix}`);
 
 type Db = Database.Database;
@@ -552,12 +552,12 @@ export function creatorDetail(
 ) {
   const stats = db.prepare(`SELECT coalesce(sum(a.size),0) AS bytes, coalesce(sum(f.unread),0) AS unread,
     count(*) FILTER (WHERE a.star>0) AS starred
-    FROM asset_creators ac JOIN assets a ON a.rowid_pk=ac.asset_id
+    FROM asset_creators ac CROSS JOIN assets a ON a.rowid_pk=ac.asset_id
     LEFT JOIN creator_feed f ON f.asset_id=ac.asset_id
     WHERE ac.creator_id=? AND a.is_deleted=0`).get(id) as { bytes: number; unread: number; starred: number };
   type Image = { id: string; name: string; ext: string; modificationTime: number };
   const images = `SELECT a.uid AS id, a.name, a.ext, a.modification_time AS modificationTime
-    FROM asset_creators ac JOIN assets a ON a.rowid_pk=ac.asset_id
+    FROM asset_creators ac CROSS JOIN assets a ON a.rowid_pk=ac.asset_id
     WHERE ac.creator_id=? AND a.is_deleted=0 AND a.media_type IN ('image','animation')`;
   const chosen = db.prepare(`SELECT p.slot, p.position, a.uid AS id, a.name, a.ext, a.modification_time AS modificationTime
     FROM creator_profile_images p JOIN assets a ON a.rowid_pk=p.asset_id
@@ -614,7 +614,7 @@ export function creatorPreviews(db: Db, creatorIds: readonly string[]): Record<s
       `SELECT c.id,
          (SELECT json_group_array(json_object('id', uid, 'modificationTime', modification_time)) FROM (
            SELECT art.uid, art.modification_time
-           FROM asset_creators ac JOIN assets art ON art.rowid_pk = ac.asset_id
+           FROM asset_creators ac CROSS JOIN assets art ON art.rowid_pk = ac.asset_id
            WHERE ac.creator_id = c.id AND art.is_deleted = 0 AND art.media_type IN ('image', 'animation')
            ORDER BY ac.asset_id DESC LIMIT 3
          )) previews
@@ -631,6 +631,18 @@ export function creatorPreviews(db: Db, creatorIds: readonly string[]): Record<s
 
 const UNREAD_COUNT_SQL = `SELECT count(*) FROM creator_feed
   WHERE unread = 1 AND asset_id NOT IN (SELECT rowid_pk FROM assets WHERE is_deleted = 1)`;
+
+// Keep the extra aggregation off the default sidebar load path.
+export function creatorSortStats(db: Db) {
+  return db.prepare(`
+    SELECT ac.creator_id AS id, max(a.created_at) AS recent,
+      count(*) FILTER (WHERE f.unread = 1) AS unread,
+      count(*) FILTER (WHERE a.star > 0) AS starred
+    FROM asset_creators ac JOIN assets a ON a.rowid_pk = ac.asset_id
+    LEFT JOIN creator_feed f ON f.asset_id = ac.asset_id
+    WHERE a.is_deleted = 0 GROUP BY ac.creator_id
+  `).all() as { id: string; recent: number; unread: number; starred: number }[];
+}
 
 export function computeCreatorUsage(db: Db): Array<{ id: string; count: number; updated: number }> {
   return db
@@ -794,7 +806,7 @@ export function validateGalleryUrl(value:string) {
   if(url.protocol!=="https:" || url.username || url.password || url.port || url.hash ||
     [...url.searchParams.keys()].some(key=>/token|auth|secret|pass|key|signature|cookie/i.test(key)))
     throw new CreatorInputError("请使用无认证参数的公开 HTTPS 地址");
-  if(!hosts.includes(url.hostname))throw new CreatorInputError("请先在服务器 RAVEN_GALLERY_HOSTS 中允许该域名");
+  if(!gallerySiteForUrl(url) && !hosts.includes(url.hostname))throw new CreatorInputError("请先在服务器 RAVEN_GALLERY_HOSTS 中允许该域名");
   return url.href;
 }
 
@@ -992,7 +1004,7 @@ export function mutateCreator(db: Db, input: Record<string, unknown>) {
         if(!Array.isArray(list) || list.length>200 || !list.every(v=>typeof v==="string" && v.length<=200))
           throw new CreatorInputError("标签或分级无效");
       }
-      if(typeof maxItems!=="number" || !Number.isInteger(maxItems) || maxItems<0 || maxItems>500 ||
+      if((maxItems !== undefined && (typeof maxItems!=="number" || !Number.isInteger(maxItems) || maxItems<0 || maxItems>100000)) ||
         typeof initialAfter!=="string" || initialAfter && !Number.isFinite(Date.parse(initialAfter)) ||
         typeof convert!=="string" || !["","inherit","webp","avif"].includes(convert) ||
         (includeVideos !== undefined && typeof includeVideos !== "boolean")) throw new CreatorInputError("同步参数无效");
@@ -1011,6 +1023,30 @@ export function mutateCreator(db: Db, input: Record<string, unknown>) {
       if (input.remove===true && typeof input.tag==="string") {
         db.prepare("DELETE FROM creator_extra_sources WHERE creator_id=? AND provider=? AND tag=?").run(id,provider,input.tag);
         db.prepare("DELETE FROM creator_source_health WHERE creator_id=? AND provider=? AND tag=?").run(id,provider,input.tag);
+        if (input.unbind === true) {
+          // Appending another account can mirror the primary row in extra sources.
+          const removed = db.prepare("DELETE FROM creator_sources WHERE creator_id=? AND provider=? AND tag=?").run(id,provider,input.tag);
+          if (removed.changes) {
+            const promoted = db.prepare(`INSERT INTO creator_sources(creator_id,provider,tag)
+              SELECT creator_id,provider,tag FROM creator_extra_sources WHERE creator_id=? AND tag<>'' ORDER BY rowid LIMIT 1`).run(id);
+            if (!promoted.changes && provider !== "pixiv") {
+              db.prepare(`INSERT INTO creator_sources(creator_id,provider,tag)
+                SELECT creator_id,provider,external_id FROM creator_identities WHERE creator_id=? AND provider='pixiv'
+                AND external_id<>'' AND external_id NOT GLOB '*[^0-9]*'
+                AND NOT EXISTS (SELECT 1 FROM creator_extra_sources WHERE creator_id=? AND provider='pixiv')
+                ORDER BY external_id LIMIT 1`).run(id,id);
+            }
+            if (!db.prepare("SELECT 1 FROM creator_sources WHERE creator_id=?").get(id)) {
+              db.prepare("DELETE FROM creator_schedule WHERE creator_id=?").run(id);
+              db.prepare("UPDATE creators SET subscribed=0 WHERE id=?").run(id);
+            }
+          }
+          if (provider === "pixiv" && db.prepare("SELECT 1 FROM creator_identities WHERE creator_id=? AND provider='pixiv'").get(id)) {
+            db.prepare(`INSERT INTO creator_extra_sources(creator_id,provider,tag)
+              SELECT ?, 'pixiv', '' WHERE NOT EXISTS (SELECT 1 FROM creator_extra_sources WHERE creator_id=? AND provider='pixiv')
+              AND NOT EXISTS (SELECT 1 FROM creator_sources WHERE creator_id=? AND provider='pixiv')`).run(id,id,id);
+          }
+        }
         break;
       }
       if (!input.append) db.prepare("DELETE FROM creator_source_health WHERE creator_id=? AND provider=?").run(id,provider);

@@ -18,6 +18,7 @@ export function CanvasRows(p: {
   change: (d: GalleryDisplayPreferences) => void;
   mode: ViewMode;
   layout: (v: ViewMode) => void;
+  supportsPublication?: boolean;
   sort: GallerySort;
   order: GallerySortOrder;
   sortBy: (s: GallerySort) => void;
@@ -60,6 +61,7 @@ export function CanvasRows(p: {
             {(
               [
                 ["newest", "添加日期"],
+                ...(p.supportsPublication ? [["published", "发布时间"]] as const : []),
                 ["rating", "星级评分"],
                 ["size", "文件尺寸"],
                 ["random", "随机排序"],

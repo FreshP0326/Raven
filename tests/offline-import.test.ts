@@ -39,7 +39,7 @@ async function waitForTrashJob(app: FastifyInstance, timeoutMs = 15_000): Promis
 import { registerImportRoutes } from "../src/server/import-routes.js";
 import { Readable } from "node:stream";
 import { readNote } from "../src/server/notes.js";
-import { saveEagleNote, deleteFolderOffline, moveFolderOffline, moveItemsOffline, writeItemOffline, writeItemsOffline } from "../src/server/offline-import.js";
+import { saveEagleNote, deleteFolderOffline, moveFolderOffline, moveItemsOffline, writeItemsOffline } from "../src/server/offline-import.js";
 
 vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<typeof fs>() }));
 const roots: string[] = [];
@@ -385,12 +385,12 @@ describe("offline import", () => {
     const stagedFile = join(fixture.dataDir, "unsafe.png");
     await writeFile(stagedFile, Buffer.from("image"));
 
-    await expect(writeItemOffline({
+    await expect(writeItemsOffline([{
       libraryRoot: fixture.root,
       stagingPath: stagedFile,
       relativePath: "../escape.png",
       targetFolderId: null,
-    })).rejects.toThrow("相对路径不合法");
+    }])).rejects.toThrow("相对路径不合法");
   });
 
   it("does not poison the cached mtime index when a batch fails before publishing", async () => {
@@ -400,7 +400,7 @@ describe("offline import", () => {
     const last = join(fixture.dataDir, "last.png");
     await writeFile(first, Buffer.from("first"));
     await writeFile(last, Buffer.from("last"));
-    await writeItemOffline({ libraryRoot: fixture.root, stagingPath: first, relativePath: "first.png", targetFolderId: null });
+    await writeItemsOffline([{ libraryRoot: fixture.root, stagingPath: first, relativePath: "first.png", targetFolderId: null }]);
     const batchFirst = join(fixture.dataDir, "batch-first.png");
     await writeFile(batchFirst, Buffer.from("batch-first"));
 
@@ -409,7 +409,7 @@ describe("offline import", () => {
       { libraryRoot: fixture.root, stagingPath: broken, relativePath: "missing.png", targetFolderId: null },
     ])).rejects.toThrow();
 
-    await writeItemOffline({ libraryRoot: fixture.root, stagingPath: last, relativePath: "last.png", targetFolderId: null });
+    await writeItemsOffline([{ libraryRoot: fixture.root, stagingPath: last, relativePath: "last.png", targetFolderId: null }]);
     const mtime = JSON.parse(await readFile(join(fixture.root, "mtime.json"), "utf8")) as Record<string, number>;
     expect(mtime.all).toBe(3);
     expect(Object.keys(mtime)).toHaveLength(4);

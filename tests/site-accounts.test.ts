@@ -1,6 +1,6 @@
+import { makeTempDir } from "./temp-directory.js";
 import Fastify from "fastify";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,27 +17,19 @@ import { classifyDownloadError, writeGalleryDlTempConfig } from "../src/server/c
 import { saveNetworkSettings } from "../src/server/network-settings.js";
 import { registerOnlineGalleryRoutes } from "../src/server/online-gallery.js";
 
-const dirs: string[] = [];
-async function makeDataDir() {
-  const dir = await mkdtemp(join(tmpdir(), "site-accounts-test-"));
-  dirs.push(dir);
-  return dir;
-}
-
 describe("unified site accounts", () => {
   beforeEach(() => {
     process.env.RAVEN_DISABLE_DPAPI = "1";
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     delete process.env.RAVEN_DISABLE_DPAPI;
     clearSiteAccountsKeyCache();
     vi.unstubAllGlobals();
-    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
   });
 
   it("encrypts credentials at rest and reloads them after clearing key cache", async () => {
-    const dataDir = await makeDataDir();
+    const dataDir = makeTempDir("site-accounts-test-");
     await saveSiteAccount(dataDir, "danbooru", { login: "my_user", apiKey: "super-secret-api-key-123" });
     await saveSiteAccount(dataDir, "pixiv", {
       phpsessid: "987654_pixivSessionSecret",
@@ -131,7 +123,7 @@ describe("unified site accounts", () => {
   });
 
   it("reports nested fetch connect timeouts cleanly on verify-download without mentioning gallery-dl", async () => {
-    const dataDir = await makeDataDir();
+    const dataDir = makeTempDir("site-accounts-test-");
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw new TypeError("fetch failed", {
         cause: Object.assign(new Error("Connect Timeout Error (timeout: 10000ms)"), {
@@ -160,8 +152,36 @@ describe("unified site accounts", () => {
     }
   });
 
+  it("requires consent to save an offline Pixiv session and never overrides a rejection", async () => {
+    const dataDir = makeTempDir("site-accounts-test-");
+    const app = Fastify();
+    registerOnlineGalleryRoutes(app, async () => true, dataDir);
+    const fetch = vi.fn().mockRejectedValue(new TypeError("fetch failed", { cause: { code: "ECONNRESET" } }));
+    vi.stubGlobal("fetch", fetch);
+    const save = (saveIfOffline: boolean) => app.inject({
+      method: "PUT", url: "/api/admin/site-accounts/pixiv", payload: { phpsessid: "123_new", saveIfOffline },
+    });
+    try {
+      await saveSiteAccount(dataDir, "pixiv", { phpsessid: "123_old", lastVerifiedAt: new Date().toISOString() });
+      expect((await save(false)).json().code).toBe("pixiv-unreachable");
+      fetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+      const denied = await save(true);
+      expect(denied.statusCode).toBe(502);
+      expect(denied.json().code).toBe("pixiv-access-denied");
+      expect((await readSiteAccounts(dataDir)).pixiv?.phpsessid).toBe("123_old");
+      expect((await save(true)).statusCode).toBe(200);
+      expect((await readSiteAccounts(dataDir)).pixiv).toMatchObject({ phpsessid: "123_new", lastVerifiedAt: null });
+      fetch.mockResolvedValueOnce(Response.json({ body: { thumbnails: { illust: [] }, page: { ids: [] } } }));
+      expect((await save(false)).statusCode).toBe(200);
+      expect(fetch.mock.calls.every(([url]) => url.pathname === "/ajax/follow_latest/illust")).toBe(true);
+      expect((await readSiteAccounts(dataDir)).pixiv?.lastVerifiedAt).toBeTruthy();
+    } finally {
+      await app.close();
+    }
+  });
+
   it("exposes unified site account CRUD, verification, and real download verification routes", async () => {
-    const dataDir = await makeDataDir();
+    const dataDir = makeTempDir("site-accounts-test-");
     const png = await sharp({ create: { width: 16, height: 12, channels: 3, background: "#4488cc" } }).png().toBuffer();
     vi.stubGlobal("fetch", vi.fn(async (input: URL | string) => {
       const target = String(input);
@@ -214,26 +234,26 @@ describe("unified site accounts", () => {
   });
 
   it("detects keyring marker metadata and falls back to local-keyfile when disabled", async () => {
-    const dirMac = await makeDataDir();
+    const dirMac = makeTempDir("site-accounts-test-");
     await writeFile(join(dirMac, "site-accounts.key.keyring"), JSON.stringify({
       version: 1, backend: "macos-keychain", account: "0123456789abcdef",
     }));
     await expect(getSiteAccountStorageProtection(dirMac)).resolves.toBe("macos-keychain");
 
-    const dirLinux = await makeDataDir();
+    const dirLinux = makeTempDir("site-accounts-test-");
     await writeFile(join(dirLinux, "site-accounts.key.keyring"), JSON.stringify({
       version: 1, backend: "linux-secret-service", account: "fedcba9876543210",
     }));
     await expect(getSiteAccountStorageProtection(dirLinux)).resolves.toBe("linux-secret-service");
 
-    const dirFallback = await makeDataDir();
+    const dirFallback = makeTempDir("site-accounts-test-");
     await expect(getSiteAccountStorageProtection(dirFallback)).resolves.toBe("local-keyfile");
     await saveSiteAccount(dirFallback, "danbooru", { login: "u", apiKey: "k-fallback" });
     await expect(getSiteAccountStorageProtection(dirFallback)).resolves.toBe("local-keyfile");
   });
 
   it("classifies Gelbooru HTTP 401 verify failures as auth-failed", async () => {
-    const dataDir = await makeDataDir();
+    const dataDir = makeTempDir("site-accounts-test-");
     await saveSiteAccount(dataDir, "gelbooru", { login: "123456", apiKey: "bad-key" });
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 401 })));
 
@@ -249,7 +269,7 @@ describe("unified site accounts", () => {
   });
 
   it("includes direct-mode proxy guidance on Gelbooru verify timeout", async () => {
-    const dataDir = await makeDataDir();
+    const dataDir = makeTempDir("site-accounts-test-");
     await saveSiteAccount(dataDir, "gelbooru", { login: "123456", apiKey: "secret-key" });
     await saveNetworkSettings(dataDir, {
       proxyMode: "direct",
@@ -279,38 +299,37 @@ describe("unified site accounts", () => {
     }
   });
 
-  it("marks behance, artstation, instagram, and pinterest as unsupported across summary and routes", async () => {
-    const dataDir = await makeDataDir();
-    const summaries = summarizeSiteAccounts({ version: 1 }, false);
-    for (const site of ["behance", "artstation", "instagram", "pinterest"] as const) {
-      expect(summaries.find((s) => s.site === site)?.capabilities).toEqual({
-        browse: "unsupported",
-        favorites: "unsupported",
-        original: "unsupported",
-        sync: "unsupported",
-      });
-    }
+  it("requires the tool for gallery sources and rejects mismatched sites and cookies", async () => {
+    const dir = makeTempDir("site-accounts-test-");
     const app = Fastify();
-    registerOnlineGalleryRoutes(app, async () => true, dataDir);
+    registerOnlineGalleryRoutes(app, async () => true, dir);
     try {
       for (const site of ["behance", "artstation", "instagram", "pinterest"]) {
-        const putRes = await app.inject({ method: "PUT", url: `/api/admin/site-accounts/${site}`, payload: { credential: "abc" } });
-        expect(putRes.statusCode).toBe(400);
-        expect(putRes.json().error).toBe("该站点暂不支持");
-        const verifyRes = await app.inject({ method: "POST", url: `/api/admin/site-accounts/${site}/verify` });
-        expect(verifyRes.statusCode).toBe(400);
-        const dlRes = await app.inject({ method: "POST", url: "/api/admin/site-accounts/verify-site-download", payload: { site, url: `https://www.${site}.com/test` } });
-        expect(dlRes.statusCode).toBe(400);
-        const delRes = await app.inject({ method: "DELETE", url: `/api/admin/site-accounts/${site}` });
-        expect(delRes.statusCode).toBe(200);
+        expect(summarizeSiteAccounts({ version: 1 }, false).find(s => s.site === site)?.capabilities.sync).toBe("needs-tool");
+        const path = "/api/admin/site-accounts/";
+        expect((await app.inject({ method: "PUT", url: path + site, payload: { credential: ".example.com\tTRUE\t/\tTRUE\t0\tname\tvalue" } })).statusCode).toBe(400);
+        expect((await app.inject({ method: "POST", url: path + "verify-site-download", payload: { site, url: "https://example.org/artist" } })).statusCode).toBe(400);
       }
-    } finally {
-      await app.close();
-    }
+    } finally { await app.close(); }
+  });
+
+  it("checks the bound instance profile and keeps failed auth distinct from configuration", async () => {
+    const dir = makeTempDir("site-accounts-test-");
+    const app = Fastify();
+    registerOnlineGalleryRoutes(app, async () => true, dir);
+    const url = "/api/admin/site-accounts/mastodon";
+    try {
+      const fetch = vi.fn().mockResolvedValueOnce(Response.json({ id: "1", username: "demo" })).mockResolvedValueOnce(new Response(null, { status: 401 }));
+      vi.stubGlobal("fetch", fetch);
+      expect((await app.inject({ method: "PUT", url, payload: { domain: "mastodon.social", credential: "example" } })).statusCode).toBe(200);
+      expect((await app.inject({ method: "POST", url: url + "/verify" })).statusCode).toBe(200);
+      expect(String(fetch.mock.calls[0][0])).toBe("https://mastodon.social/api/v1/accounts/verify_credentials");
+      expect((await app.inject({ method: "POST", url: url + "/verify" })).statusCode).toBe(502);
+    } finally { await app.close(); }
   });
 
   it("probes live media CDN hosts for gelbooru and danbooru network checks", async () => {
-    const dataDir = await makeDataDir();
+    const dataDir = makeTempDir("site-accounts-test-");
     const urls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: URL | string) => {
       urls.push(String(input));

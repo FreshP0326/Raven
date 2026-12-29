@@ -9,7 +9,7 @@ import {
   buildMacOsLaunchAgentPlist,
   getAutostartStatus,
   getLinuxAutostartFile,
-  isLocalAutostartRequest,
+  registerAutostartRoutes,
   setAutostartEnabled,
 } from "../src/server/autostart.js";
 
@@ -22,16 +22,7 @@ function createApp() {
     }
     return true;
   };
-  app.get("/api/admin/autostart", async (request, reply) => {
-    if (!await requireAdmin(request, reply)) return;
-    return getAutostartStatus(process.cwd());
-  });
-  app.put<{ Body: { enabled?: unknown } }>("/api/admin/autostart", async (request, reply) => {
-    if (!await requireAdmin(request, reply)) return;
-    if (!isLocalAutostartRequest(request)) return reply.code(403).send({ error: "开机自动启动仅允许在本机访问时修改" });
-    if (typeof request.body?.enabled !== "boolean") return reply.code(400).send({ error: "enabled 必须是布尔值" });
-    return setAutostartEnabled(process.cwd(), request.body.enabled);
-  });
+  registerAutostartRoutes(app, requireAdmin);
   return app;
 }
 

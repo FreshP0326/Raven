@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>来源与权利信息 · 交互方向</title>
+<style>
+:root{color-scheme:dark;--bg:#000;--panel:#101010;--line:#383838;--text:#fff;--muted:#aaa;--accent:#9bd8ff;--good:#9fdbb2;--warn:#e8cf8b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}main{max-width:1120px;margin:auto;padding:28px 20px 48px}h1{font-size:26px;margin:2px 0 6px}h2{font-size:18px;margin:0}h3{font-size:14px;margin:0 0 8px}.intro{color:#c7c7c7;margin:0 0 20px}.option{border-top:1px solid var(--line);padding:17px 0 22px}.option-head{display:flex;gap:12px;align-items:baseline;margin-bottom:12px}.letter{color:var(--accent);font-weight:700}.summary{color:var(--muted);margin:0 0 12px}.mock{border:1px solid var(--line);background:#080808;padding:15px;max-width:760px}.titleline{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:12px}.asset{color:var(--muted);font-size:12px}.fields{display:grid;grid-template-columns:145px minmax(0,1fr);gap:9px 14px;align-items:center}.label{color:#c5c5c5}.input{border-bottom:1px solid #555;padding:5px 0;min-height:31px}.input.multiline{min-height:46px}.select{color:#e9e9e9}.help{color:#888;font-size:12px}.badge{display:inline-block;color:var(--good);border-bottom:1px solid #42604c;padding:1px 6px;margin-left:6px}.badge.warn{color:var(--warn);border-color:#665b39}.actions{display:flex;gap:14px;margin-top:13px;color:var(--accent);font-size:12px}.section{margin-top:13px;padding-top:11px;border-top:1px solid var(--line)}.rows{display:grid;grid-template-columns:1fr auto;gap:6px 12px;color:#d0d0d0;font-size:12px}.mock button{background:#fff;color:#000;border:0;padding:6px 11px;font:inherit}.matrix{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:8px}.matrix>div{border-top:1px solid var(--line);padding:10px 2px}.matrix p{margin:4px 0;color:#ccc}.foot{color:#929292;font-size:12px;margin-top:8px}@media(max-width:620px){main{padding:20px 13px}.fields{grid-template-columns:1fr;gap:3px}.label{margin-top:7px}.matrix{grid-template-columns:1fr}}
+</style></head>
+<body><main>
+<h1>来源与权利信息</h1>
+<p class="intro">先比较三种编辑入口。当前检查器已有来源网址、备注和标签，本稿探索如何补上作者、来源类型与许可说明。所有控件均为静态示意。</p>
+
+<section class="option">
+<div class="option-head"><span class="letter">方案 A</span><h2>在素材信息中直接展开来源字段</h2></div>
+<p class="summary">最短编辑路径。适合单个素材快速补充出处和许可，字段与现有来源网址、备注放在同一信息面板。</p>
+<div class="mock"><div class="titleline"><div><strong>素材信息</strong><div class="asset">blue-hour-study.png · PNG · 4.8 MB</div></div><span class="badge">已保存</span></div>
+<div class="fields"><div class="label">来源页面</div><div class="input">https://www.artstation.com/artwork/…</div>
+<div class="label">作者 / 创作者</div><div class="input">Mika Sato</div>
+<div class="label">来源类型</div><div class="input select">作品集 · ArtStation ▾</div>
+<div class="label">许可 / 使用范围</div><div class="input select">仅个人参考 ▾</div>
+<div class="label">使用限制</div><div class="input multiline">不可商用，需联系作者获取授权</div>
+<div class="label">采集时间</div><div class="input">2026-12-23 <span class="help">· 自动记录，可修改</span></div></div>
+<div class="actions"><span>保存</span><span>打开来源 ↗</span><span>清空权利信息</span></div></div>
+<div class="matrix"><div><h3>优势</h3><p>入口直接，字段一目了然，复用当前检查器。</p></div><div><h3>代价</h3><p>单素材面板会变长。需折叠低频字段或按区块收起。</p></div><div><h3>适合</h3><p>先交付单个素材记录和搜索，是建议的首版方向。</p></div></div>
+</section>
+
+<section class="option">
+<div class="option-head"><span class="letter">方案 B</span><h2>来源与授权作为可折叠档案区</h2></div>
+<p class="summary">把出处、许可和采集记录集中到独立区块，减少普通整理时的视觉负担。</p>
+<div class="mock"><div class="titleline"><div><strong>素材信息</strong><div class="asset">blue-hour-study.png · PNG · 4.8 MB</div></div><span class="badge">来源档案 · 已填写</span></div>
+<div class="fields"><div class="label">标签</div><div class="input">概念设计　夜景　色彩参考</div><div class="label">备注</div><div class="input">蓝紫色氛围参考</div></div>
+<div class="section"><h3>▾ 来源与授权</h3><div class="rows"><span>作者</span><span>Mika Sato</span><span>来源</span><span>ArtStation · 打开 ↗</span><span>许可</span><span>仅个人参考</span><span>限制</span><span>不可商用，联系作者</span><span>采集日期</span><span>2026-12-23</span></div><div class="actions"><span>编辑来源档案</span></div></div></div>
+<div class="matrix"><div><h3>优势</h3><p>常用标签和备注仍醒目，来源字段按需查看。</p></div><div><h3>代价</h3><p>编辑需要多一步展开，窄屏上需避免嵌套过深。</p></div><div><h3>适合</h3><p>信息面板字段较多，或多数素材没有许可说明的场景。</p></div></div>
+</section>
+
+<section class="option">
+<div class="option-head"><span class="letter">方案 C</span><h2>批量来源档案工作台</h2></div>
+<p class="summary">面向导入后的批量补录。允许多选素材，将相同来源或许可一次应用到整组。</p>
+<div class="mock"><div class="titleline"><div><strong>批量编辑 · 12 项</strong><div class="asset">选择对这些素材统一应用的来源信息</div></div><button>应用到 12 项</button></div>
+<div class="fields"><div class="label">来源页面</div><div class="input">https://www.behance.net/gallery/…</div>
+<div class="label">作者</div><div class="input">Yuki Tanaka</div>
+<div class="label">许可 / 使用范围</div><div class="input select">选择许可 ▾ <span class="help">留空则不修改</span></div>
+<div class="label">使用限制</div><div class="input">留空则不修改</div>
+<div class="label">操作方式</div><div class="input select">仅填写空字段 ▾</div></div>
+<div class="section"><div class="rows"><span>已选择</span><span>12 项素材</span><span>可编辑字段</span><span>来源、作者、许可、限制、采集日期</span></div></div></div>
+<div class="matrix"><div><h3>优势</h3><p>适合整组导入和项目收集，减少重复录入。</p></div><div><h3>代价</h3><p>批量冲突、部分成功与覆盖语义更复杂，需要防误覆盖。</p></div><div><h3>适合</h3><p>首版单项编辑验证后再做，作为后续效率增强。</p></div></div>
+</section>
+
+<p class="foot">三种方向都需要配套来源字段检索与导出。建议先验证 A 或 B 的单项流程，再根据真实批量补录需求扩展 C。</p>
+</main></body></html>

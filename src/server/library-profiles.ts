@@ -495,7 +495,7 @@ export class LibraryProfileStore implements EpochStorePort {
 
   async resolveActivePath(apiUrl: string): Promise<{ path: string; source: LibraryPathSource } | null> {
     const active = this.getActive();
-    if (this.isDetached(active)) return null;
+    if (active.engine !== "eagle" || this.isDetached(active)) return null;
     if (active.path) {
       const validation = await this.validatePath(active.path, false);
       if (validation.valid && validation.path) return { path: validation.path, source: active.pathSource };

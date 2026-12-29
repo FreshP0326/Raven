@@ -1,4 +1,4 @@
-.review-bar { flex: none; background: var(--surface); color: var(--text-secondary); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
+.review-bar { flex: none; background: var(--surface); color: var(--text-secondary); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); animation: bar-slide-up var(--duration-base) var(--ease-out) both; }
 .review-bar .lightbox-actions { justify-content: center; padding: 2px var(--space-2); }
 .review-bar .lightbox-actions + .lightbox-actions { justify-content: space-between; border-top: 1px solid var(--line); }
 .review-bar .lightbox-actions button { min-width: 0; width: auto; flex-shrink: 0; white-space: nowrap; color: var(--text-primary); }
@@ -29,6 +29,7 @@
   .review-bar .lightbox-actions button { font-size: 13px; }
 }
 .poteto-rail {
+  position: relative;
   z-index: 31;
   flex: 0 0 48px;
   width: 48px;
@@ -40,6 +41,23 @@
   border-right: 1px solid var(--line);
   background: var(--bg);
 }
+.poteto-rail::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--ind-w, 0px);
+  height: var(--ind-h, 0px);
+  border-radius: 5px;
+  background: var(--accent-dim);
+  transform: translate3d(var(--ind-x, 0px), var(--ind-y, 0px), 0);
+  opacity: 0;
+  pointer-events: none;
+}
+.poteto-rail[data-ind-has="true"]::before { opacity: 1; }
+.poteto-rail[data-ind-ready="true"]::before {
+  transition: transform 220ms var(--ease-spring), height 220ms var(--ease-spring), opacity var(--duration-fast) var(--ease-out);
+}
 .rail-domain {
   width: 100%;
   display: flex;
@@ -48,6 +66,8 @@
   gap: 4px;
 }
 .rail-button {
+  position: relative;
+  z-index: 1;
   width: 38px;
   min-height: 42px;
   display: flex;
@@ -70,6 +90,9 @@
 .rail-button.is-active {
   color: var(--accent);
   background: var(--accent-dim);
+}
+.poteto-rail[data-ind-has="true"] .rail-button.is-active {
+  background: transparent;
 }
 .rail-button.is-disabled {
   opacity: 0.48;

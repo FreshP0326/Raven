@@ -3,8 +3,9 @@
   display: flex; flex-direction: column; color: var(--text-primary); background: var(--surface-raised);
   border: 1px solid var(--line-strong); border-radius: 16px; box-shadow: var(--shadow-dialog);
   font-size: 13px; font-variant-numeric: tabular-nums;
+  animation: dialog-in var(--duration-base) var(--ease-out) both;
 }
-.gw::backdrop { background: var(--scrim); }
+.gw::backdrop { background: var(--scrim); animation: scrim-in var(--duration-fast) var(--ease-out) both; }
 .gw header, .gw-body, .gw-target, .gw-toolbar, .gw-toolbar label, .gw-toolbar > div, .gw-identity,
 .gw-tags, .gw-island, .gw-toast, .gw-editor > div { display: flex; align-items: center; gap: 8px; }
 .gw header { flex: none; padding: 16px 22px; border-bottom: 1px solid var(--line); gap: 12px; }
@@ -23,7 +24,7 @@
 .gw small { margin-left: auto; font-size: 12px; }
 .gw .gw-pending { background: color-mix(in srgb,var(--warn) 19%, transparent); color: color-mix(in srgb, var(--warn) 65%,var(--text-primary)); padding-block: 1px; }
 .gw-groups { overflow: auto; min-height: 0; flex: 1; }
-.gw-target { position: relative; gap: 0; border-radius: 7px; }
+.gw-target { position: relative; gap: 0; border-radius: 7px; transition: background-color var(--duration-fast) var(--ease-out), outline-color var(--duration-fast) var(--ease-out); }
 .gw-target > button { flex: 1; min-width: 0; }
 .gw-target > div { display: none; }
 .gw-target:not([data-over=true]):is(:hover,:focus-within) > div { display: flex; }
@@ -57,7 +58,9 @@
   min-width: 0; position: relative; padding: 11px; display: flex; flex-direction: column;
   justify-content: space-between; border-radius: 12px; border: 2px solid transparent; box-shadow: inset 0 0 0 1px var(--line-strong);
   background: var(--surface-raised); cursor: grab; user-select: none;
+  transition: box-shadow var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), background-color var(--duration-fast) var(--ease-out), opacity var(--duration-fast) var(--ease-out), scale var(--duration-instant) var(--ease-out);
 }
+.gw-card:active { cursor: grabbing; scale: 0.985; }
 .gw-card:hover { box-shadow: inset 0 0 0 1px var(--accent-border); }
 .gw-card[data-selected=true] { background: color-mix(in srgb, var(--accent) 6%, var(--surface-raised)); border-color: var(--accent); box-shadow: none; }
 .gw-art { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 4px; overflow: hidden; border-radius: 7px; }
@@ -67,8 +70,9 @@
 .gw-art > div { min-height: 0; min-width: 0; overflow: hidden; }
 .gw-card img[hidden] { display: none; }
 .gw-card .gw-check { position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; padding: 0;
-  border-radius: 50%; background: var(--surface-raised); border: 2px solid var(--line-strong); opacity: 0; box-shadow: var(--shadow-toast); }
+  border-radius: 50%; background: var(--surface-raised); border: 2px solid var(--line-strong); opacity: 0; box-shadow: var(--shadow-toast); transition: opacity var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-spring), background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out); }
 .gw-card:is(:hover,:focus-within) .gw-check, .gw-card .gw-check[aria-pressed=true] { opacity: 1; }
+.gw-card .gw-check[aria-pressed=true] { animation: raven-pop-in var(--duration-fast) var(--ease-spring); }
 .gw .gw-primary, .gw .gw-primary:hover:not(:disabled), .gw-card .gw-check[aria-pressed=true] {
   background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .gw-identity { min-width: 0; }
@@ -100,13 +104,13 @@
   background: var(--surface-raised); border-radius: 14px; padding: 10px; box-shadow: var(--shadow-pop);
   max-width: calc(100% - 16px); white-space: nowrap; width: max-content;
 }
-.gw-island { bottom: 16px; overflow-x: auto; scrollbar-width: thin; }
+.gw-island { bottom: 16px; overflow-x: auto; scrollbar-width: thin; animation: toast-in var(--duration-base) var(--ease-spring) both; }
 .gw-island strong { font-weight: 500; }
 .gw-island button:last-child { border-color: transparent; }
-.gw-toast { top: 62px; z-index: 1200; max-width: 78%; padding: 7px 12px; border-radius: 9px; }
+.gw-toast { top: 62px; z-index: 1200; max-width: 78%; padding: 7px 12px; border-radius: 9px; animation: toast-in var(--duration-base) var(--ease-out) both; }
 .gw-toast button { color: var(--accent); }
 .gw-drag { left: -1000px; top: 0; transform: none; color: var(--accent); }
-.gw-popup { font-size: 13px; }
+.gw-popup { font-size: 13px; animation: popover-in var(--duration-fast) var(--ease-out) both; }
 .gw-popup > button { padding: 7px; }
 @media (max-width: 900px) {
   .gw aside { flex-basis: 200px; padding-inline: 9px; }

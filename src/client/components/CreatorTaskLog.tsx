@@ -123,15 +123,29 @@ function SourceHold({task,busy,run}:Actions & {task:Task}) {
   </div>;
 }
 
-function SyncBatch({batch, items, query, renderTask, busy, run, showConversions}: Actions & {
+function SyncBatch({batch, items, query, scope, renderTask, busy, run, showConversions}: Actions & {
   batch: string;
   items: Task[];
   query: string;
+  scope: LogScope;
   renderTask: (task: Task) => ReactNode;
   showConversions: boolean;
 }) {
   const [open,setOpen] = useState(!!query || showConversions);
   const [successOpen,setSuccessOpen] = useState<boolean>();
+  const filterKey = query + ":" + scope;
+  const prevFilterRef = useRef({ filterKey, autoOpen: Boolean(query) || showConversions });
+  useLayoutEffect(() => {
+    const autoOpen = Boolean(query) || showConversions;
+    const prev = prevFilterRef.current;
+    if (filterKey !== prev.filterKey) {
+      setOpen(autoOpen);
+      setSuccessOpen(undefined);
+    } else if (autoOpen && !prev.autoOpen) {
+      setOpen(true);
+    }
+    prevFilterRef.current = { filterKey, autoOpen };
+  }, [filterKey, query, showConversions]);
   const done = items.filter(t=>t.state==="completed");
   const failed = items.filter(t=>t.state==="failed");
   const rest = items.filter(t=>t.state!=="completed" && t.state!=="failed");
@@ -188,13 +202,13 @@ function SyncBatch({batch, items, query, renderTask, busy, run, showConversions}
       }}>取消剩余</button>}
     </div>
     {(active || partial) && <div className="batch-meter" data-running={active} aria-hidden="true">
-      <span style={{width:done.length/total*100+"%"}}/><span style={{width:failed.length/total*100+"%"}}/>
+      <span style={{transform:`scaleX(${done.length/total})`}}/><span style={{transform:`scaleX(${failed.length/total})`}}/>
     </div>}
     <div className="batch-summary">{summary.filter(Boolean).join(" · ")}
       {errors && <span title={errors}> · {errors}</span>}
     </div>
     {[...blocked].map(([provider,task])=><SourceHold key={provider} task={task} busy={busy} run={run}/>)}
-    {rest.map(t=>t.recovery).filter(r=>r && r.current<r.limit).map(r=>r &&
+    {[...new Map(rest.flatMap(({ recovery }) => recovery && recovery.current < recovery.limit ? [[recovery.provider, recovery] as const] : [])).values()].map(r =>
       <div className="log-convert" key={r.provider}>{sites[r.provider]} 正在恢复 · 下载并发 {r.current}/{r.limit}</div>)}
     {open && <div className="batch-panel">
       {rows(failed)}{rows(rest)}
@@ -288,7 +302,7 @@ export function CreatorTaskLog({ onTools, names, profileId, mediaAccess, tasks, 
       </>}
       <div ref={log} className="batch-list">
         {rows.slice(0,limit).map(({batch,items})=>
-          <SyncBatch key={batch+":"+query+":"+scope} batch={batch} items={items} query={query} renderTask={renderTask} busy={busy} run={run}
+          <SyncBatch key={batch} batch={batch} items={items} query={query} scope={scope} renderTask={renderTask} busy={busy} run={run}
             showConversions={scope!=="全部" && !items.some(inScope)}/>)}
       </div>
       {other.map(([key,items])=><section className="sc-record" key={key}>

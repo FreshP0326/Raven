@@ -32,6 +32,7 @@ export type SortFieldOptionValue = Exclude<GallerySort, "oldest">;
 
 export const SORT_FIELD_OPTIONS: ReadonlyArray<{ value: SortFieldOptionValue; label: string }> = [
   { value: "newest", label: "添加日期" },
+  { value: "published", label: "发布时间" },
   { value: "btime", label: "创建日期" },
   { value: "name", label: "名称" },
   { value: "size", label: "文件大小" },
@@ -39,6 +40,8 @@ export const SORT_FIELD_OPTIONS: ReadonlyArray<{ value: SortFieldOptionValue; la
   { value: "ext", label: "扩展名" },
   { value: "random", label: "随机排列" },
 ];
+
+export const EAGLE_SORT_FIELD_OPTIONS = SORT_FIELD_OPTIONS.filter(option => option.value !== "published");
 
 export const SUBTITLE_FIELD_OPTIONS: ReadonlyArray<{ value: CardSubtitleField; label: string }> = [
   { value: "dimensions", label: "尺寸" },

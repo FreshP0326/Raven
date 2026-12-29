@@ -3,16 +3,16 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
 }
-.cg button, .cg small, .cg svg { flex-shrink: 0; white-space: nowrap; }
+.cg button:where(:not(.cg-trigger)), .cg small, .cg svg { flex-shrink: 0; white-space: nowrap; }
 .cg small { font: inherit; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.cg button {
+.cg:where(:not(.cg-bar)) button {
   display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   border: 1px solid transparent; border-radius: var(--radius-md); background: transparent;
   padding: 4px 6px; font: inherit; color: inherit; cursor: pointer;
 }
-.cg button:hover:not(:disabled), .cg-options label:hover { background: var(--surface-hover); }
+.cg:where(:not(.cg-bar)) button:hover:not(:disabled), .cg-options label:hover { background: var(--surface-hover); }
 .cg button:disabled { opacity: .5; cursor: default; }
-.cg button[aria-pressed=true], .cg-pill[data-active=true], .cg .cg-chip {
+.cg button[aria-pressed=true], .cg .cg-chip {
   color: var(--accent); border-color: var(--accent-border); background: var(--accent-dim);
 }
 .cg input:not([type=checkbox]) {
@@ -25,28 +25,36 @@
 .cg-bar, .cg-members, .cg-chips, .cg-panel form, .cg-panel footer, .cg-quick {
   display: flex; align-items: center; gap: 6px; min-width: 0;
 }
-.cg-bar { height: 34px; flex: 0 0 34px; padding: 0 4px 6px; }
-.cg-pill { position: relative; flex: 1; min-width: 0; border: 1px solid var(--line-strong); border-radius: var(--radius-md); }
-.cg-pill > button:first-child { width: 100%; height: 25px; padding: 0 5px; }
-.cg-pill[data-active=true] > button:first-child { padding-right: 36px; }
-.cg-pill .cg-clear { position: absolute; right: 17px; top: 2px; padding: 3px; }
-.cg-pill[data-active=true] svg:last-child:not(:first-child) { position: absolute; right: 4px; }
-.cg-caption { display: flex; align-items: center; gap: 3px; flex: 1; min-width: 0; position: relative; text-align: left; }
-.cg-caption > span, .cg-options span, .cg-chip > span {
+.cg-bar {
+  flex: none; margin: 8px var(--sidebar-px) 0; padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.cg-pill {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  flex: 1; min-width: 0; height: 24px;
+}
+.cg-trigger {
+  display: flex; align-items: center; gap: 6px; flex-shrink: 1; min-width: 0; height: 24px;
+  margin-left: -6px; padding: 3px 6px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: inherit; font-weight: var(--font-medium); cursor: pointer;
+}
+.cg-trigger::after {
+  content: ""; flex: none; border-inline: 4px solid transparent; border-top: 5px solid currentColor;
+}
+.cg-trigger:hover, .cg-clear:hover { background: var(--surface-hover); }
+.cg-pill[data-active=true] .cg-trigger, .cg-trigger[aria-expanded=true] {
+  color: var(--accent); background: var(--accent-dim);
+}
+.cg-trigger:focus-visible, .cg-clear:focus-visible { outline: 2px solid var(--accent); }
+.cg-info { flex-shrink: 0; display: flex; align-items: center; gap: 4px; }
+.cg-clear {
+  display: grid; place-items: center; width: 20px; height: 22px; padding: 0;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--accent); cursor: pointer;
+}
+.cg-caption, .cg-options span, .cg-chip > span {
   display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.cg-caption > span:nth-child(2) { flex: 1; }
-.cg-caption > span:first-child { position: absolute; inset: 0; visibility: hidden; }
-.cg-bar > button, .cg-members > div:last-of-type > button { padding: 4px; border-color: var(--line-strong); }
-.cg-bar > button { color: var(--text-secondary); }
-@container (max-width: 196px) {
-  .cg-bar { gap: 2px; padding-inline: 0; font-size: 11px; }
-  .cg-bar > button { padding: 2px; }
-  .cg-bar .cg-pill > button:first-child { padding-left: 3px; gap: 2px; }
-  .cg-pill[data-active=true] .cg-caption > span > span { display: none; }
-  .cg-pill[data-active=true] > button:first-child { padding-right: 34px; }
-  .cg-pill button > svg:first-child:not(:only-child) { display: none; }
-}
+.cg-members > div:last-of-type > button { padding: 4px; border-color: var(--line-strong); }
 .cg-panel {
   background: var(--surface-raised); border: 1px solid var(--line-strong);
   box-shadow: var(--shadow-pop); border-radius: var(--radius-xl);

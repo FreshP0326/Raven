@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raven 功能评估与开发建议 | Nephele 调研</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#000;color:#fff;font:16px/1.75 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1000px;margin:auto;padding:32px clamp(16px,4%,42px) 56px}
+h1,h2,h3{line-height:1.4;margin:0 0 10px}h1{font-size:clamp(24px,4vw,34px)}h2{font-size:22px;border-top:1px solid #424242;padding-top:18px;margin-top:30px}h3{font-size:17px;margin-top:18px}
+p,ul,ol,dl{margin:8px 0}ul,ol{padding-left:1.45em}li{margin:5px 0}a,h2 span,dt{color:#89dfcd}a{text-underline-offset:4px;text-decoration-thickness:1px}a:hover{color:white}nav{display:flex;flex-wrap:wrap;gap:4px 20px;margin-top:18px}small,footer{color:#bbb;font-size:14px}table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #313131;padding:9px 10px 9px 0}thead th{color:#ccc}th:first-child,td:nth-child(2){width:9em}dt{font-weight:bold;margin-top:12px}dd{margin:2px 0 0}footer{margin-top:30px;border-top:1px solid #444;padding-top:14px}
+@media(max-width:650px){main{padding-top:18px}thead{display:none}tr{display:grid;grid-template-columns:1fr auto;border-bottom:1px solid #333;padding:10px 0}th,td{border:0;padding:0}td:last-child{grid-column:1/-1;padding-top:4px}th:first-child,td:nth-child(2){width:auto}td:nth-child(2){color:#ccc}body{font-size:15px}}
+@media print{body{background:white;color:black;font-size:11pt}main{padding:0}a,dt,h2 span,small,footer,thead th{color:#222}nav{display:none}tr,li,dd{break-inside:avoid}h2,h3,dt{break-after:avoid}}
+</style></head>
+<body><main id="top"><header>
+<h1>Raven 功能评估与开发建议</h1>
+<p>调研对象为 <a href="https://nephele.arisfusion.com/zh/docs/features" target="_blank" rel="noopener noreferrer">Nephele Workshop</a>，对照 Raven 1.0 候选版工作区。2026 年 12 月 26 日</p>
+<p><strong>建议先做悬浮参考板和原图取色。</strong>让画师从现有图库选出几张图，放到绘图软件旁边，第二天还能接着用。长期投入优先给本地 AI 检索，让没有手动打标签的收藏也能被找到。</p>
+<nav aria-label="目录"><a href="#base">现有能力</a><a href="#list">功能清单</a><a href="#focus">五项重点</a><a href="#ideas">延伸方向</a><a href="#later">取舍</a><a href="#plan">开发顺序</a></nav></header>
+<section id="base"><h2><span>01</span>　Raven 已有的能力</h2>
+<dl><dt>管理与保护素材</dt><dd>兼容 Eagle，支持 Vault-V1、多库管理、快照、异盘备份、分享链接和访问权限。标签、颜色、评分等条件可用于筛选。</dd>
+<dt>发现与收集作品</dt><dd>已有站点账号管理、在线图库、Pixiv 周榜入口、多来源画师订阅、新作收件箱、来源与授权记录。可继续补充<a href="https://nephele.arisfusion.com/zh/docs/trending" target="_blank" rel="noopener noreferrer">趋势发现</a>和从作品直接订阅画师的入口。</dd>
+<dt>查看与使用素材</dt><dd>已有多图对照、局部标注、视频时间轴、音频和 3D 模型预览。手机可以通过局域网访问。独立参考板还需要实现画布操作、窗口联动与布局恢复。</dd></dl></section>
+<section id="list"><h2><span>02</span>　15 项候选功能</h2>
+<p>优先级反映对插画工作流的价值。难度按现有代码可复用程度、模型部署与外部依赖估计。点击功能名可打开 Nephele 对应文档。</p>
+<table><thead><tr><th>功能</th><th>优先级 · 难度</th><th>Raven 可以怎样实现</th></tr></thead><tbody>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/moodboard" target="_blank" rel="noopener noreferrer">悬浮参考板</a></th><td>优先 · 中高</td><td>复用图片预览和桌面窗口。先支持多图排布、置顶和布局保存，再接入视频与模型。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/indexing" target="_blank" rel="noopener noreferrer">本地自动打标</a></th><td>优先 · 中高</td><td>复用标签索引。将模型建议与手动标签、网站标签分开保存。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/search/similar" target="_blank" rel="noopener noreferrer">以图找参考</a></th><td>优先 · 中高</td><td>增加图像向量索引。保留现有感知哈希查重，分别处理找参考和清理重复图。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/search/eagle" target="_blank" rel="noopener noreferrer">自然语言搜索</a></th><td>优先 · 中高</td><td>结合图文模型和多语言检索，允许叠加画师、评分、颜色与尺寸条件。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/web-clipping" target="_blank" rel="noopener noreferrer">浏览器剪藏</a></th><td>优先 · 中</td><td>扩展右键保存图片，带回原始页面、作者和标题。入库前提示重复。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/search/reverse" target="_blank" rel="noopener noreferrer">图片反向溯源</a></th><td>优先 · 中</td><td>先匹配本地记录，用户选择后再联网反搜，审核匹配结果后关联画师。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/references" target="_blank" rel="noopener noreferrer">多平台聚合搜索</a></th><td>优先 · 中高</td><td>复用在线图库，按站点转换搜索词，合并重复作品并标出已入库项目。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/color-picker" target="_blank" rel="noopener noreferrer">取色与配色</a></th><td>优先 · 低至中</td><td>从原图取色，复制色值，提取多图色板，按配色继续找图。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/library" target="_blank" rel="noopener noreferrer">姿势检索</a></th><td>推荐 · 高</td><td>为人体关键点建立索引。先验证二次元比例、遮挡和透视对结果的影响。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/board-import" target="_blank" rel="noopener noreferrer">整板导入</a></th><td>推荐 · 中</td><td>借助下载队列导入 Pinterest、花瓣收藏板，保留分组、出处和失败记录。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/dashboard" target="_blank" rel="noopener noreferrer">素材库数据中心</a></th><td>推荐 · 低至中</td><td>汇总收藏增长、磁盘占用、来源缺失率及索引覆盖率。浏览排行需要增加历史记录。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/aura" target="_blank" rel="noopener noreferrer">手机端增强</a></th><td>推荐 · 中</td><td>在现有移动网页中加入拍照入库、订阅流和投送到桌面参考板。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/skills" target="_blank" rel="noopener noreferrer">自动化工作流</a></th><td>推荐 · 中高</td><td>用导入、订阅更新等事件触发分类和打标。批量变更前可预览影响范围。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/wheel" target="_blank" rel="noopener noreferrer">快捷轮盘</a></th><td>可选 · 低至中</td><td>通过全局快捷键呼出常用操作，优先提供取色、钉图和切换参考板。</td></tr>
+<tr><th scope="row"><a href="https://nephele.arisfusion.com/zh/docs/packer" target="_blank" rel="noopener noreferrer">水印与批量导出</a></th><td>可选 · 低至中</td><td>通过导出预设统一尺寸、水印和元数据处理，保留原件。</td></tr>
+</tbody></table></section>
+<section id="focus"><h2><span>03</span>　五项重点功能如何落地</h2>
+<h3>1　悬浮参考板，按作品保存参考</h3>
+<p>以「夏日海边」为例，从图库和画师主页选图，按姿势、服装、光影、场景和配色分组。参考板只保存素材引用、位置、缩放和裁切区域。移除参考图不影响原件，双击可以回到图库查看作者和来源。</p>
+<p>首版支持拖放、自动排布、置顶、鼠标穿透和快捷解锁。重新打开后恢复布局与视角。后续再加入翻转、灰度、透明度、视频定帧和 3D 视角保存。</p>
+<h3>2　本地 AI 索引，让收藏能按画面内容检索</h3>
+<p>输入「夕阳逆光下穿白裙的少女，背景是海边」，再限定横图、四星以上和长边至少 2000 像素。先按明确条件筛选，再按画面与描述的匹配程度排序。</p>
+<ul><li><strong>查同一张图</strong>　沿用现有 pHash 感知哈希，查找压缩、缩放后的近重复版本。</li>
+<li><strong>找类似的图</strong>　使用图像向量，分别验证画风、服装、构图和草稿检索。视觉相似度不应直接触发删除。</li>
+<li><strong>按文字找图</strong>　结合图文模型与跨语言标签检索，让中文描述也能命中英文标签。</li></ul>
+<p>Nephele 的<a href="https://nephele.arisfusion.com/zh/docs/indexing" target="_blank" rel="noopener noreferrer">索引文档</a>列出 PixAI Tagger v0.9、CLIP ViT-B/32 和 gte-multilingual-base。Raven 选型前需验证模型许可、中文召回率、显存和索引体积。建议按需下载，独立进程增量处理，支持暂停和重建。用户标签、网站标签和模型建议分开存储。</p>
+<h3>3　浏览器剪藏，在看到图片时完成收集</h3>
+<p>通过 Chrome 或 Edge 扩展，右键保存到指定文件夹、加入参考板或查看作者。先处理单图和来源信息，再增加页面批量选图、整页截图与整板导入。扩展单独配对，只授予剪藏需要的权限。详见 <a href="https://nephele.arisfusion.com/zh/docs/wisp" target="_blank" rel="noopener noreferrer">Wisp 浏览器桥</a>。</p>
+<h3>4　反向溯源，让旧收藏重新关联画师</h3>
+<ol><li>从文件名、作品 ID、内嵌元数据和已有链接中提取线索，与本地作品及画师档案匹配。</li><li>对未匹配项，由用户选择是否交给 SauceNAO、IQDB 等外部服务。发送前明确说明传输内容，未发布商稿默认留在本机。</li><li>将疑似匹配和来源冲突交给用户审核，确认后补全作品链接、作者与标签，允许继续订阅画师。作品出处与使用授权分别记录。</li></ol>
+<h3>5　取色与配色分析，从喜欢的颜色继续找图</h3>
+<p>在原图取样，显示 HEX、RGB 和 HSV，支持最近颜色与多图色板。连接现有颜色筛选后，可从参考图里的蓝紫色直接找到相近配色的收藏。后续再做明度分布、冷暖比例和色板导出。<a href="https://nephele.arisfusion.com/zh/docs/color-assistant" target="_blank" rel="noopener noreferrer">绘画软件前景色联动</a>需要逐个适配软件接口。</p></section>
+<section id="ideas"><h2><span>04</span>　结合 Raven 的延伸方向</h2>
+<p>以下是根据 Raven 现有能力提出的设计建议。</p>
+<dl><dt>局部以图搜图</dt><dd>框选衣领、鞋子或眼睛，只用选区搜索细节参考，减少背景干扰。</dd>
+<dt>画师风格关联</dt><dd>从画师档案查找视觉风格接近的作者，按年份查看常用题材和配色变化。</dd>
+<dt>智能收藏夹</dt><dd>保存「四星以上、蓝色为主、含连衣裙标签、竖构图」等条件，新素材符合条件时自动出现，无需复制文件。</dd>
+<dt>重新发现收藏</dt><dd>优先推荐收藏超过半年、评分较高且近期没有打开过的作品。启用浏览记录后再按查看时间筛选。</dd>
+<dt>跨站搜索词转换</dt><dd>输入「白色连衣裙，海边」，在 Pixiv 搜「白ワンピース 海辺」，在 Danbooru 搜「white_dress beach」，同时查找本地收藏。各来源分别报告空结果、登录过期和连接失败。</dd></dl></section>
+<section id="later"><h2><span>05</span>　可以合并或暂缓的功能</h2>
+<ul><li><strong>整合进现有设置</strong>　<a href="https://nephele.arisfusion.com/zh/docs/self-check" target="_blank" rel="noopener noreferrer">系统自检</a>汇总依赖、数据库、缓存和站点状态。<a href="https://nephele.arisfusion.com/zh/docs/validator" target="_blank" rel="noopener noreferrer">内容凭据检测</a>可放在素材详情中，缺少凭据不能据此断定图片的创作方式。</li>
+<li><strong>待创作项目功能成熟后评估</strong>　<a href="https://nephele.arisfusion.com/zh/docs/recorder" target="_blank" rel="noopener noreferrer">过程记录</a>涉及绘画软件适配和录制存储。<a href="https://nephele.arisfusion.com/zh/docs/evaluator" target="_blank" rel="noopener noreferrer">创作复盘</a>与<a href="https://nephele.arisfusion.com/zh/docs/stylist" target="_blank" rel="noopener noreferrer">画风分析</a>需额外评估作品上传和推理成本。</li>
+<li><strong>单独评估证据与隐私要求</strong>　<a href="https://nephele.arisfusion.com/zh/docs/security/certification" target="_blank" rel="noopener noreferrer">数字存证</a>和<a href="https://nephele.arisfusion.com/zh/docs/security/evidence" target="_blank" rel="noopener noreferrer">网页取证</a>涉及第三方服务与证据保存。可信时间戳本身无法证明作者身份。</li>
+<li><strong>近期不建议投入</strong>　<a href="https://nephele.arisfusion.com/zh/docs/orders" target="_blank" rel="noopener noreferrer">接单管理</a>、<a href="https://nephele.arisfusion.com/zh/docs/software-usage" target="_blank" rel="noopener noreferrer">软件用时统计</a>和通用<a href="https://nephele.arisfusion.com/zh/docs/chat" target="_blank" rel="noopener noreferrer">云端助手</a>与日常素材检索的联系较弱。核心搜索可以独立运行。</li></ul></section>
+<section id="plan"><h2><span>06</span>　建议开发顺序</h2>
+<p>延续 Raven 1.0 的功能冻结约定。以下版本号仅用于讨论，实际范围和发布时间尚未确定。</p>
+<dl><dt>1.1　从选图到绘画</dt><dd>先交付参考板与原图取色，验证能否跨天恢复同一组参考。随后增加剪藏、反搜入口和素材统计。</dd>
+<dt>1.2　本地检索</dt><dd>先用小规模图库验证自动标签和以图搜图，再开放自然语言检索与全库增量分析。测试时同时观察检索质量和后台任务对浏览的影响。</dd>
+<dt>1.3　多来源收集</dt><dd>聚合站点结果，加入搜索词转换、整板导入、画师身份关联与自动分类。单个来源失败时，其余结果仍可使用。</dd>
+<dt>后续　专业创作辅助</dt><dd>根据实际使用频率决定姿势搜索、手机投图、绘画软件联动和自定义工作流的投入顺序。</dd></dl></section>
+<footer>依据为 Nephele 官方公开文档和 Raven 工作区源码。未安装实测 Nephele，未对模型性能、平台接口可用性或适配成本做实机验证。文档正文可离线阅读，外部资料需联网。　<a href="#top">返回顶部</a></footer>
+</main></body></html>

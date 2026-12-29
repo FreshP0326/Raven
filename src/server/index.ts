@@ -9,7 +9,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import { activeLibraryProfile, config, enforceSecureConfig, libraryProfiles, validateConfig } from "./config.js";
 import { ViewerDatabase } from "./db.js";
 import type { StoredShare } from "./db.js";
-import type { ItemQuery, ShapeCounts, ShapeFilterKey } from "./db.js";
+import type { ShapeFilterKey } from "./db.js";
 import { EagleIndexer } from "./indexer.js";
 import { AccessSettingsStore, type AccessFallbackEnv } from "./access-settings.js";
 import { registerAccessRoutes, type AccessFolderOption } from "./access-routes.js";
@@ -40,7 +40,7 @@ import { registerWorkspaceRoutes } from "./workspace-routes.js";
 import { registerSimilarityRoutes } from "./similarity-routes.js";
 import { registerOnlineGalleryRoutes } from "./online-gallery.js";
 import { readSimilarityThumbnailBuffer, SimilarityCleanupService } from "./similarity-cleanup.js";
-import { getAutostartStatus, isLocalAutostartRequest, resolveProjectRoot, setAutostartEnabled } from "./autostart.js";
+import { registerAutostartRoutes } from "./autostart.js";
 import { LibraryEngineManager } from "./library-engine-manager.js";
 import { registerVaultHttpServer } from "./vault-http-adapter.js";
 import { registerVaultRoutes } from "./vault-routes.js";
@@ -536,11 +536,6 @@ function parseColorAccuracy(value: string | undefined): number {
   return Number.isFinite(parsed) ? Math.min(40, Math.max(5, Math.round(parsed))) : 20;
 }
 
-function cachedShapeCounts(options: Pick<ItemQuery, "sharedItemId" | "color" | "colorAccuracy" | "folder" | "grayscale" | "imagesOnly" | "includeSubfolders" | "query" | "search" | "trash">): ShapeCounts {
-  // 直接使用数据库内置的缓存（已在 db.ts 中通过 QueryCacheManager 实现）
-  return db.getShapeCounts(options);
-}
-
 app.addHook("onRequest", async (request, reply) => {
   const path = request.url.split("?")[0];
   const signedMediaPath = /^\/media\/[^/]+\/(thumbnail|preview)(?:\.webp)?$/.test(path) && /[?&]access=/.test(request.url);
@@ -846,6 +841,7 @@ app.get("/api/library", async (request, reply) => {
   if (!library) return reply.code(503).send({ error: "共享文件夹不存在" });
   const etagValue = createHash("sha256")
     .update(`${library.revision}:${library.payload.contentRevision}:${library.payload.index.lastSyncAt}:${mediaScope(access)}`)
+    .update(JSON.stringify(library.payload.mediaAccess) ?? "")
     .digest("base64url").slice(0, 24);
   const etag = `W/"${etagValue}"`;
   reply.header("ETag", etag);
@@ -891,31 +887,22 @@ app.get("/api/media/access", async (request, reply) => {
   return { mediaAccess: mediaAccessFor(access) };
 });
 
-app.post("/api/media/warm", async (request, reply) => {
-  const access = accessContext(request);
-  if (!access) return reply.code(401).send({ error: "需要登录" });
-  return reply.code(202).send({ accepted: 0 });
-});
+function scheduleRestart(delay: number, failure: string) {
+  setTimeout(() => {
+    void (async () => {
+      await app.close();
+      await designPreviews.close();
+      await indexer.stop();
+      db.close();
+      process.exit(75);
+    })().catch((error: unknown) => {
+      app.log.fatal({ err: error }, failure);
+      process.exit(1);
+    });
+  }, delay).unref();
+}
 
-app.get("/api/admin/autostart", async (request, reply) => {
-  if (!await requireAdmin(request, reply)) return;
-  return getAutostartStatus(resolveProjectRoot());
-});
-
-app.put<{ Body: { enabled?: unknown } }>("/api/admin/autostart", async (request, reply) => {
-  if (!await requireAdmin(request, reply)) return;
-  if (!isLocalAutostartRequest(request)) {
-    return reply.code(403).send({ error: "开机自动启动仅允许在本机访问时修改" });
-  }
-  if (typeof request.body?.enabled !== "boolean") {
-    return reply.code(400).send({ error: "enabled 必须是布尔值" });
-  }
-  try {
-    return await setAutostartEnabled(resolveProjectRoot(), request.body.enabled);
-  } catch (error) {
-    return reply.code(400).send({ error: error instanceof Error ? error.message : "无法更新开机自动启动设置" });
-  }
-});
+registerAutostartRoutes(app, requireAdmin);
 
 app.get("/api/admin/index", async (request, reply) => {
   if (!await requireAdmin(request, reply)) return;
@@ -940,19 +927,7 @@ registerVaultRoutes(app, requireAdmin, libraryProfiles, libraryEngine, {
   host: config.host,
   publicUrl: config.publicUrl ?? "",
   onScheduleRestart: () => {
-    const restartTimer = setTimeout(() => {
-      void (async () => {
-        await app.close();
-        await designPreviews.close();
-        await indexer.stop();
-        db.close();
-        process.exit(75);
-      })().catch((error: unknown) => {
-        app.log.fatal({ err: error }, "Server restart after port change failed");
-        process.exit(1);
-      });
-    }, 600);
-    restartTimer.unref();
+    scheduleRestart(600, "Server restart after port change failed");
   },
 });
 
@@ -1080,19 +1055,7 @@ app.post<{ Params: { id: string } }>(
     }
     librarySwitchScheduled = true;
     await reply.code(202).send({ scheduled: true, message: "素材库切换已安排，服务将自动重启" });
-    const switchTimer = setTimeout(() => {
-      void (async () => {
-        await app.close();
-        await designPreviews.close();
-        await indexer.stop();
-        db.close();
-        process.exit(75);
-      })().catch((error: unknown) => {
-        app.log.fatal({ err: error }, "Library switch failed");
-        process.exit(1);
-      });
-    }, 700);
-    switchTimer.unref();
+    scheduleRestart(700, "Library switch failed");
   },
 );
 
@@ -1325,7 +1288,7 @@ app.get<{ Querystring: Record<string, string | undefined> }>("/api/items/shapes"
     }
     if (folder && includeSubfolders) await indexer.ensureFolderScopeReady();
     return {
-      counts: cachedShapeCounts({
+      counts: db.getShapeCounts({
         sharedItemId: sharedItemId(access),
         query,
         search,
@@ -1389,6 +1352,7 @@ app.post<{ Params: { id: string }; Querystring: { tier?: string } }>(
     const tier = parseMediaTier(request.query.tier);
     if (!/^[A-Za-z0-9-]{6,64}$/.test(id)) return reply.code(404).send({ error: "素材不存在" });
     const access = accessContext(request);
+    if (access?.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
     const includeDeleted = canAccessDeleted(request);
     const item = db.getMediaItem(id, includeDeleted);
     if (!access || !item) return reply.code(404).send({ error: "素材不存在" });
@@ -1420,6 +1384,7 @@ app.get<{ Params: { id: string }; Querystring: { tier?: string } }>("/api/items/
   const tier = parseMediaTier(request.query.tier);
   if (!/^[A-Za-z0-9-]{6,64}$/.test(id)) return reply.code(404).send({ error: "素材不存在" });
   const access = accessContext(request);
+  if (access?.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
   const includeDeleted = canAccessDeleted(request);
   const item = db.getMediaItem(id, includeDeleted);
   if (!access || !item) return reply.code(404).send({ error: "素材不存在" });
@@ -1522,6 +1487,7 @@ app.get<{ Params: { id: string }; Querystring: { tier?: string } }>("/api/items/
     return reply.code(400).send({ error: "非法素材 ID" });
   }
   const access = accessContext(request);
+  if (access?.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
   if (!access) return reply.code(401).send({ error: "需要登录" });
   if (access.rootFolderId) {
     await indexer.ensureFolderScopeReady();
@@ -1745,19 +1711,7 @@ registerRemoteAccessRoutes(app, {
     };
   },
   onScheduleRestart: () => {
-    const timer = setTimeout(() => {
-      void (async () => {
-        await app.close();
-        await designPreviews.close();
-        await indexer.stop();
-        db.close();
-        process.exit(75);
-      })().catch((error: unknown) => {
-        app.log.fatal({ err: error }, "Remote access restart failed");
-        process.exit(1);
-      });
-    }, 700);
-    timer.unref();
+    scheduleRestart(700, "Remote access restart failed");
   },
 });
 registerSetupCenterRoutes(app, {

@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeTempDir } from "../temp-directory.js";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import cookie from "@fastify/cookie";
 import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { LibraryEngineManager } from "../../src/server/library-engine-manager.js";
 import { LibraryProfileStore } from "../../src/server/library-profiles.js";
 import { AuthService, createSessionStorePath } from "../../src/server/lib/auth-service.js";
@@ -11,13 +11,6 @@ import { registerAuthSessionRoutes } from "../../src/server/lib/auth-routes.js";
 import { SessionStore } from "../../src/server/lib/session-store.js";
 import { registerVaultHttpServer } from "../../src/server/vault-http-adapter.js";
 import { migrateEagleToVault, VaultApplicationService } from "../../src/server/vault/index.js";
-
-const tempDirs: string[] = [];
-function makeTempDir(prefix: string): string {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(d);
-  return d;
-}
 
 function buildSyntheticEagleLibrary(
   eagleDir: string,
@@ -91,13 +84,6 @@ function buildSyntheticEagleLibrary(
     writeFileSync(join(infoDir, "metadata.json"), JSON.stringify(meta));
   }
 }
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const d = tempDirs.pop()!;
-    rmSync(d, { recursive: true, force: true });
-  }
-});
 
 describe("Eagle to Vault migration", () => {
   it("preserves nested folders, tags, search, deduplication and trash across batches", async () => {

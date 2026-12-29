@@ -373,7 +373,7 @@ export function IndexSettingsPanel({ onRestoreDialogChange, onLibraryChanged }: 
                       aria-valuemax={100}
                       aria-label="索引进度"
                     >
-                      <i style={{ width: `${progress}%` }} />
+                      <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, progress / 100))})` }} />
                     </div>
                     <div className="index-speed-row">
                       <span>
@@ -1166,7 +1166,7 @@ export function IndexSettingsPanel({ onRestoreDialogChange, onLibraryChanged }: 
                     aria-valuemax={100}
                     aria-label="迁移进度"
                   >
-                    <i style={{ width: `${pct}%` }} />
+                    <i style={{ transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})` }} />
                   </div>
                   <div className="index-speed-row" style={{ marginTop: "4px" }}>
                     <span>

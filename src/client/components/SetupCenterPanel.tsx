@@ -173,7 +173,7 @@ export function SetupCenterPanel({
                 </div>
                 <div className="setup-item-actions">
                   <button type="button" className="security-button" disabled={busy} onClick={() => void load()}>
-                    <RefreshCw size={13} aria-hidden="true" />刷新检测
+                    <RefreshCw size={13} className={busy ? "spin" : undefined} aria-hidden="true" />刷新检测
                   </button>
                   {onOpenWizard && (
                     <button type="button" className="security-button" disabled={busy} onClick={() => void reopenWizard()}>
@@ -185,7 +185,7 @@ export function SetupCenterPanel({
 
               <div className="setup-progress-row">
                 <div className="setup-progress-track" aria-label={`配置完成度 ${completionPct}%`}>
-                  <div className="setup-progress-fill" style={{ width: `${completionPct}%` }} />
+                  <div className="setup-progress-fill" style={{ transform: `scaleX(${Math.max(0, Math.min(1, completionPct / 100))})` }} />
                 </div>
                 <span className="setup-progress-pct">{completionPct}%</span>
               </div>

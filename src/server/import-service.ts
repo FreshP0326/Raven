@@ -607,7 +607,6 @@ export class ImportService {
         });
         staged = true;
       } else {
-        // API mode: use Eagle API
         try {
           await this.checkLibraryIdentity(batch);
           let folderId: string | null;
@@ -632,7 +631,6 @@ export class ImportService {
           // Never fall back to a second write once addFromPath has succeeded.
           if (marker) itemId = await this.resolveCollectionId(batch, marker, itemId).catch(() => itemId);
         } catch (error) {
-          // Check if this is ECONNREFUSED at the fetch level (Eagle not running)
           const refused = error instanceof EagleConnectionRefusedError || isConnectionRefused(error);
 
           if (refused) {

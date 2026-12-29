@@ -1,4 +1,3 @@
-import { Range } from "./SettingControls";
 import { useEffect, useRef, useState } from "react";
 import { Check, RotateCcw } from "lucide-react";
 import { api } from "../api";
@@ -9,7 +8,7 @@ import type { CreatorDetail } from "../../server/vault/index";
 import { computeCoverMetrics, coverAvatarOverlayLayout, type CoverMetrics } from "./creator-cover-metrics";
 
 type Artwork = NonNullable<CreatorDetail["banner"]>;
-export type ImageSlot = "banner" | "avatar";
+type ImageSlot = "banner" | "avatar";
 
 type Props = {
   creatorId: string;
@@ -65,25 +64,19 @@ export function CreatorArtworkPicker({ creatorId, slot, detail, access, busy, co
   }
 
   return <div className="creator-picker">
-    {choice && <>
-      <div className={isCover ? "cover-preview-wrap" : "avatar-preview-wrap"}
-        style={isCover && detail.avatar ? { marginBottom: avatarLayout.marginBottom } : undefined}
-        onPointerDown={isCover ? event => { drag.current = { y: event.clientY, position }; event.currentTarget.setPointerCapture(event.pointerId); } : undefined}
-        onPointerMove={isCover ? event => { if (drag.current) { const dragSpan = Math.max(120, event.currentTarget.clientHeight); updatePosition(drag.current.position + (event.clientY - drag.current.y) / dragSpan * 100); } } : undefined}
-        onPointerUp={isCover ? () => { drag.current = null; } : undefined}
-        onPointerCancel={isCover ? () => { drag.current = null; } : undefined}>
+    {choice && <div className={isCover ? "cover-preview-wrap" : "avatar-preview-wrap"}
+      style={isCover && detail.avatar ? { marginBottom: avatarLayout.marginBottom } : undefined}
+      onPointerDown={isCover ? event => { drag.current = { y: event.clientY, position }; event.currentTarget.setPointerCapture(event.pointerId); } : undefined}
+      onPointerMove={isCover ? event => { if (drag.current) { const dragSpan = Math.max(120, event.currentTarget.clientHeight); updatePosition(drag.current.position + (event.clientY - drag.current.y) / dragSpan * 100); } } : undefined}
+      onPointerUp={isCover ? () => { drag.current = null; } : undefined}
+      onPointerCancel={isCover ? () => { drag.current = null; } : undefined}>
       <img className={isCover ? "cover-sample" : "avatar-sample"} alt="" draggable={false}
         src={mediaUrl(choice.id, choice.modificationTime, "preview", mediaAccess)}
         style={isCover ? { aspectRatio: String(metrics.aspectRatio), objectPosition: "center " + position + "%" } : { objectPosition: "center 50%" }}/>
       {isCover && detail.avatar && <img className="cover-avatar-overlay" alt="" draggable={false} src={creatorAvatarUrl(detail.avatar, mediaAccess)}
         style={{ left: avatarLayout.left, top: avatarLayout.top, width: avatarLayout.width }}/>}
       {isCover && <span className="cover-drag-hint">↕ 上下拖拽取景 · {position}%</span>}
-      </div>
-      {isCover && <label>上下取景
-        <Range min={0} max={100} value={position} onChange={e => updatePosition(e.target.valueAsNumber)}/>
-        <output>{position}%</output>
-      </label>}
-    </>}
+    </div>}
     <div className="creator-drawer-row">
       <button className="profile-primary" disabled={busy || !choice} onClick={() => choice && onSave(choice.id, position)}>
         <Check size={15}/>应用到主页

@@ -13,10 +13,14 @@ export interface ReadWorkerDeps {
   releaseQueryIndex: typeof import("./query-index.js").releaseQueryIndex;
   folderSql: typeof import("./query-index.js").folderSql;
   listCreators: typeof import("./creators.js").listCreators;
+  listCreatorsSummary: typeof import("./creators.js").listCreatorsSummary;
+  creatorSortStats: typeof import("./creators.js").creatorSortStats;
   computeCreatorUsage: typeof import("./creators.js").computeCreatorUsage;
   creatorPreviews: typeof import("./creators.js").creatorPreviews;
+  findKnownSyncItems: typeof import("./creator-sync.js").findKnownSyncItems;
+  taskActivity: typeof import("./creator-tasks.js").taskActivity;
   creatorDetail: typeof import("./creators.js").creatorDetail;
-  readCreatorAvatarBlobFromDb: typeof import("./creators.js").readCreatorAvatarBlobFromDb;
+  readCreatorAvatarBlobBytesFromDb: typeof import("./creators.js").readCreatorAvatarBlobBytesFromDb;
   resolveCreatorAvatarFromDb: typeof import("./creators.js").resolveCreatorAvatarFromDb;
   parseSocialAvatarUrl: typeof import("../../avatar-sites.js").parseSocialAvatarUrl;
   resolveMediaAccess: typeof import("./media-access.js").resolveMediaAccess;
@@ -59,7 +63,7 @@ interface SearchPayload extends Pick<import("./read-pool.js").VaultSearchQuery, 
   isDeleted?: boolean;
   updatedAfter?: number;
   updatedBefore?: number;
-  sort?: "updated" | "btime" | "name" | "size" | "rating" | "ext" | "random";
+  sort?: "updated" | "btime" | "published" | "name" | "size" | "rating" | "ext" | "random";
   sortOrder?: "asc" | "desc";
   randomSeed?: number;
   cursor?: { sortValue: string | number; rowidPk: number; segment?: 0 | 1 } | null;
@@ -350,25 +354,39 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
     const direction = payload.sortOrder === "asc" ? "ASC" : payload.sortOrder === "desc" ? "DESC" : defaultDirection;
     const comparator = direction === "DESC" ? "<" : ">";
     let sortColumn = timestamp;
-    if (sort === "btime") sortColumn = "a.btime";
+    if (sort === "published") sortColumn = "a.published_at";
+    else if (sort === "btime") sortColumn = "a.btime";
     else if (sort === "name") sortColumn = "a.name COLLATE NOCASE";
     else if (sort === "size") sortColumn = "a.size";
     else if (sort === "rating") sortColumn = "a.star";
     else if (sort === "ext") sortColumn = "a.ext COLLATE NOCASE";
 
     const rowidColumn = feedOrder ? "feed.asset_id" : "a.rowid_pk";
-    let orderBySql = `${sortColumn} ${direction}, ${rowidColumn} ${direction}`;
+    const nulls = sort === "published" ? " NULLS LAST" : "";
+    let orderBySql = `${sortColumn} ${direction}${nulls}, ${rowidColumn} ${direction}`;
     // SQLite advances its sorted cursor until LIMIT matching rows, including across random wrap.
     if (payload.colorFilter?.wideHit && !payload.grouped) {
       wideHitSet = new Set(payload.colorFilter.matchedBlobIds);
       db.function("color_hit", colorHit);
       whereClauses.push("color_hit(a.blob_id)");
     }
+    // With only is_deleted constrained, SQLite can otherwise sort the entire
+    // library before returning the first page. Leave filtered plans flexible.
+    const useModIndex = sort === "updated" && !feedOrder && whereClauses.length === 1;
     if (payload.workId) {
       orderBySql = "wp.page ASC";
       if (payload.cursor) {
         whereClauses.push("wp.page>?");
         params.push(Number(payload.cursor.sortValue));
+      }
+    } else if (sort === "published" && payload.cursor) {
+      // Undated rows follow all known dates in both directions.
+      if (payload.cursor.sortValue === "undated") {
+        whereClauses.push(`a.published_at IS NULL AND a.rowid_pk ${comparator} ?`);
+        params.push(payload.cursor.rowidPk);
+      } else {
+        whereClauses.push(`(a.published_at IS NULL OR (a.published_at, a.rowid_pk) ${comparator} (?, ?))`);
+        params.push(Number(payload.cursor.sortValue), payload.cursor.rowidPk);
       }
     } else if (sort !== "random" && payload.cursor) {
       whereClauses.push(`(${sortColumn} ${comparator} ? OR (${sortColumn} = ? AND ${rowidColumn} ${comparator} ?))`);
@@ -378,18 +396,25 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
       params.push(cursorVal, cursorVal, payload.cursor.rowidPk);
     }
 
-    // Keep random pagination in index order. Sorting joined rows for a large subtree can take tens of seconds.
+    // For one creator, probe the rowids from creator_assets. Walking a global sort
+    // index can read the entire library when the creator has fewer than LIMIT works.
+    const singleCreator = payload.creatorIds?.length === 1 && payload.creatorScope !== "unassigned";
+    const indexHint = singleCreator ? "NOT INDEXED"
+      : useModIndex ? "INDEXED BY idx_assets_mod"
+      : broadFolder && sort === "random" ? "INDEXED BY idx_assets_random" : "";
     const fromClause = feedOrder
       ? `FROM creator_feed feed CROSS JOIN assets a ON a.rowid_pk = feed.asset_id JOIN blobs b ON b.id = a.blob_id`
-      : `FROM assets a ${broadFolder && sort === "random" ? "INDEXED BY idx_assets_random" : ""} JOIN blobs b ON b.id = a.blob_id`;
-    const baseSelect = `
+      : `FROM assets a ${indexHint} JOIN blobs b ON b.id = a.blob_id`;
+    const columns = `
       SELECT a.rowid_pk, a.uid, a.blob_id, b.content_hash, a.name, a.ext, a.media_type,
              a.size, a.width, a.height, a.has_thumbnail, a.star, a.modification_time,
              a.btime, a.mtime, a.random_key, a.is_deleted, b.palette_primary_css
+             ${sort === "published" ? ", a.published_at" : ""}
              ${feedOrder ? ", feed.received" : ""}
              ${payload.grouped ? ", wp.work_id" : ""}
              ${payload.workId ? ", wp.page AS work_page" : ""}
-      ${fromClause}
+    `;
+    const baseSelect = `${columns} ${fromClause}
       ${payload.grouped || payload.workId ? "LEFT JOIN work_pages wp ON wp.asset_id=a.rowid_pk" : ""}
     `;
 
@@ -439,7 +464,19 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
       }
     } else {
       const fetchLimit = limit + 1;
-      const sql = `${baseSelect} WHERE ${whereClauses.join(" AND ")} ORDER BY ${orderBySql} LIMIT ?`;
+      const page = `WHERE ${whereClauses.join(" AND ")} ORDER BY ${orderBySql} LIMIT ?`;
+      // Rank the creator's assets first. Only read blob metadata for the returned page.
+      // The published index covers both the date and rowid. For large creators this
+      // avoids fetching hundreds of scattered asset records just to rank the first page.
+      const rankIndex = sort === "published" && !payload.cursor && whereClauses.length === 2 &&
+        singleCreator && (db.prepare("SELECT n FROM creator_usage WHERE creator_id=?").pluck()
+          .get(payload.creatorIds![0]) as number) >= 200
+        ? "INDEXED BY idx_assets_published" : "NOT INDEXED";
+      const sql = singleCreator && !feedOrder && !payload.grouped && !payload.workId
+        ? `${columns} FROM (SELECT a.rowid_pk FROM assets a ${rankIndex} ${page}) picked
+           CROSS JOIN assets a ON a.rowid_pk=picked.rowid_pk
+           CROSS JOIN blobs b ON b.id=a.blob_id ORDER BY ${orderBySql}`
+        : `${baseSelect} ${page}`;
       const fetched = db.prepare(sql).all(...params, fetchLimit) as Array<Record<string, unknown>>;
       const hasMore = fetched.length > limit;
       rows = fetched.slice(0, limit);
@@ -448,6 +485,8 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
         nextCursor = {
           sortValue: payload.workId
             ? Number(last.work_page)
+            : sort === "published"
+              ? (last.published_at == null ? "undated" : Number(last.published_at))
             : sort === "btime"
               ? Number(last.btime)
               : sort === "name"
@@ -503,10 +542,12 @@ export function createReadWorkerHandler(
     releaseQueryIndex,
     folderSql,
     listCreators,
+    listCreatorsSummary,
+    creatorSortStats,
     computeCreatorUsage,
     creatorPreviews,
     creatorDetail,
-    readCreatorAvatarBlobFromDb,
+    readCreatorAvatarBlobBytesFromDb,
     resolveCreatorAvatarFromDb,
     parseSocialAvatarUrl,
     resolveMediaAccess,
@@ -532,11 +573,46 @@ export function createReadWorkerHandler(
       return result;
     }
 
-    if (msg.op === "creatorDetail") {
-      const { creatorId } = msg.payload as { creatorId: string };
-      return db.transaction(() => creatorDetail(db, creatorId, parseSocialAvatarUrl))();
+    if (msg.op === "findKnownSyncItems") {
+      const { creatorId, keys, md5s, full } = msg.payload as {
+        creatorId: string; keys: string[]; md5s: string[]; full: boolean;
+      };
+      return db.transaction(() => deps.findKnownSyncItems(db, creatorId, keys, md5s, full))();
     }
 
+    if (msg.op === "creatorActivity") {
+      const { since, live } = msg.payload as { since: number; live?: import("./creator-tasks.js").LiveSync };
+      return db.transaction(() => deps.taskActivity(db, since, live))();
+    }
+
+    if (msg.op === "creatorDetail") {
+      const { creatorId } = msg.payload as { creatorId: string };
+      return db.transaction(() => {
+        const detail = creatorDetail(db, creatorId, parseSocialAvatarUrl);
+        const cover = detail.banner && db.prepare(`SELECT a.uid, a.ext, a.name, b.content_hash, b.size
+          FROM assets a JOIN blobs b ON b.id=a.blob_id WHERE a.uid=? AND a.is_deleted=0`).get(detail.banner.id);
+        return { detail, cover };
+      })();
+    }
+
+    if (msg.op === "pendingCreatorOriginals") {
+      const { id } = msg.payload as { id: string };
+      // The size limit matches most assets. Start with this creator's membership
+      // and skip indexed versions before reading blob metadata on disk.
+      return db.prepare(`SELECT a.uid, a.rowid_pk id, a.blob_id blob, b.content_hash hash
+        FROM asset_creators ac INDEXED BY creator_assets
+        CROSS JOIN assets a ON a.rowid_pk = ac.asset_id
+        CROSS JOIN blobs b ON b.id = a.blob_id
+        WHERE ac.creator_id = ? AND a.is_deleted = 0 AND a.media_type = 'image'
+          AND a.size <= 268435456 AND NOT EXISTS (
+            SELECT 1 FROM creator_image_signatures s
+            WHERE s.asset_id = a.rowid_pk AND s.blob_id = a.blob_id
+          )`).all(id);
+    }
+    if (msg.op === "creatorSortStats") return creatorSortStats(db);
+    if (msg.op === "listCreatorsSummary") {
+      return db.transaction(() => listCreatorsSummary(db))();
+    }
     if (msg.op === "listCreators") {
       return db.transaction(() => listCreators(db))();
     }
@@ -550,9 +626,9 @@ export function createReadWorkerHandler(
       return db.transaction(() => creatorPreviews(db, creatorIds))();
     }
 
-    if (msg.op === "readCreatorAvatarBlob") {
+    if (msg.op === "readCreatorAvatarBlobBytes") {
       const { hash } = msg.payload as { hash: string };
-      return readCreatorAvatarBlobFromDb(db, hash);
+      return readCreatorAvatarBlobBytesFromDb(db, hash);
     }
 
     if (msg.op === "search") {
@@ -574,13 +650,14 @@ export function createReadWorkerHandler(
         `).all(...items.map((row) => String(row.uid))) as Array<{ asset_uid: string; total: number }>;
         const annCounts = new Map<string, number>();
         for (const entry of annRows) annCounts.set(entry.asset_uid, Number(entry.total) || 0);
-        const favorites=db.prepare(`SELECT a.uid FROM assets a WHERE a.uid IN (${placeholders})
-          AND EXISTS (SELECT 1 FROM asset_tags atg JOIN tags t ON t.id=atg.tag_id
-          WHERE atg.asset_id=a.rowid_pk AND t.name_norm='收藏')`).pluck().all(...items.map(row=>String(row.uid)));
-        const favoriteIds=new Set(favorites);
+        // Search already returned the primary keys. Looking up every UID again causes
+        // a random disk seek per tile on large libraries, even with no favorites.
+        const favoriteIds = new Set(db.prepare(`SELECT asset_id FROM asset_tags
+          WHERE tag_id=(SELECT id FROM tags WHERE name_norm='收藏')
+          AND asset_id IN (${placeholders})`).pluck().all(...items.map(row => row.rowid_pk)));
         for (const row of items) {
           row.annotation_count = annCounts.get(String(row.uid)) ?? 0;
-          row.favorite=favoriteIds.has(row.uid);
+          row.favorite = favoriteIds.has(row.rowid_pk);
         }
       }
       return result;
@@ -695,14 +772,25 @@ export function createReadWorkerHandler(
     }
 
     if (msg.op === "getFolderTree") {
+      if (msg.payload === "structure") return db.prepare(folderSql.structure).all() as FolderNodeRow[];
       const rows = indexedRead(db, indexPath, (reader, indexed) =>
-        reader.prepare(indexed ? "SELECT * FROM folder_tree ORDER BY rowid" : folderSql).all() as FolderNodeRow[]);
+        reader.prepare(indexed ? "SELECT * FROM folder_tree ORDER BY rowid" : folderSql.full).all() as FolderNodeRow[]);
       return rows;
+    }
+
+    if (msg.op === "getFolderCovers") {
+      const { ids, root } = msg.payload as { ids: string[]; root: string | null };
+      return db.prepare(folderSql.covers).all({ ids: JSON.stringify(ids), root });
     }
 
     if (msg.op === "resolveMediaAccess") {
       const result = resolveMediaAccess(db, msg.payload as Parameters<typeof resolveMediaAccess>[1]);
       return result;
+    }
+
+    if (msg.op === "countTaggedItems") {
+      return db.prepare(`SELECT COUNT(*) FROM assets a WHERE a.is_deleted = 0
+        AND EXISTS (SELECT 1 FROM asset_tags t WHERE t.asset_id = a.rowid_pk)`).pluck().get();
     }
 
     if (msg.op === "listTags") {

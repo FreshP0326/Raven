@@ -1,27 +1,13 @@
+import { makeTempDir } from "../temp-directory.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { LibraryEngineManager } from "../../src/server/library-engine-manager.js";
 import { LibraryProfileStore } from "../../src/server/library-profiles.js";
 import { createVaultDirectory, VaultApplicationService } from "../../src/server/vault/index.js";
 import { objectAbsolutePath } from "../../src/server/vault/internal/object-store.js";
-
-const tempDirs: string[] = [];
-function makeTempDir(prefix: string): string {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(d);
-  return d;
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const d = tempDirs.pop()!;
-    rmSync(d, { recursive: true, force: true });
-  }
-});
 
 describe("Real OS Process SIGKILL Crash Matrix, Restore-Mid-Rename Crash, Concurrent Atomic FTS & Recovery", () => {
   it("recovers 100% of committed WAL transactions after a real OS child-process SIGKILL (no graceful close!)", async () => {

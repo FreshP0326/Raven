@@ -2,17 +2,21 @@ import { type SyncSettings, CreatorInputError, isRecord, validateGalleryUrl } fr
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { mkdtemp, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { configuredGallerySites, disconnected, galleryPython, localArgs } from "./local-gallery.js";
+import type { SiteAccountKey } from "./site-accounts.js";
+import { existsSync } from "node:fs";
+import { mkdtemp, open, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createReadStream, createWriteStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { fileTypeFromBuffer } from "file-type";
+import { fileTypeFromBuffer, fileTypeFromFile } from "file-type";
+import { bitmapDimensions } from "./format-metadata.js";
 import ipaddr from "ipaddr.js";
-import { rawProxiedFetch, readNetworkSettings, resolveEffectiveProxy, type NetworkSettings } from "./network-settings.js";
-import { getGalleryDlCredentials, readSiteAccounts, type GalleryDlCredentials } from "./site-accounts.js";
+import { stageImage, rawProxiedFetch, readNetworkSettings, resolveEffectiveProxy, type NetworkSettings } from "./network-settings.js";
+import { getGalleryDlCredentials, getGalleryDlCredentialsFromStore, readSiteAccounts, type GalleryDlCredentials } from "./site-accounts.js";
 import { bucketForUrl, syncRateLimiter } from "./sync-rate-limiter.js";
-import { isVideoGatedProvider, normalizeProviderSource, type Provider } from "./subscription.js";
+import { gallerySiteForUrl, isVideoGatedProvider, normalizeProviderSource, type Provider } from "./subscription.js";
 
 export type { Provider } from "./subscription.js";
 
@@ -102,19 +106,22 @@ export function classifyDownloadError(
   if (/超出单文件大小上限|filesize-max|FileLimitError/i.test(combined)) {
     return { code: "size-limit", message: "文件超过单文件大小上限", action: "可在「网络与下载」中调高单文件大小上限" };
   }
-  if (/与来源记录不一致|md5|integrity/i.test(combined)) {
+  if (/与来源记录不一致|(?:md5|integrity).{0,32}(?:mismatch|fail|invalid|不匹配|失败)|(?:invalid|failed).{0,16}(?:md5|integrity)/i.test(combined)) {
     return { code: "integrity-mismatch", message: "下载内容校验失败，与来源记录不一致", action: "请稍后重试下载" };
   }
   if (/不是支持的图片或视频|不支持的图片格式/i.test(combined)) {
-    return { code: "format-unsupported", message: "下载内容不是支持的图片或视频格式", action: "当前仅支持 jpg、png、gif、webp、avif、mp4、webm" };
+    return { code: "format-unsupported", message: "下载内容不是支持的图片或视频格式", action: "当前支持 jpg、png、apng、gif、webp、avif、未压缩的 24/32 位 bmp、mp4、webm" };
   }
-  if (/429|too many requests|rate.?limit/i.test(combined)) {
+  if (/unexpected error occurred|JSONDecodeError|invalid JSON|未返回有效数据/i.test(combined)) {
+    return { code: "unknown", message: "来源未返回有效数据，请稍后重试或更新 gallery-dl", action: "请检查站点可用性" };
+  }
+  if (/\b429\b|too many requests|rate.?limit/i.test(combined)) {
     return { code: "rate-limited", message: "站点触发限流（HTTP 429），已暂停重试", action: "请降低请求速率或等待几分钟后重试" };
   }
-  if (/\b401\b|\b403\b|api.?key|authentication|refresh.?token|unauthori/i.test(combined)) {
+  if (/站点拒绝访问|\b401\b|\b403\b|api.?key|AuthRequired|authentication|refresh.?token|unauthori/i.test(combined)) {
     return { code: "auth-failed", message: "站点拒绝访问或登录凭据已失效", action: "请在「站点与账号」中检查并更新凭据" };
   }
-  if (/\b404\b|\b410\b|not found/i.test(combined)) {
+  if (/\b404\b|\b410\b|not ?found|作品不存在/i.test(combined)) {
     return { code: "not-found", message: "作品不存在或已被删除", action: "可跳过此作品并继续同步其他内容" };
   }
   if (/proxy|socks|ECONNREFUSED.*(789|1080|10808|10809)/i.test(combined) || (proxyActive && /\bECONNREFUSED\b/i.test(combined))) {
@@ -160,9 +167,9 @@ export async function writeGalleryDlTempConfig(
   const cookieSources: Record<string, string> = {};
   for (const [site, record] of genericEntries) {
     if (!record?.credential) continue;
-    if (site === "misskey") extractor.misskey = { "access-token": record.credential };
-    else if (site === "mastodon") extractor.mastodon = { "access-token": record.credential };
-    else if (site === "bluesky") {
+    // Instance credentials are only used by the host-bound native clients.
+    if (site === "mastodon" || site === "misskey") continue;
+    if (site === "bluesky") {
       // Never pass username without password, otherwise gallery-dl leaves public api.bsky.app and fails auth.
       const sepIdx = record.credential.indexOf(":");
       if (sepIdx > 0 && sepIdx < record.credential.length - 1) {
@@ -171,51 +178,44 @@ export async function writeGalleryDlTempConfig(
           password: record.credential.slice(sepIdx + 1),
         };
       }
-    } else if (site === "bilibili") {
-      const trimmed = record.credential.trim();
-      if (trimmed.includes("\t")) cookieSources.bilibili = trimmed;
-      else if (trimmed.includes("=")) {
-        const expiry = Math.floor(Date.now() / 1000) + 86_400 * 30;
-        const lines = ["# Netscape HTTP Cookie File"];
-        for (const pair of trimmed.split(";")) {
-          const eq = pair.indexOf("=");
-          if (eq <= 0) continue;
-          const name = pair.slice(0, eq).trim();
-          const val = pair.slice(eq + 1).trim();
-          if (name && val) lines.push(`.bilibili.com\tTRUE\t/\tTRUE\t${expiry}\t${name}\t${val}`);
-        }
-        if (lines.length > 1) cookieSources.bilibili = lines.join("\n") + "\n";
-      }
-    } else if (record.credential.includes("\t") || record.credential.includes("=")) cookieSources[site] = record.credential;
+    } else if (["bilibili", "behance", "artstation", "instagram", "pinterest", "tumblr"].includes(site)) {
+      const cookie = buildNetscapeCookies(record.credential, site === "behance" ? "behance.net" : site + ".com");
+      if (cookie) cookieSources[site] = cookie;
+    }
   }
   const hasTwitter = Boolean(creds.x?.authToken && creds.x?.ct0);
   if (!Object.keys(extractor).length && !Object.keys(cookieSources).length && !hasTwitter) return null;
 
   const dir = await mkdtemp(join(tmpdir(), "raven-gdl-"));
-  if (hasTwitter && creds.x) {
-    const cookiePath = join(dir, "cookies.txt");
-    const expiry = Math.floor(Date.now() / 1000) + 86_400 * 30;
-    const lines = [
-      "# Netscape HTTP Cookie File",
-      `.x.com\tTRUE\t/\tTRUE\t${expiry}\tauth_token\t${creds.x.authToken}`,
-      `.x.com\tTRUE\t/\tTRUE\t${expiry}\tct0\t${creds.x.ct0}`,
-      `.twitter.com\tTRUE\t/\tTRUE\t${expiry}\tauth_token\t${creds.x.authToken}`,
-      `.twitter.com\tTRUE\t/\tTRUE\t${expiry}\tct0\t${creds.x.ct0}`,
-      "",
-    ];
-    await writeFile(cookiePath, lines.join("\n"), { encoding: "utf8", mode: 0o600 });
-    extractor.twitter = { cookies: cookiePath };
+  try {
+    if (hasTwitter && creds.x) {
+      const cookiePath = join(dir, "cookies.txt");
+      const expiry = Math.floor(Date.now() / 1000) + 86_400 * 30;
+      const lines = [
+        "# Netscape HTTP Cookie File",
+        `.x.com\tTRUE\t/\tTRUE\t${expiry}\tauth_token\t${creds.x.authToken}`,
+        `.x.com\tTRUE\t/\tTRUE\t${expiry}\tct0\t${creds.x.ct0}`,
+        `.twitter.com\tTRUE\t/\tTRUE\t${expiry}\tauth_token\t${creds.x.authToken}`,
+        `.twitter.com\tTRUE\t/\tTRUE\t${expiry}\tct0\t${creds.x.ct0}`,
+        "",
+      ];
+      await writeFile(cookiePath, lines.join("\n"), { encoding: "utf8", mode: 0o600 });
+      extractor.twitter = { cookies: cookiePath };
+    }
+    for (const [site, cookie] of Object.entries(cookieSources)) {
+      const cookiePath = join(dir, `${site}-cookies.txt`);
+      const content = cookie.includes("\t") && !cookie.startsWith("# Netscape")
+        ? `# Netscape HTTP Cookie File\n${cookie}\n` : cookie;
+      await writeFile(cookiePath, content, { encoding: "utf8", mode: 0o600 });
+      extractor[site] = { ...(extractor[site] ?? {}), cookies: cookiePath };
+    }
+    const configPath = join(dir, "config.json");
+    await writeFile(configPath, JSON.stringify({ extractor }), { encoding: "utf8", mode: 0o600 });
+    return { dir, configPath };
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
   }
-  for (const [site, cookie] of Object.entries(cookieSources)) {
-    const cookiePath = join(dir, `${site}-cookies.txt`);
-    const content = cookie.includes("\t") && !cookie.startsWith("# Netscape")
-      ? `# Netscape HTTP Cookie File\n${cookie}\n` : cookie;
-    await writeFile(cookiePath, content, { encoding: "utf8", mode: 0o600 });
-    extractor[site] = { ...(extractor[site] ?? {}), cookies: cookiePath };
-  }
-  const configPath = join(dir, "config.json");
-  await writeFile(configPath, JSON.stringify({ extractor }), { encoding: "utf8", mode: 0o600 });
-  return { dir, configPath };
 }
 
 export type Post = {
@@ -297,7 +297,7 @@ const GALLERY_CDN_EXACT_HOSTS = new Set([
 ]);
 
 function isPrivateOrLocalHost(rawHost: string): boolean {
-  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = rawHost.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
   if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan")) {
     return true;
   }
@@ -424,12 +424,12 @@ export function buildRangeSpec(positions: readonly number[]): string {
 
 export function decodeHtmlEntities(raw: string): string {
   return raw
-    .replaceAll("&amp;", "&")
     .replaceAll("&lt;", "<")
     .replaceAll("&gt;", ">")
     .replaceAll("&quot;", "\"")
     .replaceAll("&#039;", "'")
-    .replaceAll("&#39;", "'");
+    .replaceAll("&#39;", "'")
+    .replaceAll("&amp;", "&");
 }
 
 export function postUrl(post: Post) {
@@ -525,7 +525,7 @@ export async function pixivFollowing(id: unknown, signal: AbortSignal) {
   if (token) {
     try {
       const network = await readNetworkSettings(dataDir);
-      const access = await getPixivAccessToken(token, dataDir, network, signal);
+      const access = (await getPixivAuthSession(token, dataDir, network, signal)).token;
       const headers = new Headers({ Authorization: "Bearer " + access, "App-OS": "ios",
         "User-Agent": "PixivIOSApp/7.19.1 (iOS 16.7.2; iPhone12,8)", Accept: "application/json" });
       let url = new URL("https://app-api.pixiv.net/v1/user/following");
@@ -576,6 +576,8 @@ function isTransientNetworkError(error: unknown): boolean {
 interface SyncHttpResult {
   response: Response;
   release: () => void;
+  progress?: () => void;
+  retriesLeft?: number;
 }
 
 async function syncHttpFetch(
@@ -589,19 +591,27 @@ async function syncHttpFetch(
     concurrencyCap?: number;
     timeoutMs?: number;
     isGelbooruMedia?: boolean;
+    idleTimeoutMs?: number;
+    retriesLeft?: number;
     allowStatuses?: readonly number[];
   },
 ): Promise<SyncHttpResult> {
   const url = typeof input === "string" ? new URL(input) : input;
   const bucketId = bucketForUrl(url, opts.kind);
-  const maxRetries = opts.settings?.retries ?? 2;
+  const maxRetries = opts.retriesLeft ?? opts.settings?.retries ?? 2;
   const allowSet = new Set(opts.allowStatuses ?? []);
   const network = opts.network ?? await readNetworkSettings(opts.dataDir);
   let proxies: string[] | undefined;
 
   for (let attempt = 0; ; attempt++) {
     init.signal?.throwIfAborted();
-    const release = await syncRateLimiter.acquire(bucketId, init.signal ?? undefined, opts.concurrencyCap);
+    const releaseSlot = await syncRateLimiter.acquire(bucketId, init.signal ?? undefined, opts.concurrencyCap);
+    const idle = opts.idleTimeoutMs ? new AbortController() : undefined;
+    const timer = idle && setTimeout(() => idle.abort(new DOMException("Download timed out", "TimeoutError")), opts.idleTimeoutMs);
+    const release = () => {
+      clearTimeout(timer);
+      releaseSlot();
+    };
     let handedOff = false;
     try {
       const useWarp = Boolean(opts.settings?.warp && opts.isGelbooruMedia);
@@ -616,8 +626,9 @@ async function syncHttpFetch(
       if (overrideProxy && !/^(https?|socks5h?):\/\/[^@\s]+$/.test(overrideProxy)) {
         throw new CreatorInputError("设备代理配置无效");
       }
-      const response = await rawProxiedFetch(url, init, opts.dataDir, {
-        timeoutMs: opts.timeoutMs ?? 30_000,
+      const request = idle ? { ...init, signal: init.signal ? AbortSignal.any([init.signal, idle.signal]) : idle.signal } : init;
+      const response = await rawProxiedFetch(url, request, opts.dataDir, {
+        timeoutMs: idle ? undefined : opts.timeoutMs ?? 30_000,
         overrideProxy,
         settings: network,
       });
@@ -648,7 +659,8 @@ async function syncHttpFetch(
 
       if (response.ok) syncRateLimiter.reportSuccess(bucketId);
       handedOff = true;
-      return { response, release };
+      timer?.refresh();
+      return { response, release, retriesLeft: maxRetries - attempt, progress: timer && (() => { timer.refresh(); }) };
     } catch (error) {
       if (!handedOff) release();
       init.signal?.throwIfAborted();
@@ -1001,12 +1013,8 @@ export async function enumerateDanbooruFeed(
         if (row.is_deleted === true) continue;
         const picked = pickDanbooruMedia(row);
         if (!picked) continue;
-        const artistRaw = typeof row.tag_string_artist === "string" && row.tag_string_artist.trim()
-          ? row.tag_string_artist
-          : typeof row.tag_string === "string"
-            ? row.tag_string
-            : "";
-        if (!artistRaw) continue;
+        const artistRaw = typeof row.tag_string === "string" && row.tag_string.trim() ? row.tag_string : row.tag_string_artist;
+        if (typeof artistRaw !== "string" || !artistRaw) continue;
         const matchedTargets = new Set<(typeof eligible)[number]>();
         for (const tag of artistRaw.split(/\s+/)) {
           if (!tag) continue;
@@ -1184,12 +1192,8 @@ export async function enumerateDanbooruFeed(
             if (row.is_deleted === true) continue;
             const picked = pickDanbooruMedia(row);
             if (!picked) continue;
-            const artistRaw = typeof row.tag_string_artist === "string" && row.tag_string_artist.trim()
-              ? row.tag_string_artist
-              : typeof row.tag_string === "string"
-                ? row.tag_string
-                : "";
-            if (!artistRaw) continue;
+            const artistRaw = typeof row.tag_string === "string" && row.tag_string.trim() ? row.tag_string : row.tag_string_artist;
+            if (typeof artistRaw !== "string" || !artistRaw) continue;
             const matchedTargets = new Set<(typeof targets)[number]>();
             for (const tag of artistRaw.split(/\s+/)) {
               if (!tag) continue;
@@ -1265,7 +1269,7 @@ export async function enumerateDanbooruNative(
   const canDropAuth = !source.tag.includes(":");
   let useAuth = hasAuth;
   const afterId = source.afterId && /^\d+$/.test(source.afterId) ? BigInt(source.afterId) : null;
-  const cutoffMs = !afterId && source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const cutoffMs = afterId === null && source.after ? Date.parse(source.after) - 86_400_000 : null;
   const singleTag = source.tag.trim().split(/\s+/).length === 1;
   let useServerIdFilter = Boolean(afterId && singleTag && !source.tag.includes("id:"));
 
@@ -1404,7 +1408,7 @@ export async function enumerateGelbooruNative(
     getGalleryDlCredentials(dataDir),
   ]);
   const afterId = source.afterId && /^\d+$/.test(source.afterId) ? BigInt(source.afterId) : null;
-  const cutoffMs = !afterId && source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const cutoffMs = afterId === null && source.after ? Date.parse(source.after) - 86_400_000 : null;
   const canKeyset = !source.tag.includes("id:");
   const headers = new Headers({ "User-Agent": "Raven/1.0", Accept: "application/json" });
 
@@ -1550,7 +1554,7 @@ export async function enumerateGelbooruBatch(
       const cutoffs = chunk.map((idx) => {
         const s = sources[idx];
         const aId = s.afterId && /^\d+$/.test(s.afterId) ? BigInt(s.afterId) : null;
-        const cMs = !aId && s.after ? Date.parse(s.after) - 86_400_000 : null;
+        const cMs = aId === null && s.after ? Date.parse(s.after) - 86_400_000 : null;
         return { idx, tagLower: s.tag.toLowerCase(), afterId: aId, cutoffMs: Number.isFinite(cMs) ? cMs : null };
       });
       const buckets = new Map<number, Post[]>(chunk.map((idx) => [idx, []]));
@@ -1599,8 +1603,8 @@ export async function enumerateGelbooruBatch(
           if (target.cutoffMs !== null && Number.isFinite(lastOldestTs)) return lastOldestTs < target.cutoffMs;
           return false;
         });
-        if (allPastCutoff || rows.length < 100 || parsed.minId === null) break;
-        if (page === 9) {
+        if (allPastCutoff || rows.length < 100) break;
+        if (parsed.minId === null || page === 9) {
           overflow = true;
           break;
         }
@@ -1867,16 +1871,6 @@ async function getPixivAuthSession(
   return task;
 }
 
-async function getPixivAccessToken(
-  refreshToken: string,
-  dataDir: string,
-  network: NetworkSettings,
-  signal: AbortSignal,
-  settings?: SyncSettings,
-): Promise<string> {
-  return (await getPixivAuthSession(refreshToken, dataDir, network, signal, settings)).token;
-}
-
 function pixivAppHeaders(accessToken: string): Headers {
   return new Headers({
     Authorization: "Bearer " + accessToken,
@@ -1971,6 +1965,7 @@ async function getPixivFollowedSet(
   const cached = pixivFollowedCache.get(refreshToken);
   if (cached && cached.expiresAt > Date.now()) return cached.ids;
   const ids = new Set<string>();
+  let complete = true;
   const headers = pixivAppHeaders(accessToken);
   for (const restrict of ["public", "private"] as const) {
     let url: URL | null = new URL("https://app-api.pixiv.net/v1/user/following");
@@ -1996,11 +1991,13 @@ async function getPixivFollowedSet(
       try {
         url = rawNext ? new URL(rawNext) : null;
       } catch {
+        complete = false;
         url = null;
       }
     }
+    if (url) complete = false;
   }
-  pixivFollowedCache.set(refreshToken, { ids, expiresAt: Date.now() + 30 * 60_000 });
+  if (complete) pixivFollowedCache.set(refreshToken, { ids, expiresAt: Date.now() + 30 * 60_000 });
   return ids;
 }
 
@@ -2125,6 +2122,88 @@ export async function enumeratePixivFollowFeed(
   return results;
 }
 
+export type PublicationSite = "pixiv" | "danbooru" | "gelbooru";
+
+/** Metadata only. Build endpoints from validated IDs, never fetch a stored source URL. */
+export async function publicationLookup(settings: SyncSettings, signal: AbortSignal) {
+  const dataDir = resolve(process.env.DATA_DIR ?? "data");
+  const [network, accounts] = await Promise.all([readNetworkSettings(dataDir), readSiteAccounts(dataDir)]);
+  const creds = getGalleryDlCredentialsFromStore(accounts);
+  const opts = { dataDir, settings, network, signal };
+  const session = accounts.pixiv?.phpsessid;
+  const token = creds.pixiv?.refreshToken;
+  const appApi = !session && token && process.env.PIXIV_CLIENT_ID && process.env.PIXIV_CLIENT_SECRET && process.env.PIXIV_HASH_SECRET;
+  return async (site: PublicationSite, ids: string[], artist?: string) => {
+    const dates = new Map<string, number>();
+    const failed = new Set<string>();
+    const add = (id: unknown, date: unknown) => {
+      if (typeof date !== "string" || !ids.includes(String(id))) return;
+      const time = Date.parse(date);
+      if (Number.isFinite(time)) dates.set(String(id), time);
+    };
+    const get = async (url: URL, headers: Headers) => {
+      const { status, data } = await fetchJsonWithLimiter(url, headers, opts);
+      if (status === 404) return null;
+      if (status !== 200) throw new Error("Metadata HTTP " + status);
+      return data;
+    };
+    const headers = new Headers({ Accept: "application/json", "User-Agent": "Raven/1.0" });
+    if (site === "pixiv") {
+      headers.set("Referer", "https://www.pixiv.net/");
+      headers.set("User-Agent", "Mozilla/5.0");
+      if (session) headers.set("Cookie", "PHPSESSID=" + session);
+      if (artist && !appApi) {
+        const url = new URL(`https://www.pixiv.net/ajax/user/${artist}/profile/illusts`);
+        for (const id of ids) url.searchParams.append("ids[]", id);
+        url.searchParams.set("work_category", "illustManga");
+        url.searchParams.set("is_first_page", "0");
+        const data = await get(url, headers);
+        if (isRecord(data) && isRecord(data.body) && isRecord(data.body.works)) {
+          for (const [id, work] of Object.entries(data.body.works)) {
+            if (isRecord(work)) add(id, work.createDate);
+          }
+        }
+      }
+      const detail = async (id: string) => {
+        if (appApi && token) {
+          const auth = pixivAppHeaders((await getPixivAuthSession(token, dataDir, network, signal, settings)).token);
+          const data = await get(new URL("https://app-api.pixiv.net/v1/illust/detail?illust_id=" + id), auth);
+          if (isRecord(data) && isRecord(data.illust)) add(data.illust.id, data.illust.create_date);
+        } else {
+          const data = await get(new URL("https://www.pixiv.net/ajax/illust/" + id), headers);
+          if (isRecord(data) && isRecord(data.body)) add(data.body.id, data.body.createDate);
+        }
+      };
+      for (const id of ids) {
+        if (dates.has(id)) continue;
+        try {
+          await detail(id);
+        } catch {
+          signal.throwIfAborted();
+          failed.add(id);
+        }
+      }
+    } else {
+      const url = site === "danbooru" ? new URL("https://danbooru.donmai.us/posts.json") : buildGelbooruUrl("", creds);
+      if (site === "danbooru") {
+        url.searchParams.set("tags", "id:" + ids.join(","));
+        url.searchParams.set("only", "id,created_at");
+        url.searchParams.set("limit", String(ids.length));
+        if (creds.danbooru) headers.set("Authorization", "Basic " +
+          Buffer.from(creds.danbooru.username + ":" + creds.danbooru.apiKey).toString("base64"));
+      } else {
+        url.searchParams.set("id", ids[0]);
+      }
+      const data = await get(url, headers);
+      const rows = isRecord(data) ? data.post : data;
+      if (Array.isArray(rows)) for (const row of rows) {
+        if (isRecord(row)) add(row.id, row.created_at);
+      }
+    }
+    return { dates, failed };
+  };
+}
+
 async function enumeratePixivWebAjax(
   user: { userId: string; type?: "illust" | "manga" },
   source: Source,
@@ -2154,7 +2233,7 @@ async function enumeratePixivWebAjax(
   if (!body) return null;
 
   const afterId = source.afterId && /^\d+$/.test(source.afterId) ? BigInt(source.afterId) : null;
-  const cutoffMs = !afterId && source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const cutoffMs = afterId === null && source.after ? Date.parse(source.after) - 86_400_000 : null;
   const idSet = new Set<string>();
   if (user.type !== "manga" && isRecord(body.illusts)) {
     for (const id of Object.keys(body.illusts)) if (/^\d+$/.test(id)) idSet.add(id);
@@ -2171,15 +2250,18 @@ async function enumeratePixivWebAjax(
       return bv > av ? 1 : bv < av ? -1 : 0;
     });
 
-  if (pages?.cursor && /^\d+$/.test(pages.cursor)) {
-    const startIdx = Number(pages.cursor);
-    if (Number.isSafeInteger(startIdx) && startIdx > 0) ids = ids.slice(startIdx);
+  const resume = pages?.cursor?.match(/^before:(\d+)$/);
+  if (resume) {
+    const before = BigInt(resume[1]);
+    ids = ids.filter(id => BigInt(id) < before);
+  } else if (pages?.cursor && /^\d+$/.test(pages.cursor)) {
+    // Older persisted jobs used an array offset.
+    ids = ids.slice(Number(pages.cursor));
   }
   if (ids.length === 0) return [];
   if (source.probeOnly) ids = ids.slice(0, 1);
 
   const collected: Post[] = [];
-  const startOffset = pages?.cursor && /^\d+$/.test(pages.cursor) ? Number(pages.cursor) : 0;
   let reachedCutoff = false;
   for (let offset = 0; offset < ids.length && !reachedCutoff; offset += 48) {
     signal.throwIfAborted();
@@ -2202,8 +2284,8 @@ async function enumeratePixivWebAjax(
       const id = chunk[i];
       const work = works[id];
       if (!isRecord(work)) continue;
-      if (isRecord(work.userProfileImageUrl) || typeof work.profileImageUrl === "string") {
-        rememberPixivAvatarUrl(user.userId, work.profileImageUrl);
+      if (typeof work.userProfileImageUrl === "string" || typeof work.profileImageUrl === "string") {
+        rememberPixivAvatarUrl(user.userId, typeof work.userProfileImageUrl === "string" ? work.userProfileImageUrl : work.profileImageUrl);
       }
       const createdAt = typeof work.createDate === "string" ? work.createDate : undefined;
       if (cutoffMs !== null && Number.isFinite(cutoffMs) && createdAt) {
@@ -2285,9 +2367,8 @@ async function enumeratePixivWebAjax(
       if (items?.length) chunkPosts.push(...items);
     }
     if (pages) {
-      const nextOffset = startOffset + offset + chunk.length;
       const more = !reachedCutoff && !source.probeOnly && offset + 48 < ids.length;
-      await pages.append(chunkPosts, more ? String(nextOffset) : undefined);
+      await pages.append(chunkPosts, more ? `before:${chunk.at(-1)}` : undefined);
     } else {
       collected.push(...chunkPosts);
       discovered?.(collected.length);
@@ -2296,7 +2377,7 @@ async function enumeratePixivWebAjax(
   return collected;
 }
 
-function parsePixivUserTag(tag: string): { userId: string; type?: "illust" | "manga" } | null {
+export function parsePixivUserTag(tag: string): { userId: string; type?: "illust" | "manga" } | null {
   if (/^\d+$/.test(tag)) return { userId: tag };
   const match = tag.match(/^https:\/\/(?:www\.)?pixiv\.net\/(?:en\/)?users\/(\d+)(?:\/(artworks|illustrations|manga))?\/?$/i);
   if (match) {
@@ -2337,9 +2418,9 @@ export async function enumeratePixivNative(
     return null;
   }
 
-  const accessToken = await getPixivAccessToken(refreshToken, dataDir, network, signal, settings);
+  const accessToken = (await getPixivAuthSession(refreshToken, dataDir, network, signal, settings)).token;
   const afterId = source.afterId && /^\d+$/.test(source.afterId) ? BigInt(source.afterId) : null;
-  const cutoffMs = !afterId && source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const cutoffMs = afterId === null && source.after ? Date.parse(source.after) - 86_400_000 : null;
   const collected: Post[] = [];
 
   let nextUrl: URL | null = new URL("https://app-api.pixiv.net/v1/user/illusts");
@@ -2468,63 +2549,35 @@ export async function galleryDiagnostics() {
   };
 }
 
-const GALLERY_DL_CONFIG_CACHE_TTL_MS = 60_000;
-const galleryDlConfigCache = new Map<string, { dir: string; configPath: string; expiresAt: number }>();
-let galleryDlConfigExitHookInstalled = false;
-
-function installGalleryDlCleanupHook(): void {
-  if (galleryDlConfigExitHookInstalled) return;
-  galleryDlConfigExitHookInstalled = true;
-  process.once("exit", () => {
-    for (const entry of galleryDlConfigCache.values()) {
-      void rm(entry.dir, { recursive: true, force: true }).catch(() => {});
-    }
-    galleryDlConfigCache.clear();
-  });
-}
-
-async function getCachedGalleryDlTempConfig(
-  creds: GalleryDlCredentials,
-  disableDanbooruAuth: boolean,
-): Promise<{ dir: string; configPath: string } | null> {
-  installGalleryDlCleanupHook();
-  const key = createHash("sha256").update(JSON.stringify({ creds, disableDanbooruAuth })).digest("hex");
-  const now = Date.now();
-  const existing = galleryDlConfigCache.get(key);
-  if (existing && existing.expiresAt > now) {
-    existing.expiresAt = now + GALLERY_DL_CONFIG_CACHE_TTL_MS;
-    return existing;
-  }
-  if (existing) {
-    galleryDlConfigCache.delete(key);
-    void rm(existing.dir, { recursive: true, force: true }).catch(() => {});
-  }
-  const created = await writeGalleryDlTempConfig(creds, disableDanbooruAuth);
-  if (!created) return null;
-  if (galleryDlConfigCache.size >= 8) {
-    const oldestKey = galleryDlConfigCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      const old = galleryDlConfigCache.get(oldestKey);
-      galleryDlConfigCache.delete(oldestKey);
-      if (old) void rm(old.dir, { recursive: true, force: true }).catch(() => {});
-    }
-  }
-  const entry = { ...created, expiresAt: now + GALLERY_DL_CONFIG_CACHE_TTL_MS };
-  galleryDlConfigCache.set(key, entry);
-  return entry;
-}
-
-async function gallery(args: string[], signal: AbortSignal, publicDanbooru = false, settings?: SyncSettings, discovered?: (count: number) => void, disableDanbooruAuth = false): Promise<string> {
-  const dataDir = resolve(process.env.DATA_DIR ?? "data");
+async function gallery(args: string[], signal: AbortSignal, publicDanbooru = false, settings?: SyncSettings, discovered?: (count: number) => void, disableDanbooruAuth = false, dataDir = resolve(process.env.DATA_DIR ?? "data"), localSite?: SiteAccountKey | "public"): Promise<string> {
   const network = await readNetworkSettings(dataDir);
   const sizeArgs = args.includes("-D") ? ["--filesize-max", String(network.maxFileSizeBytes)] : [];
   const env = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" } as NodeJS.ProcessEnv;
   if (network.proxyMode !== "system") {
     for (const key of Object.keys(env)) if (/^(https?|all|no)_proxy$/i.test(key)) delete env[key];
   }
-  const creds = await getGalleryDlCredentials(dataDir);
-  const tempConfig = await getCachedGalleryDlTempConfig(creds, disableDanbooruAuth);
-  {
+  const target = args.at(-1);
+  const parsed = target && URL.canParse(target) ? new URL(target) : undefined;
+  const builtIn = parsed && gallerySiteForUrl(parsed);
+  const isolated = args.includes("--config-ignore");
+  const twitter = parsed?.hostname === "x.com" || parsed?.hostname === "twitter.com";
+  const localPixiv = parsed?.hostname === "www.pixiv.net" && !isolated && existsSync(join(dataDir, "pixiv-gallery-dl.enabled"));
+  let local = localSite ?? (localPixiv ? "pixiv" : undefined);
+  if (!local && !isolated && builtIn && !disconnected(dataDir, builtIn)) {
+    const sites = await configuredGallerySites(dataDir).catch(() => []);
+    if (sites.some(site => site === builtIn)) local = builtIn;
+  }
+  const creds: GalleryDlCredentials = local ? {} : await getGalleryDlCredentials(dataDir);
+  const selected = builtIn ? { generic: { [builtIn]: creds.generic?.[builtIn] } }
+    : twitter ? { x: creds.x } : isolated && parsed?.hostname === "www.pixiv.net" ? { pixiv: creds.pixiv } : creds;
+  const tempConfig = local ? null : await writeGalleryDlTempConfig(selected, disableDanbooruAuth);
+  const configArgs = [
+    ...(local ? [...localArgs, "run", local] : []),
+    ...(local === "public" ? ["--cache-file", ":memory:"] : []),
+    ...(builtIn || local || isolated || (twitter && creds.x) ? ["--config-ignore"] : []),
+    ...(tempConfig ? ["--config", tempConfig.configPath] : []),
+  ];
+  try {
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
       try {
@@ -2533,9 +2586,8 @@ async function gallery(args: string[], signal: AbortSignal, publicDanbooru = fal
         const proxy = warp ? "socks5h://127.0.0.1:" + settings.warpPort
           : proxies.length ? proxies[settings?.rotate === false ? 0 : attempt % proxies.length] : undefined;
         if (proxy && !/^(https?|socks5h?):\/\/[^@\s]+$/.test(proxy)) throw new CreatorInputError("设备代理配置无效");
-        const configArgs = tempConfig ? ["--config", tempConfig.configPath] : [];
-        const pending = exec(galleryExecutable(), [...configArgs, ...(proxy ? ["--proxy", proxy] : []), "--no-input", "--no-colors", "--http-timeout", "30",
-          "--retries", "0", "-o", "archive=null", ...sizeArgs, ...args], {
+        const pending = exec(local ? galleryPython : galleryExecutable(), [...configArgs, ...(proxy ? ["--proxy", proxy] : []), "--no-input", "--no-colors", "--http-timeout", "30",
+          "--retries", "0", "-o", "archive=null", ...sizeArgs, ...args.filter(arg => arg !== "--config-ignore")], {
           signal, windowsHide: true, timeout: 10 * 60_000, maxBuffer: 32 * 1024 * 1024, encoding: "utf8",
           env,
         });
@@ -2549,7 +2601,7 @@ async function gallery(args: string[], signal: AbortSignal, publicDanbooru = fal
         }
         const result = await pending;
         if (/\[error\]|incomplete api response|unable to fetch download url/i.test(result.stderr)) {
-          throw new CreatorInputError(classifyDownloadError(null, result.stderr).message);
+          throw Object.assign(new CreatorInputError(classifyDownloadError(null, result.stderr).message), { stderr: result.stderr });
         }
         return result.stdout;
       } catch (error) {
@@ -2558,25 +2610,44 @@ async function gallery(args: string[], signal: AbortSignal, publicDanbooru = fal
         const detail = isRecord(error) ? String(error.stderr ?? "") : "";
         // Invalid saved credentials can also reject public posts. Keep all other site settings intact.
         if (publicDanbooru && !disableDanbooruAuth && /\b401\b/.test(detail)) {
-          return gallery(args, signal, false, settings, discovered, true);
+          return gallery(args, signal, false, settings, discovered, true, dataDir, local);
         }
-        if (attempt < (settings?.retries ?? 2) && /429|5\d\d|timed? ?out|reset by peer|10054/i.test(detail)) {
+        if (attempt < (settings?.retries ?? 2) && /\b(?:429|5\d\d)\b|timed? ?out|reset by peer|10054/i.test(detail)) {
           await delay((detail.includes("429") ? 10000 : 1500) * (attempt + 1), undefined, { signal });
           continue;
         }
         if (error instanceof CreatorInputError) throw error;
         // Never expose command arguments, cookies or raw extractor diagnostics to a browser.
-        throw new Error(classifyDownloadError(error, detail).message);
+        throw new Error(classifyDownloadError(null, detail || (isRecord(error) ? String(error.code ?? "") : "")).message);
       }
     }
+  } finally {
+    if (tempConfig) await rm(tempConfig.dir, { recursive: true, force: true });
   }
 }
 
+/** Only private feeds can establish login. Empty feeds are inconclusive. */
+export async function verifyGalleryAccount(site: "pixiv" | "x" | "instagram" | "bluesky", dataDir: string) {
+  const targets = {
+    pixiv: "https://www.pixiv.net/bookmark_new_illust.php",
+    x: "https://x.com/home/following",
+    instagram: "https://www.instagram.com/your_instagram_activity/saved/",
+    bluesky: "https://bsky.app/saved",
+  };
+  const result = await gallery(["--config-ignore", "--cache-file", ":memory:", "--range", "1",
+    "--child-range", "1", "--print", "verified {category}", targets[site]],
+    AbortSignal.timeout(35_000), false, undefined, undefined, false, dataDir);
+  if (!result.split(/\r?\n/).some(line => line.trim() === "verified " + (site === "x" ? "twitter" : site))) throw new Error("校验未完成，私人频道没有返回可核对的媒体");
+}
+
 /** Downloads one public URL into an isolated temporary directory for site capability checks. */
-export async function verifyGalleryDlDownload(url: string, signal: AbortSignal = AbortSignal.timeout(90_000)) {
+export async function verifyGalleryDlDownload(url: string, signal: AbortSignal = AbortSignal.timeout(90_000),
+  local?: { site: SiteAccountKey; dataDir: string; connected: boolean }) {
   const dir = await mkdtemp(join(tmpdir(), "raven-site-check-"));
   try {
-    await gallery(["--no-postprocessors", "--range", "1", "-D", dir, "-f", "original", url], signal);
+    const site = local && local.connected && !disconnected(local.dataDir, local.site) ? local.site : "public";
+    await gallery(["--no-postprocessors", "--range", "1", "--child-range", "1", "-D", dir, "-f", "original", url],
+      signal, false, undefined, undefined, false, local?.dataDir, local ? site : undefined);
     const files: string[] = [];
     const visit = async (root: string): Promise<void> => {
       for (const entry of await readdir(root, { withFileTypes: true })) {
@@ -2590,6 +2661,8 @@ export async function verifyGalleryDlDownload(url: string, signal: AbortSignal =
     const file = files[0];
     const info = await stat(file);
     if (!info.size) throw new Error("下载文件为空");
+    const type = await fileTypeFromFile(file);
+    if (!type || !/^(image|video)\//.test(type.mime)) throw new Error("下载内容不是支持的图片或视频");
     return { ok: true, file: file.split(/[\\/]/).pop() ?? "download", bytes: info.size };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -2614,8 +2687,9 @@ export async function verifyOgImageDownload(pageUrl: string, dataDir = resolve(p
     releasePage();
   }
   const match = html.match(/<meta[^>]+(?:property=["']og:image["'][^>]+content=["']([^"']+)|content=["']([^"']+)["'][^>]+property=["']og:image["'])/i);
-  const imageUrl = (match?.[1] ?? match?.[2] ?? "").replace(/&amp;/g, "&").replace(/\\u0026/g, "&");
-  if (!imageUrl) throw new Error("公开页面没有 og:image");
+  const rawImage = decodeHtmlEntities(match?.[1] ?? match?.[2] ?? "").replace(/\\u0026/g, "&");
+  const imageUrl = rawImage && safeHttpsPostUrl(new URL(rawImage, page.url || pageUrl).href);
+  if (!imageUrl) throw new Error("公开页面没有有效的 og:image");
   const { response: image, release: releaseImage } = await syncHttpFetch(
     imageUrl,
     { headers: { Referer: pageUrl, Accept: "image/*" } },
@@ -2626,9 +2700,14 @@ export async function verifyOgImageDownload(pageUrl: string, dataDir = resolve(p
       await image.body?.cancel();
       throw new Error(`图片返回 HTTP ${image.status}`);
     }
-    const bytes = new Uint8Array(await image.arrayBuffer());
-    if (!bytes.length) throw new Error("图片为空");
-    return { ok: true, file: new URL(imageUrl).pathname.split("/").pop() || "og-image", bytes: bytes.byteLength };
+    const staged = await stageImage(image, 20 * 1024 * 1024);
+    try {
+      const type = await fileTypeFromFile(staged.path);
+      if (!type?.mime.startsWith("image/")) throw new Error("公开页面的 og:image 不是有效图片");
+      return { ok: true, file: new URL(imageUrl).pathname.split("/").pop() || "og-image", bytes: (await stat(staged.path)).size };
+    } finally {
+      await staged.cleanup();
+    }
   } finally {
     releaseImage();
   }
@@ -2651,8 +2730,12 @@ export async function verifyYtDlpDownload(url: string, signal: AbortSignal = Abo
   }
 }
 
-const IMAGE_MEDIA_EXTS = new Set(["jpg", "png", "gif", "webp", "avif"]);
-const ALLOWED_MEDIA_EXTS = new Set(["jpg", "png", "gif", "webp", "avif", "mp4", "webm"]);
+const IMAGE_MEDIA_EXTS = new Set(["jpg", "png", "apng", "gif", "webp", "avif", "bmp"]);
+async function detectDownloadedMedia(head: Buffer, size: number) {
+  const type = await fileTypeFromBuffer(head);
+  return type?.ext === "bmp" && !bitmapDimensions(head, size) ? undefined : type;
+}
+const ALLOWED_MEDIA_EXTS = new Set([...IMAGE_MEDIA_EXTS, "mp4", "webm"]);
 const MAGIC_SAMPLE_BYTES = 4100;
 
 function allowedExtsForPost(post: Post, settings?: SyncSettings): Set<string> {
@@ -2759,9 +2842,11 @@ export async function enumerateX(
 ): Promise<Post[]> {
   const normalized = normalizeProviderSource("x", source.tag);
   const dataDir = resolve(process.env.DATA_DIR ?? "data");
-  const creds = await getGalleryDlCredentials(dataDir);
-  if (!creds.x?.authToken || !creds.x?.ct0) {
-    throw new CreatorInputError("X 同步需要登录凭据，请在「站点与账号」中配置 auth_token 和 ct0");
+  const localX = !disconnected(dataDir, "x") &&
+    await configuredGallerySites(dataDir).then(sites => sites.includes("x")).catch(() => false);
+  if (!localX) {
+    const { x } = await getGalleryDlCredentials(dataDir);
+    if (!x?.authToken || !x.ct0) throw new CreatorInputError("请在「站点与账号」中检测 X 的本机 gallery-dl 授权");
   }
   const url = new URL(normalized);
   const handle = url.pathname.replace(/^\//, "").replace(/\/$/, "");
@@ -2786,7 +2871,7 @@ export async function enumerateX(
       ...dateArgs(source.after),
       `https://x.com/${galleryHandle}/media?filter=${filter}`,
     ];
-    const output = await gallery(args, signal, false, settings, discovered);
+    const output = await gallery(args, signal, false, settings, discovered, false, dataDir, localX ? "x" : undefined);
     return parseXPosts(output, handle, filter === "video" ? allowVideos : false, afterId);
   };
 
@@ -2814,7 +2899,8 @@ export async function enumerateMisskeyNative(
     readNetworkSettings(dataDir),
     getGalleryDlCredentials(dataDir),
   ]);
-  const token = creds.generic?.misskey?.credential?.trim() || undefined;
+  const auth = creds.generic?.misskey;
+  const token = auth?.domain === host ? auth.credential.trim() : undefined;
   const headers = new Headers({
     "Content-Type": "application/json",
     Accept: "application/json",
@@ -2964,7 +3050,8 @@ export async function enumerateMastodonNative(
     readNetworkSettings(dataDir),
     getGalleryDlCredentials(dataDir),
   ]);
-  const token = creds.generic?.mastodon?.credential?.trim() || undefined;
+  const auth = creds.generic?.mastodon;
+  const token = auth?.domain === host ? auth.credential.trim() : undefined;
   const headers = new Headers({
     Accept: "application/json",
     "User-Agent": "Raven/1.0",
@@ -3002,7 +3089,7 @@ export async function enumerateMastodonNative(
 
   const allowVideos = Boolean(settings?.includeVideos);
   const afterId = source.afterId && /^\d+$/.test(source.afterId) ? BigInt(source.afterId) : null;
-  const cutoffMs = !afterId && source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const cutoffMs = afterId === null && source.after ? Date.parse(source.after) - 86_400_000 : null;
   const collected: Post[] = [];
   let maxId: string | undefined = pages?.cursor;
   let truncated = false;
@@ -3133,6 +3220,7 @@ export async function enumerateBlueskyNative(
       const docUrl = did.startsWith("did:web:")
         ? new URL(`https://${did.slice("did:web:".length)}/.well-known/did.json`)
         : new URL(`https://plc.directory/${encodeURIComponent(did)}`);
+      if (!safeHttpsPostUrl(docUrl.href) || ipaddr.isValid(docUrl.hostname)) throw new Error("无效的 DID 文档地址");
       const docRes = await fetchJsonWithLimiter(docUrl, headers, { dataDir, settings, network, signal });
       if (docRes.status >= 200 && docRes.status < 300 && isRecord(docRes.data) && Array.isArray(docRes.data.service)) {
         const svc = docRes.data.service.find(
@@ -3330,10 +3418,14 @@ export function clearBilibiliWbiCache(): void {
   bilibiliSpiCache = null;
 }
 
+function isNetscapeCookies(value: string) {
+  return value.split(/\r?\n/).some(line => line.split("\t").length >= 7);
+}
+
 export function parseBilibiliCookieHeader(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  if (trimmed.includes("\t")) {
+  if (isNetscapeCookies(trimmed)) {
     const pairs: string[] = [];
     for (const rawLine of trimmed.split(/\r?\n/)) {
       const line = rawLine.trim();
@@ -3365,10 +3457,10 @@ function signBilibiliWbi(params: Record<string, string>, mixinKey: string): Reco
   return { ...merged, w_rid };
 }
 
-function buildBilibiliNetscapeCookies(raw: string): string | null {
+function buildNetscapeCookies(raw: string, domain: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  if (trimmed.includes("\t")) {
+  if (isNetscapeCookies(trimmed)) {
     return trimmed.startsWith("# Netscape") ? trimmed : `# Netscape HTTP Cookie File\n${trimmed}\n`;
   }
   const expiry = Math.floor(Date.now() / 1000) + 86_400 * 30;
@@ -3378,7 +3470,7 @@ function buildBilibiliNetscapeCookies(raw: string): string | null {
     if (eq <= 0) continue;
     const name = part.slice(0, eq).trim();
     const val = part.slice(eq + 1).trim();
-    if (name && val) lines.push(`.bilibili.com\tTRUE\t/\tTRUE\t${expiry}\t${name}\t${val}`);
+    if (name && val && !/[\r\n\t]/.test(name + val)) lines.push(`.${domain}\tTRUE\t/\tTRUE\t${expiry}\t${name}\t${val}`);
   }
   return lines.length > 1 ? lines.join("\n") + "\n" : null;
 }
@@ -3462,9 +3554,10 @@ export async function enumerateBilibiliNative(
 
   const allowVideos = Boolean(settings?.includeVideos);
   const afterId = source.afterId && /^\d+$/.test(source.afterId) ? BigInt(source.afterId) : null;
-  const cutoffMs = !afterId && source.after ? Date.parse(source.after) - 86_400_000 : null;
+  const cutoffMs = afterId === null && source.after ? Date.parse(source.after) - 86_400_000 : null;
   const collected: Post[] = [];
-  let offset: string | undefined = pages?.cursor;
+  let opus = pages?.cursor?.startsWith("opus:") ?? false;
+  let offset = opus ? pages?.cursor?.slice(5) : pages?.cursor;
   let truncated = false;
 
   for (let page = pages?.page ?? 0; page < MAX_ENUMERATE_PAGES; page++) {
@@ -3477,15 +3570,16 @@ export async function enumerateBilibiliNative(
     const signedParams = mixinKey ? signBilibiliWbi(rawParams, mixinKey) : rawParams;
     const feedUrl = new URL("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space");
     for (const [k, v] of Object.entries(signedParams)) feedUrl.searchParams.set(k, v);
-    const res = await fetchJsonWithLimiter(feedUrl, baseHeaders, { dataDir, settings, network, signal });
-    if (res.status < 200 || res.status >= 300 || !isRecord(res.data)) {
+    const res = opus ? null : await fetchJsonWithLimiter(feedUrl, baseHeaders, { dataDir, settings, network, signal });
+    if (res && (res.status < 200 || res.status >= 300 || !isRecord(res.data))) {
       throw new Error(`Bilibili 请求失败（HTTP ${res.status}）`);
     }
-    const code = typeof res.data.code === "number" ? res.data.code : -1;
-    if (code === -352 || code === -401 || code === -101) {
-      if (!allowVideos && page === 0) {
+    const code = res && isRecord(res.data) && typeof res.data.code === "number" ? res.data.code : -1;
+    if (!res || code === -352 || code === -401 || code === -101) {
+      if (!allowVideos && (page === 0 || opus)) {
         const opusUrl = new URL("https://api.bilibili.com/x/polymer/web-dynamic/v1/opus/feed/space");
         opusUrl.searchParams.set("host_mid", mid);
+        if (offset) opusUrl.searchParams.set("offset", offset);
         const opusRes = await fetchJsonWithLimiter(opusUrl, baseHeaders, { dataDir, settings, network, signal });
         if (opusRes.status >= 200 && opusRes.status < 300 && isRecord(opusRes.data) && opusRes.data.code === 0 && isRecord(opusRes.data.data) && Array.isArray(opusRes.data.data.items)) {
           const opusPosts: Post[] = [];
@@ -3493,12 +3587,17 @@ export async function enumerateBilibiliNative(
             if (!isRecord(item)) continue;
             const opusId = String(item.opus_id ?? "");
             if (!/^\d+$/.test(opusId)) continue;
+            if (afterId !== null && BigInt(opusId) <= afterId) continue;
+            const published = Number(item.pub_ts ?? item.pubdate ?? item.ctime) * 1000;
+            const createdAt = published > 0 && published <= 8.64e15 ? new Date(published).toISOString() : undefined;
+            if (cutoffMs !== null && createdAt && published < cutoffMs) continue;
             const cover = isRecord(item.cover) ? normalizeHttpsCdnUrl(item.cover.url) : "";
             const mediaUrl = safeMediaUrl("bilibili", cover);
             if (!mediaUrl) continue;
             opusPosts.push({
               provider: "bilibili",
               id: opusId,
+              ...(createdAt ? { createdAt } : {}),
               page: 0,
               md5: "",
               rating: "general",
@@ -3510,13 +3609,26 @@ export async function enumerateBilibiliNative(
             });
             if (source.probeOnly) break;
           }
-          await pages?.append(opusPosts);
-          return opusPosts;
+          const next = opusRes.data.data.offset;
+          const more = !source.probeOnly && opusRes.data.data.has_more === true && typeof next === "string" && next && next !== offset;
+          if (!pages) {
+            collected.push(...opusPosts);
+            discovered?.(collected.length);
+          }
+          if (more && page === MAX_ENUMERATE_PAGES - 1) {
+            truncated = true;
+            break;
+          }
+          await pages?.append(opusPosts, more ? `opus:${next}` : undefined);
+          if (!more) break;
+          opus = true;
+          offset = next;
+          continue;
         }
       }
       throw new CreatorInputError("Bilibili 触发风控或需要登录凭据，请在「站点与账号」中配置 Bilibili Cookie 后重试");
     }
-    if (code !== 0 || !isRecord(res.data.data) || !Array.isArray(res.data.data.items)) {
+    if (!isRecord(res.data) || code !== 0 || !isRecord(res.data.data) || !Array.isArray(res.data.data.items)) {
       throw new Error(`Bilibili 动态接口返回错误（code ${code}）`);
     }
 
@@ -3664,7 +3776,7 @@ async function downloadBilibiliVideo(post: Post, directory: string, signal: Abor
   let cookieDir: string | null = null;
   let cookiePath: string | null = null;
   const rawCred = creds.generic?.bilibili?.credential ?? "";
-  const cookieContent = buildBilibiliNetscapeCookies(rawCred);
+  const cookieContent = buildNetscapeCookies(rawCred, "bilibili.com");
   try {
     if (cookieContent) {
       cookieDir = await mkdtemp(join(tmpdir(), "raven-bili-"));
@@ -3683,31 +3795,22 @@ async function downloadBilibiliVideo(post: Post, directory: string, signal: Abor
       ...(proxy ? ["--proxy", proxy] : []),
       url,
     ];
-    try {
-      await exec("yt-dlp", args, {
-        signal,
-        windowsHide: true,
-        timeout: 10 * 60_000,
-        maxBuffer: 8 * 1024 * 1024,
-        encoding: "utf8",
-      });
-    } catch (error) {
-      signal.throwIfAborted();
-      if (isRecord(error) && error.code === "ENOENT") {
-        throw new CreatorInputError("下载 Bilibili 视频需要安装 yt-dlp 并加入 PATH");
-      }
-      const stderr = isRecord(error) ? String(error.stderr ?? "") : "";
-      if (settings && settings.retries > 0 && /429|5\d\d|timed? ?out/i.test(stderr)) {
-        await delay(1500, undefined, { signal });
+    for (let attempt = 0; ; attempt++) {
+      try {
         await exec("yt-dlp", args, {
-          signal,
-          windowsHide: true,
-          timeout: 10 * 60_000,
-          maxBuffer: 8 * 1024 * 1024,
-          encoding: "utf8",
+          signal, windowsHide: true, timeout: 10 * 60_000, maxBuffer: 8 * 1024 * 1024, encoding: "utf8",
         });
-      } else {
-        throw new Error(classifyDownloadError(error, stderr).message);
+        break;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (isRecord(error) && error.code === "ENOENT") {
+          throw new CreatorInputError("下载 Bilibili 视频需要安装 yt-dlp 并加入 PATH");
+        }
+        const stderr = isRecord(error) ? String(error.stderr ?? "") : "";
+        if (attempt >= (settings?.retries ?? 0) || !/\b(?:429|5\d\d)\b|timed? ?out/i.test(stderr)) {
+          throw new Error(classifyDownloadError(error, stderr).message);
+        }
+        await delay(1500 * (attempt + 1), undefined, { signal });
       }
     }
     const entries = await readdir(directory, { withFileTypes: true });
@@ -3720,7 +3823,7 @@ async function downloadBilibiliVideo(post: Post, directory: string, signal: Abor
 }
 
 export async function verifyCreatorHomepageSync(
-  provider: Exclude<Provider, "gelbooru" | "danbooru" | "pixiv" | "gallery">,
+  provider: Provider,
   homepageUrl: string,
   signal: AbortSignal = AbortSignal.timeout(90_000),
 ) {
@@ -3740,6 +3843,7 @@ export async function verifyCreatorHomepageSync(
     autoConvert: false,
     replaceAfterConvert: true,
     includeVideos: false,
+    maxItems: 0,
     start: 0,
     end: 0,
     parallelism: 1,
@@ -3765,13 +3869,79 @@ export async function verifyCreatorHomepageSync(
   }
 }
 
+// Gelbooru's API can return an MP4 while its post page links to WebM under the same hash.
+async function gelbooruVideoVariant(post: Post, url: string, head: Buffer, size: number, ext: string, path: string) {
+  if (ext !== "webm" && ext !== "mp4") return false;
+  if (post.provider !== "gelbooru" || !/^[a-f0-9]{32}$/.test(post.md5)) return false;
+  const { protocol, hostname, pathname } = new URL(url);
+  const hash = post.md5;
+  if (protocol !== "https:" || !/^img\d+\.gelbooru\.com$/.test(hostname) ||
+      pathname.replace(/^\/+/, "/") !== `/images/${hash.slice(0, 2)}/${hash.slice(2, 4)}/${hash}.${ext}`) return false;
+  if (ext === "mp4") {
+    // Older transcodes put moov after mdat. Seek over the payload in either layout.
+    const file = await open(path, "r");
+    try {
+      const header = Buffer.alloc(8);
+      const boxes = head.toString("latin1", head.readUInt32BE(0) + 4, head.readUInt32BE(0) + 8) === "free"
+        ? ["ftyp", "free", "mdat", "moov"]
+        : ["ftyp", "moov", "free", "mdat"];
+      let offset = 0;
+      for (const box of boxes) {
+        if ((await file.read(header, 0, 8, offset)).bytesRead !== 8 || header.toString("latin1", 4) !== box) return false;
+        const length = header.readUInt32BE(0);
+        if (length < 8 || offset + length > size) return false;
+        if (box === "moov") {
+          if (length > 1024 * 1024) return false;
+          const metadata = Buffer.alloc(length - 8);
+          const { bytesRead } = await file.read(metadata, 0, metadata.length, offset + 8);
+          if (bytesRead !== metadata.length || !metadata.includes("Lavf")) return false;
+        }
+        if (box === "mdat" && length === 8) return false;
+        offset += length;
+      }
+      return offset === size;
+    } finally {
+      await file.close();
+    }
+  }
+  const segment = head.indexOf(Buffer.from("1853806701", "hex"));
+  return segment >= 0 && head.length >= segment + 12 && head.includes("Lavf") &&
+    head.readBigUInt64BE(segment + 4) === 0x0100000000000000n + BigInt(size - segment - 12);
+}
+
+// A missing Gelbooru CDN object can still have a byte-identical original.
+// Never follow arbitrary source URLs or accept a preview in its place.
+async function gelbooruImageMirror(post: Post, url: string, dataDir: string, signal: AbortSignal, settings?: SyncSettings) {
+  const hash = post.md5;
+  if (!/^[a-f0-9]{32}$/.test(hash) || !/^\d+$/.test(post.id)) return;
+  const { hostname, pathname } = new URL(url);
+  const ext = /\.(jpg|jpeg|png|gif)$/.exec(pathname)?.[1];
+  const key = `${hash.slice(0, 2)}/${hash.slice(2, 4)}/${hash}`;
+  if (!ext || !/^img\d+\.gelbooru\.com$/.test(hostname) ||
+      pathname.replace(/^\/+/, "/") !== `/images/${key}.${ext}`) return;
+  if (ext === "jpeg") {
+    // Older saved scans only contain the CDN URL. Resolve the original attribution on demand.
+    const api = buildGelbooruUrl("", await getGalleryDlCredentials(dataDir));
+    api.searchParams.set("id", post.id);
+    const { data } = await fetchJsonWithLimiter(api, new Headers({ Accept: "application/json" }), { dataDir, signal, settings });
+    const row = isRecord(data) && Array.isArray(data.post) ? data.post[0] : undefined;
+    if (isRecord(row) && String(row.id) === post.id && row.md5 === hash && typeof row.source === "string") {
+      const file = /^https?:\/\/e-shuushuu\.net\/images\/(\d{4}-\d{2}-\d{2}-\d+\.jpeg)$/.exec(row.source)?.[1];
+      if (file) return "https://cdn.e-shuushuu.net/fullsize/" + file;
+    }
+  }
+  return `https://cdn.donmai.us/original/${key}.${ext === "jpeg" ? "jpg" : ext}`;
+}
+
 async function streamDirectDownload(
   post: Post,
   targetFilePath: string,
   signal: AbortSignal,
   settings?: SyncSettings,
   opts?: { maxInMemoryBytes?: number },
+  retry?: { verifySha256?: string; retriesLeft: number },
 ): Promise<DirectDownloadResult | null> {
+  const verifySha256 = retry?.verifySha256;
   const initialUrl = safeMediaUrl(post.provider, post.mediaUrl, post.custom?.url);
   if (!initialUrl) return null;
 
@@ -3790,6 +3960,7 @@ async function streamDirectDownload(
   const headers: Record<string, string> = {
     Accept: "*/*",
     "User-Agent": "Raven/1.0",
+    ...(retry ? { "Cache-Control": "no-cache" } : {}),
     ...(referer ? { Referer: referer } : {}),
   };
 
@@ -3800,21 +3971,26 @@ async function streamDirectDownload(
       : settings.downloads <= 2
         ? settings.downloads
         : Math.min(24, settings.downloads * 2);
+    let mirror: string | undefined;
     for (let cIdx = 0; cIdx < candidateUrls.length; cIdx++) {
       let currentUrl = candidateUrls[cIdx];
+      const usingMirror = currentUrl === mirror;
+      const requestHeaders = usingMirror ? { ...headers } : headers;
+      if (usingMirror) delete requestHeaders.Referer;
       let retryNext = false;
       for (let hop = 0; hop <= 2; hop++) {
         fetched = await syncHttpFetch(
           currentUrl,
-          { headers, redirect: "manual", signal },
+          { headers: requestHeaders, redirect: "manual", signal },
           {
             dataDir,
             kind: "cdn",
             settings,
             network,
             concurrencyCap,
-            timeoutMs: 60_000,
-            isGelbooruMedia: post.provider === "gelbooru",
+            idleTimeoutMs: 60_000,
+            retriesLeft: retry?.retriesLeft,
+            isGelbooruMedia: post.provider === "gelbooru" && !usingMirror,
             allowStatuses: [301, 302, 303, 307, 308, 403, 404, 410],
           },
         );
@@ -3824,11 +4000,21 @@ async function streamDirectDownload(
           await fetched.response.body?.cancel();
           fetched.release();
           fetched = null;
-          if (hop === 2 || !location) throw new Error("下载跳转次数过多");
+          if (usingMirror || hop === 2 || !location) throw new Error("下载跳转次数过多");
           const nextUrl = safeMediaUrl(post.provider, new URL(location, currentUrl).href, post.custom?.url);
           if (!nextUrl) throw new Error("下载跳转地址不受信任");
           currentUrl = nextUrl;
           continue;
+        }
+        if ((status === 404 || status === 410) && post.provider === "gelbooru" && !usingMirror && cIdx === 0) {
+          await fetched.response.body?.cancel();
+          fetched.release();
+          fetched = null;
+          mirror = await gelbooruImageMirror(post, initialUrl, dataDir, signal, settings);
+          if (!mirror) throw new Error(`HTTP ${status}`);
+          candidateUrls.push(mirror);
+          retryNext = true;
+          break;
         }
         if ((status === 403 || status === 404 || status === 410) && cIdx + 1 < candidateUrls.length) {
           await fetched.response.body?.cancel();
@@ -3869,6 +4055,8 @@ async function streamDirectDownload(
     let size = 0;
     const reader = fetched.response.body.getReader();
     const out = createWriteStream(targetFilePath, { flags: "wx", mode: 0o600 });
+    let opened = false;
+    out.once("open", () => { opened = true; });
     let outError: Error | null = null;
     out.on("error", (err) => {
       outError = err;
@@ -3895,6 +4083,7 @@ async function streamDirectDownload(
         signal.throwIfAborted();
         const { done, value } = await reader.read();
         if (done) break;
+        fetched.progress?.();
         const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
         size += buf.length;
         if (size > network.maxFileSizeBytes) {
@@ -3942,27 +4131,46 @@ async function streamDirectDownload(
     } catch (error) {
       await reader.cancel().catch(() => {});
       await abortOut();
-      await unlink(targetFilePath).catch(() => {});
+      if (opened) await unlink(targetFilePath).catch(() => {});
+      signal.throwIfAborted();
+      const remaining = fetched.retriesLeft ?? 0;
+      if (remaining > 0 && isTransientNetworkError(error)) {
+        fetched.release();
+        fetched = null;
+        await delay(1500, undefined, { signal });
+        return streamDirectDownload(post, targetFilePath, signal, settings, opts, { verifySha256, retriesLeft: remaining - 1 });
+      }
       throw error;
     } finally {
       reader.releaseLock();
     }
 
-    const fileType = await fileTypeFromBuffer(Buffer.concat(headChunks, headLen));
+    const head = Buffer.concat(headChunks, headLen);
+    const fileType = await detectDownloadedMedia(head, size);
     if (!fileType || !allowedExts.has(fileType.ext)) {
       await unlink(targetFilePath).catch(() => {});
       throw new Error("下载内容不是支持的图片或视频");
     }
     const md5 = md5Hash.digest("hex");
-    if (post.md5 && md5 !== post.md5) {
-      await unlink(targetFilePath).catch(() => {});
+    const sha256 = sha256Hash.digest("hex");
+    if (verifySha256 ? sha256 !== verifySha256 : post.md5 && md5 !== post.md5) {
+      const recheck = !verifySha256 && contentLength === size && fetched.response.status === 200 &&
+        await gelbooruVideoVariant(post, initialUrl, head, size, fileType.ext, targetFilePath).catch(() => false);
+      await unlink(targetFilePath);
+      if (recheck) {
+        // Release the CDN slot before verifying, even when concurrency is one.
+        const retriesLeft = fetched.retriesLeft ?? 0;
+        fetched.release();
+        fetched = null;
+        return streamDirectDownload(post, targetFilePath, signal, settings, opts, { verifySha256: sha256, retriesLeft });
+      }
       throw new Error("下载内容与来源记录不一致");
     }
     return {
       ext: fileType.ext,
       size,
       md5,
-      sha256: sha256Hash.digest("hex"),
+      sha256,
       ...(memChunks ? { buffer: Buffer.concat(memChunks, size) } : {}),
     };
   } finally {
@@ -3974,10 +4182,10 @@ async function streamDirectDownload(
 export async function sourceFailureEvidence(transport:GalleryTransport, source:Source, error:unknown,
   signal:AbortSignal, settings:SyncSettings) {
   const text=collectErrorText(error);
-  const status=text.match(/\b(?:HTTP\s*)?([45]\d\d)\b/i)?.[1];
+  const status=text.match(/(?:^|\bHTTP(?:\/[\d.]+)?\s+|\bstatus(?: code)?[:= ]+)([45]\d\d)\b/i)?.[1];
   const reason = /timeout|timed? ?out|超时/i.test(text) ? "请求超时"
-    : /429|限流|rate.?limit/i.test(text) ? "请求限流"
-    : /401|403|登录|凭据|unauthorized/i.test(text) ? "访问被拒或凭据失效"
+    : /\b429\b|限流|rate.?limit/i.test(text) ? "请求限流"
+    : /\b(?:401|403)\b|登录|凭据|unauthorized/i.test(text) ? "访问被拒或凭据失效"
     : /proxy|socks|代理/i.test(text) ? "代理连接失败"
     : /ENOTFOUND|EAI_AGAIN/i.test(text) ? "域名解析失败"
     : /offline|ECONN|fetch failed|网络|socket/i.test(text) ? "网络连接失败"
@@ -4040,13 +4248,15 @@ export const galleryTransport: GalleryTransport = {
     }
     if (provider === "pixiv") {
       let nativeError:unknown;
-      try {
-        const native = await enumeratePixivNative(source, signal, settings, discovered, pages, opts?.knownPixivIds);
-        if (native !== null) return native;
-      } catch (error) {
-        signal.throwIfAborted();
-        if (pages?.page || /HTTP (429|503)/.test(collectErrorText(error))) throw error;
-        nativeError=error;
+      if (!existsSync(join(resolve(process.env.DATA_DIR ?? "data"), "pixiv-gallery-dl.enabled"))) {
+        try {
+          const native = await enumeratePixivNative(source, signal, settings, discovered, pages, opts?.knownPixivIds);
+          if (native !== null) return native;
+        } catch (error) {
+          signal.throwIfAborted();
+          if (pages?.page || /HTTP (429|503)/.test(collectErrorText(error))) throw error;
+          nativeError = error;
+        }
       }
       const target = (/^\d+$/.test(tag) ? "https://www.pixiv.net/users/" + tag : tag.replace(/^https:\/\/(?:www\.)?pixiv\.net\/en\//i, "https://www.pixiv.net/"));
       if (!/^https:\/\/www\.pixiv\.net\/(users|user|artworks|tags)\//.test(target)) {
@@ -4071,7 +4281,7 @@ export const galleryTransport: GalleryTransport = {
     }
     const url = validateGalleryUrl(tag);
     const output = await gallery(
-      ["--sleep-request", "0.25", "-o", "metadata-url=_url", "--print", galleryFields, ...(source.probeOnly ? ["--range","1"] : []), ...dateArgs(after), url],
+      ["--sleep-request", "0.25", "-o", "metadata-url=_url", "--print", galleryFields, ...(source.probeOnly ? ["--range","1","--child-range","1"] : []), ...dateArgs(after), url],
       signal,
       false,
       settings,
@@ -4236,7 +4446,7 @@ export async function inspectDownload(directory: string, post: Post, signal: Abo
       headLen += slice.length;
     }
   }
-  const file = await fileTypeFromBuffer(Buffer.concat(headChunks, headLen));
+  const file = await detectDownloadedMedia(Buffer.concat(headChunks, headLen), size);
   if (!file || !allowedExtsForPost(post, settings).has(file.ext)) throw new Error("下载内容不是支持的图片或视频");
   const md5 = md5Hash.digest("hex");
   if (post.md5 && md5 !== post.md5) throw new Error("下载内容与来源记录不一致");

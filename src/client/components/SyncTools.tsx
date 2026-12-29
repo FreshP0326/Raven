@@ -1,32 +1,63 @@
 import { useState } from "react";
 import { api } from "../api";
+import { Row } from "./SettingControls";
 
+type Diagnostics = {
+  version: string | null;
+  customExecutable: boolean;
+  node: string;
+  platform: string;
+  proxyCount: number;
+  customHostCount: number;
+  tagValidation: boolean;
+  plans: number;
+  failed: number;
+};
 
-export function SyncTools({profileId,disabled=false}:{
-  profileId:string; disabled?:boolean;
+export function SyncTools({profileId, disabled = false, onTools}: {
+  profileId: string;
+  disabled?: boolean;
+  onTools?: () => void;
 }) {
-  const [pending,setPending]=useState(false);
-  const [status,setStatus]=useState("");
-  const busy=pending || disabled;
-  const post=<T,>(action:string,payload:Record<string,unknown>={})=>api<T>("/api/admin/creators",{
-    method:"POST",headers:{"x-raven-admin":"1"},body:JSON.stringify({profileId,action,...payload})});
-  async function run(){
-    if(busy)return;
-    setPending(true);setStatus("");
-    try{
-        const report=await post<{version:string|null;customExecutable:boolean;node:string;platform:string;proxyCount:number;customHostCount:number;tagValidation:boolean;plans:number;failed:number}>("diagnostics");
-        setStatus("gallery-dl "+(report.version ?? "不可用，依赖它的订阅和下载将暂停，本地浏览不受影响")+(report.customExecutable?"（指定路径）":"（系统 PATH）")+" · Node "+report.node+" · 代理 "+report.proxyCount+" 个 · 允许域名 "+report.customHostCount+
-          " 个 · Gelbooru 验证环境变量"+(report.tagValidation?"已配置":"未配置")+" · 计划 "+report.plans+" 项 · 失败 "+report.failed+" 项");
-        if(!window.confirm("导出不含账户、路径和素材信息的环境报告？"))return;
-        const link=document.createElement("a");
-        link.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
-        link.download="creator-diagnostics.json";link.click();window.setTimeout(()=>URL.revokeObjectURL(link.href),10000);
-    }catch(error){
-      setStatus(error instanceof Error ? error.message : "操作失败");
-    }finally{setPending(false);}
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [report, setReport] = useState<Diagnostics>();
+  async function run() {
+    if (pending || disabled) return;
+    setPending(true);
+    setError("");
+    setReport(undefined);
+    try {
+      setReport(await api<Diagnostics>("/api/admin/creators", {
+        method: "POST", headers: {"x-raven-admin": "1"},
+        body: JSON.stringify({profileId, action: "diagnostics"}),
+      }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "检查失败");
+    } finally {
+      setPending(false);
+    }
   }
+
+  const action = <button type="button" className="security-button" disabled={pending || disabled} onClick={() => void run()}>
+    {pending ? "检查中…" : onTools ? "检查" : "检查环境"}
+  </button>;
   return <>
-      <button type="button" className="security-button" disabled={busy} onClick={()=>void run()}>检查环境</button>
-      {status && <p role="status">{status}</p>}
+    {onTools ? <Row label="检查同步环境" hint="检查下载工具、代理和同步计划。">{action}</Row> : action}
+    {error && <p role="alert" className="settings-row-error">{error}</p>}
+    {report && <div className="sync-report" role="status">
+      <dl>
+        <dt>gallery-dl</dt><dd>{report.version ?? "不可用"} · {report.customExecutable ? "指定路径" : "系统 PATH"}</dd>
+        <dt>运行环境</dt><dd>Node {report.node} · Gelbooru 验证{report.tagValidation ? "已配置" : "未配置"}</dd>
+        <dt>网络</dt><dd>代理 {report.proxyCount} 个 · 允许域名 {report.customHostCount} 个</dd>
+        <dt>同步</dt><dd>计划 {report.plans} 项 · 失败 {report.failed} 项</dd>
+      </dl>
+      {!report.version && <p>依赖 gallery-dl 的订阅和下载将暂停，本地浏览不受影响。</p>}
+      <div className="sync-actions">
+        <a className="sync-link" download="creator-diagnostics.json"
+          href={"data:application/json;charset=utf-8," + encodeURIComponent(JSON.stringify(report, null, 2))}>导出环境报告</a>
+        {!report.version && onTools && <button className="sync-link" onClick={onTools}>前往外部工具 →</button>}
+      </div>
+    </div>}
   </>;
 }

@@ -1,6 +1,6 @@
 import { SimilarityReview } from "./SimilarityReview";
 import { useState } from "react";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { ChevronUp, X } from "lucide-react";
 import type { MediaAccess } from "../types";
 import { mediaUrl } from "../media";
 import type { SimilarityGroup, SimilarityItem, SimilarityProgress as ServerSimilarityProgress, SimilarityScanResult } from "../../server/similarity-cleanup";
@@ -55,7 +55,7 @@ export function SimilarityProgress({ progress, result, mediaAccess, autoOpen, on
   return <section className="similarity-progress-wrapper" aria-label="相似度检查">
     {review && expanded && <SimilarityReview result={result} mediaAccess={mediaAccess}
       onClose={() => setExpanded(false)} onMerged={count => { onDismiss(); onMerged(count); }} />}
-    {!review && expanded && finished && result && result.runId === progress.runId && <div className="similarity-detail" id="similarity-detail">
+    {!review && finished && result && result.runId === progress.runId && <div className={`progress-drawer${expanded ? " is-open" : ""}`} inert={!expanded || undefined}><div className="progress-drawer-inner"><div className="similarity-detail" id="similarity-detail">
       <p className="similarity-detail-summary">阈值 {result.threshold.toFixed(result.threshold % 1 === 0 ? 0 : 2)}% · {result.folders.length} 个画师文件夹 · {result.groups.length} 组候选 · {result.scannedItems} 张图片</p>
       {result.mode === "automatic" ? <p className="similarity-detail-summary">自动模式已保护评分素材与每组代表图，已处理 {automaticCount} 张候选。移入回收站后仍可恢复。</p> : candidateGroups.length === 0 ? <p className="similarity-detail-summary">没有达到阈值的相似图片组。</p> : candidateGroups.map((group) => <div className="similarity-group" key={group.id}>
         <div className="similarity-group-heading"><strong>{group.folderName}</strong><span>{group.items.length} 张 · 保留 1 张</span></div>
@@ -70,13 +70,13 @@ export function SimilarityProgress({ progress, result, mediaAccess, autoOpen, on
         })}</div>
       </div>)}
       {result.mode === "manual" && candidateGroups.length > 0 && <div className="similarity-detail-actions"><span>已选择 {selectedIds.size} 张</span><button type="button" className="is-danger" disabled={selectedIds.size === 0} onClick={submitManualTrash}>移入回收站…</button></div>}
-    </div>}
+    </div></div></div>}
     <div className="similarity-progress-bar">
       <progress value={progress.completed} max={Math.max(1, progress.total)} aria-label="相似度检查进度" />
       <span role="status">{phaseLabel(progress)} · {progress.completed} / {progress.total} 个画师文件夹 · {progress.groups} 组 · {progress.candidateItems} 张候选</span>
       <span className="similarity-progress-active">{progress.currentFolder ?? (finished ? (progress.resumeFolder ? `可继续：${progress.resumeFolder}` : "可展开查看结果") : "")}</span>
       {progress.status !== "scanning" && progress.resumeAvailable && <button type="button" onClick={onResume}>继续上次任务</button>}
-      {finished && <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded} aria-controls="similarity-detail">{expanded ? <ChevronDown size={13} /> : <ChevronUp size={13} />}详情</button>}
+      {finished && <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded} aria-controls="similarity-detail"><ChevronUp size={13} className={`progress-chevron${expanded ? " is-open" : ""}`} aria-hidden="true" />详情</button>}
       {finished && <button type="button" onClick={onDismiss} aria-label="关闭相似度检查进度"><X size={14} /></button>}
     </div>
   </section>;

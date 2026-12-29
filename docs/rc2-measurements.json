@@ -1,0 +1,261 @@
+{
+  "platform": "win32-x64",
+  "node": "v24.18.0",
+  "startupCommit": "fe3b3dd",
+  "vaultStartup": [
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 0,
+      "mountMs": 580.38,
+      "firstPageMs": 583.56,
+      "withStatsMs": 584.85
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 1,
+      "mountMs": 850.71,
+      "firstPageMs": 854.59,
+      "withStatsMs": 854.82
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 2,
+      "mountMs": 591.48,
+      "firstPageMs": 594.85,
+      "withStatsMs": 595.06
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 3,
+      "mountMs": 542.41,
+      "firstPageMs": 545.19,
+      "withStatsMs": 545.41
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 4,
+      "mountMs": 563.98,
+      "firstPageMs": 568.48,
+      "withStatsMs": 568.72
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 5,
+      "mountMs": 573.01,
+      "firstPageMs": 575.92,
+      "withStatsMs": 576.08
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 0,
+      "mountMs": 389.37,
+      "firstPageMs": 393.57,
+      "withStatsMs": 394.47
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 1,
+      "mountMs": 344.81,
+      "firstPageMs": 348.14,
+      "withStatsMs": 348.31
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 2,
+      "mountMs": 367.54,
+      "firstPageMs": 372.91,
+      "withStatsMs": 373.11
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 3,
+      "mountMs": 361.99,
+      "firstPageMs": 365.94,
+      "withStatsMs": 366.19
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 4,
+      "mountMs": 333.56,
+      "firstPageMs": 335.39,
+      "withStatsMs": 335.51
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 5,
+      "mountMs": 341.18,
+      "firstPageMs": 344.15,
+      "withStatsMs": 344.33
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 0,
+      "mountMs": 344.08,
+      "firstPageMs": 347.89,
+      "withStatsMs": 349.17
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 1,
+      "mountMs": 352.36,
+      "firstPageMs": 356.05,
+      "withStatsMs": 356.3
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 2,
+      "mountMs": 362.33,
+      "firstPageMs": 364.34,
+      "withStatsMs": 364.48
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 3,
+      "mountMs": 350.97,
+      "firstPageMs": 352.78,
+      "withStatsMs": 353.05
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 4,
+      "mountMs": 350.93,
+      "firstPageMs": 353.63,
+      "withStatsMs": 353.8
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 5,
+      "mountMs": 349.69,
+      "firstPageMs": 352.86,
+      "withStatsMs": 353.03
+    }
+  ],
+  "buildCommit": "f5ba18c",
+  "entryBytes": 480491,
+  "indexWriter": {
+    "items": 10000,
+    "totalMs": 697,
+    "maxEventLoopLagMs": 15,
+    "maxListReadMs": 5,
+    "searchRebuildMs": 32,
+    "folderScopeRebuildMs": 42,
+    "randomKeyRebuildMs": 89,
+    "recursiveQueryMs": 1,
+    "recursiveItems": 60,
+    "randomQueryMs": 2,
+    "randomItems": 60,
+    "timerTicks": 45
+  },
+  "mediaImport": {
+    "recordedAt": "2026-12-21T16:01:09.567Z",
+    "node": "v24.18.0",
+    "fileCount": 100,
+    "bytesPerFile": 1182337,
+    "transport": "real HTTP loopback, six workers, offline library, includes index sync; excludes browser, auth and preview generation",
+    "runs": [
+      {
+        "uploadMs": 1321.8053000000002,
+        "commitMs": 1469.8337999999999,
+        "indexMs": 188.42010000000028,
+        "totalMs": 2980.0592000000006,
+        "imported": 100,
+        "failures": 0
+      },
+      {
+        "uploadMs": 1238.5178000000005,
+        "commitMs": 1957.8701999999994,
+        "indexMs": 279.28950000000077,
+        "totalMs": 3475.6775000000007,
+        "imported": 100,
+        "failures": 0
+      },
+      {
+        "uploadMs": 1209.5504,
+        "commitMs": 1837.0049,
+        "indexMs": 286.92479999999887,
+        "totalMs": 3333.480099999999,
+        "imported": 100,
+        "failures": 0
+      },
+      {
+        "uploadMs": 1050.6764999999996,
+        "commitMs": 1259.982100000001,
+        "indexMs": 287.96600000000035,
+        "totalMs": 2598.624600000001,
+        "imported": 100,
+        "failures": 0
+      },
+      {
+        "uploadMs": 1151.7829999999994,
+        "commitMs": 1423.2799000000014,
+        "indexMs": 187.41769999999815,
+        "totalMs": 2762.480599999999,
+        "imported": 100,
+        "failures": 0
+      }
+    ],
+    "medianMs": 2980.0592000000006,
+    "minMs": 2598.624600000001,
+    "maxMs": 3475.6775000000007
+  },
+  "pairedFirstPageMsDuringPackaging": {
+    "baseline": [
+      762.13,
+      723.34,
+      654.13,
+      686.8,
+      660.02,
+      698.16
+    ],
+    "rc2": [
+      815.59,
+      752.13,
+      652.3,
+      671.69,
+      770.97,
+      1143.88
+    ]
+  },
+  "pairedFirstPageMsAfterPackaging": {
+    "rc2": [
+      331.13,
+      307.69,
+      469.73,
+      422.99,
+      518.72,
+      536.16
+    ],
+    "baseline": [
+      305.32,
+      318.45,
+      464.35,
+      454.34,
+      487.39,
+      851.18
+    ]
+  },
+  "installer": {
+    "commit": "4ac7534d4af04cc14716f5c6f6af26dc17723cca",
+    "fileVersion": "1.0.0.2",
+    "bytes": 221722533,
+    "sha256": "0bf20a57eb694d768da082ecafa82fb08bebe8b1022e62e25ac93776b4ea81e1"
+  }
+}

@@ -48,6 +48,9 @@
     scrollbar-color: var(--scrollbar-thumb) transparent;
   }
 }
+:root {
+  interpolate-size: allow-keywords;
+}
 html, body, #root { width: 100%; height: 100%; margin: 0; }
 body {
   overflow: hidden;
@@ -62,7 +65,16 @@ kbd, samp { font-family: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
 button {
   color: inherit;
-  transition: background-color var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), opacity var(--duration-fast) var(--ease-out);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    transform var(--duration-instant) var(--ease-out);
+}
+button:active:not(:disabled):not(.image-tile):not([role="switch"]):not(.compare-cut):not(.subfolder-card):not(.gw-card):not(.star-rating-button):not(.desktop-library-trigger) {
+  transform: scale(0.97);
 }
 .topbar-tools button:active:not(:disabled),
 .lightbox-actions button:active:not(:disabled),
@@ -72,6 +84,62 @@ button {
   transform: scale(0.96);
 }
 .modal-open { overflow: hidden; }
+
+.spin {
+  animation: raven-spin 0.85s linear infinite;
+}
+@keyframes raven-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes raven-loading-sweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(310%); }
+}
+@keyframes raven-pulse-breathe {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(0.82); }
+}
+@keyframes raven-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-5px); }
+  45% { transform: translateX(4px); }
+  70% { transform: translateX(-3px); }
+  88% { transform: translateX(2px); }
+}
+@keyframes raven-pop-in {
+  from { opacity: 0; transform: scale(0.75); }
+  to { opacity: 1; transform: scale(1); }
+}
+.is-shaking {
+  animation: raven-shake 340ms var(--ease-out);
+}
+
+/* Smooth fade-in for non-cached images across creator/online/workbench surfaces */
+img[data-fade-img] {
+  opacity: 0;
+  transition: opacity var(--duration-base) var(--ease-out);
+}
+img[data-fade-img][data-img-loaded="true"] {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  img[data-fade-img] { opacity: 1; }
+}
+
+/* Smooth native <details> accordion disclosure in modern Chromium */
+details::details-content {
+  block-size: 0;
+  opacity: 0;
+  overflow: clip;
+  transition:
+    block-size var(--duration-base) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out),
+    content-visibility var(--duration-base) allow-discrete;
+}
+details[open]::details-content {
+  block-size: auto;
+  opacity: 1;
+}
 
 .boot-screen {
   width: 100%; height: 100%; display: grid; place-items: center; background: var(--bg);
@@ -89,24 +157,136 @@ button {
   width: 44%;
   border-radius: inherit;
   background: linear-gradient(90deg, transparent 0%, var(--accent) 50%, transparent 100%);
-
+  animation: raven-loading-sweep 1.35s var(--ease-in-out) infinite;
 }
 
 @keyframes popover-in {
   from { opacity: 0; transform: translateY(-4px) scale(0.97); }
   to { opacity: 1; transform: none; }
 }
+@keyframes popover-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-3px) scale(0.97); }
+}
 @keyframes dialog-in {
   from { opacity: 0; transform: translateY(8px) scale(0.97); }
   to { opacity: 1; transform: none; }
+}
+@keyframes dialog-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(6px) scale(0.975); }
 }
 @keyframes scrim-in {
   from { opacity: 0; }
   to { opacity: 1; }
 }
+@keyframes scrim-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
 @keyframes toast-in {
   from { opacity: 0; transform: translate(-50%, 10px) scale(0.96); }
   to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@keyframes toast-out {
+  from { opacity: 1; transform: translate(-50%, 0) scale(1); }
+  to { opacity: 0; transform: translate(-50%, 8px) scale(0.96); }
+}
+@keyframes drawer-right-in {
+  from { opacity: 0.4; transform: translateX(28px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes drawer-right-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(28px); }
+}
+@keyframes bar-slide-up {
+  from { opacity: 0; transform: translateY(100%); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes bar-slide-down {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(100%); }
+}
+@keyframes content-fade-in {
+  from { opacity: 0; translate: 0 5px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+/* Shared exit hooks driven by usePresence / useOpenPresence */
+.presence-contents {
+  display: contents;
+}
+[data-presence="exiting"] {
+  pointer-events: none !important;
+}
+.presence-contents[data-presence="exiting"] > .app-dialog-backdrop,
+.presence-contents[data-presence="exiting"] > .settings-backdrop,
+.presence-contents[data-presence="exiting"] > .wizard-backdrop,
+.presence-contents[data-presence="exiting"] > .online-settings-backdrop,
+.presence-contents[data-presence="exiting"] > .import-drop-hint,
+.app-dialog-backdrop[data-presence="exiting"],
+.settings-backdrop[data-presence="exiting"],
+.wizard-backdrop[data-presence="exiting"],
+.online-settings-backdrop[data-presence="exiting"],
+.import-drop-hint[data-presence="exiting"] {
+  animation: scrim-out var(--duration-exit) var(--ease-exit) forwards;
+}
+.presence-contents[data-presence="exiting"] > .app-dialog-backdrop > :is(.trash-confirm, .move-target-dialog, .tag-manager-modal),
+.presence-contents[data-presence="exiting"] > .settings-backdrop .settings-modal,
+.presence-contents[data-presence="exiting"] > .wizard-backdrop .wizard-dialog,
+.presence-contents[data-presence="exiting"] > .online-settings-backdrop .online-settings-dialog,
+.app-dialog-backdrop[data-presence="exiting"] > :is(.trash-confirm, .move-target-dialog, .tag-manager-modal),
+.settings-backdrop[data-presence="exiting"] .settings-modal,
+.wizard-backdrop[data-presence="exiting"] .wizard-dialog,
+.online-settings-backdrop[data-presence="exiting"] .online-settings-dialog,
+.restore-confirm[data-presence="exiting"] > div {
+  animation: dialog-out var(--duration-exit) var(--ease-exit) forwards;
+}
+.presence-contents[data-presence="exiting"] > .workspace-inspector,
+.workspace-inspector[data-presence="exiting"] {
+  animation: drawer-right-out var(--duration-exit) var(--ease-exit) forwards;
+}
+.presence-contents[data-presence="exiting"] > .compare-anchor,
+.compare-anchor[data-presence="exiting"] {
+  animation: toast-out var(--duration-exit) var(--ease-exit) forwards;
+}
+.presence-contents[data-presence="exiting"] > .app-toast,
+.app-toast[data-presence="exiting"] {
+  animation: toast-out var(--duration-exit) var(--ease-exit) forwards;
+}
+.presence-contents[data-presence="exiting"] > :is(.import-bar-wrapper, .trash-progress-wrapper, .similarity-progress-wrapper),
+.import-bar-wrapper[data-presence="exiting"],
+.trash-progress-wrapper[data-presence="exiting"],
+.similarity-progress-wrapper[data-presence="exiting"] {
+  animation: bar-slide-down var(--duration-exit) var(--ease-exit) forwards;
+}
+.presence-contents[data-presence="exiting"] > dialog,
+dialog[data-presence="exiting"] {
+  animation: dialog-out var(--duration-exit) var(--ease-exit) forwards;
+}
+.presence-contents[data-presence="exiting"] > dialog::backdrop,
+dialog[data-presence="exiting"]::backdrop {
+  animation: scrim-out var(--duration-exit) var(--ease-exit) forwards;
+}
+.ctx-panel[data-presence="exiting"],
+.view-popover[data-presence="exiting"],
+.vp-select-menu[data-presence="exiting"],
+.sort-menu[data-presence="exiting"],
+.shape-filter-menu[data-presence="exiting"],
+.color-filter-menu[data-presence="exiting"],
+.search-suggestions[data-presence="exiting"],
+.desktop-library-menu[data-presence="exiting"],
+.selection-menu[data-presence="exiting"],
+.import-menu[data-presence="exiting"],
+.sb-popover[data-presence="exiting"] {
+  animation: popover-out var(--duration-instant) var(--ease-exit) forwards;
+}
+.lightbox-info[data-presence="exiting"] {
+  animation: drawer-right-out var(--duration-exit) var(--ease-exit) forwards;
+}
+.review-bar[data-presence="exiting"] {
+  animation: bar-slide-down var(--duration-exit) var(--ease-exit) forwards;
 }
 
 
@@ -123,13 +303,14 @@ button {
 .login-panel h1 { margin: 0; font-size: clamp(36px, 8vw, 54px); line-height: .98; letter-spacing: -.045em; font-weight: 580; }
 .login-copy { margin: 14px 0 0; color: var(--muted); font-size: 14px; }
 .login-form label { display: block; margin: 0 0 9px; color: var(--muted); font-size: 12px; }
-.password-field { display: flex; border-bottom: 1px solid var(--line-strong); transition: border-color .2s; }
+.password-field { display: flex; border-bottom: 1px solid var(--line-strong); transition: border-color var(--duration-base) var(--ease-out); }
 .password-field:focus-within { border-color: var(--accent); }
 .password-field input { flex: 1; min-width: 0; height: 52px; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 17px; letter-spacing: .08em; }
-.password-field button { width: 44px; border: 0; background: transparent; cursor: pointer; color: var(--accent); transition: transform .18s, opacity .18s; }
-.password-field button:hover { transform: translateX(3px); }
+.password-field button { width: 44px; border: 0; background: transparent; cursor: pointer; color: var(--accent); transition: transform var(--duration-fast) var(--ease-out), opacity var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out); }
+.password-field button[type="submit"]:hover:not(:disabled) { transform: translateX(3px); }
+.password-field button:not([type="submit"]):hover:not(:disabled) { opacity: 0.8; }
 .password-field button:disabled { opacity: .28; cursor: default; transform: none; }
-.form-error { min-height: 18px; margin: 10px 0 0; color: var(--danger-strong); font-size: 12px; }
+.form-error { min-height: 18px; margin: 10px 0 0; color: var(--danger-strong); font-size: 12px; animation: content-fade-in var(--duration-fast) var(--ease-out) both; }
 .login-footnote { margin: 0; color: var(--text-tertiary); font-size: 11px; letter-spacing: .03em; }
 .login-recovery-note { margin: 4px 0 0; color: var(--text-tertiary); font-size: var(--text-sm); text-align: center; }
 
@@ -146,9 +327,9 @@ button {
 .desktop-library-trigger { height: 100%; max-width: min(380px, 38vw); padding: 0 var(--space-3) 0 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 0; background: transparent; color: var(--text-primary); cursor: pointer; text-align: left; }
 .desktop-library-trigger:hover, .desktop-library-trigger[aria-expanded="true"] { background: var(--surface-hover); }
 .desktop-library-trigger:disabled { cursor: wait; opacity: .75; }
+.desktop-library-trigger > svg { flex: 0 0 auto; color: var(--text-secondary); transition: transform var(--duration-fast) var(--ease-out); }
 .desktop-library-copy { display: flex; flex-direction: column; min-width: 0; gap: 2px; line-height: 1.3; }
-.desktop-library-trigger > svg { flex: 0 0 auto; color: var(--text-secondary); }
-.desktop-library-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 90; width: min(360px, calc(100vw - 24px)); max-height: min(360px, calc(100vh - 56px)); overflow: auto; -webkit-app-region: no-drag; }
+.desktop-library-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 90; width: min(360px, calc(100vw - 24px)); max-height: min(360px, calc(100vh - 56px)); overflow: auto; -webkit-app-region: no-drag; transform-origin: top left; animation: popover-in var(--duration-fast) var(--ease-out) both; }
 .desktop-library-menu > button[role="menuitemradio"] { min-height: 48px; padding: 7px 10px; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .desktop-library-menu > button:hover:not(:disabled) { background: var(--surface-hover); }
 .desktop-library-menu > button:disabled { color: var(--text-secondary); cursor: default; }

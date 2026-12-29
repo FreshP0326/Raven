@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { CollectionReceipt } from "../import/useMediaImport";
-import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { ChevronUp, X } from "lucide-react";
 import type { CollectWarning, ImportRecord } from "../import/types";
 
 interface ImportProgressProps {
@@ -46,7 +46,9 @@ export function ImportProgress({ history, latest, actionBusy, onUndo, onEdit, re
   </>;
   const summary = latest?.undone ? "已撤销 " + latest.ids.length + " 项" : busy ? `已上传 ${completed + staged} / ${records.length}` : `已入库 ${completed} 项${failed ? ` · 失败 ${failed}` : ""}${canceled ? ` · 取消 ${canceled}` : ""}`;
   return <section className="import-bar-wrapper" aria-label="媒体导入">
-    {expanded && <div className="import-detail" id="import-detail">
+    <div className={`progress-drawer${expanded ? " is-open" : ""}`} inert={!expanded || undefined}>
+      <div className="progress-drawer-inner">
+        <div className="import-detail" id="import-detail">
       <p className="import-target">导入到 {target} · 原文件入库后，预览按需生成。PSD 可搜索「格式:psd」查看</p>
       {records.map((record) => <div className="import-item" key={record.id}>
         <span className="import-item-name" title={record.relativePath}>{record.relativePath}</span>
@@ -60,14 +62,16 @@ export function ImportProgress({ history, latest, actionBusy, onUndo, onEdit, re
         {actions(receipt)}
       </div>)}
       {warnings.map((warning, index) => <p className="import-warning" key={index}>{warning.path} · {warningLabels[warning.reason]}</p>)}
-    </div>}
+        </div>
+      </div>
+    </div>
     <div className="import-bar">
       <progress value={finished} max={Math.max(1, records.length)} aria-label="导入进度" />
       <span role="status">{summary}{warnings.length > 0 ? ` · 跳过 ${warnings.length}` : ""}</span>
       <span className="import-bar-active">{current ? `${current.relativePath} · ${label(current)}` : latest ? target + " · " + latest.label : target}</span>
       {!busy && latest && actions(latest)}
       <button type="button" onClick={() => setExpanded(!expanded)} aria-expanded={expanded} aria-controls="import-detail">
-        {expanded ? <ChevronDown size={13} /> : <ChevronUp size={13} />}详情
+        <ChevronUp size={13} className={`progress-chevron${expanded ? " is-open" : ""}`} aria-hidden="true" />详情
       </button>
       {busy && onCancel && <button type="button" onClick={onCancel}>取消剩余</button>}
       {!busy && <button type="button" onClick={onDismiss} aria-label="关闭导入进度"><X size={14} /></button>}

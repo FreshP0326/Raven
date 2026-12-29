@@ -16,7 +16,7 @@ import {
   type SyncSettings,
 } from "./vault/index.js";
 import { syncRateLimiter } from "./sync-rate-limiter.js";
-import { sites, type Provider } from "./subscription.js";
+import { parseCreatorHomepageUrl, sites, type Provider } from "./subscription.js";
 import { checkRemoteBatch } from "./creator-lookup.js";
 import { convertAsset } from "./creator-conversion.js";
 import { readFormatMetadata } from "./format-metadata.js";
@@ -102,6 +102,28 @@ function prefetchKey(source: Source): string {
 }
 
 // Only sanitized transport categories may enter the task history.
+// A gallery URL migrated to native X does not invalidate an unrelated site's saved downloads.
+function migratedUnusedXSource(plan: SyncPlan, current: string) {
+  if (plan.sources.some(site => site === "gallery" || site === "x") ||
+      plan.posts.some(post => post.provider === "gallery" || post.provider === "x")) return false;
+  try {
+    const old: unknown = JSON.parse(plan.sourceVersion);
+    const next: unknown = JSON.parse(current);
+    if (!Array.isArray(old) || !Array.isArray(next) || !Array.isArray(old[3]) || !Array.isArray(next[3])) return false;
+    const migrated = old[3].map((entry: unknown) => {
+      if (!Array.isArray(entry) || entry.length !== 2 || entry[0] !== "gallery" || typeof entry[1] !== "string") return entry;
+      const parsed = parseCreatorHomepageUrl(entry[1]);
+      return parsed?.provider === "x" && parsed.tag === entry[1] ? ["x", parsed.tag] : entry;
+    });
+    if (JSON.stringify(migrated) === JSON.stringify(old[3])) return false;
+    old[3] = migrated.map(entry => JSON.stringify(entry)).sort();
+    next[3] = next[3].map((entry: unknown) => JSON.stringify(entry)).sort();
+    return JSON.stringify(old) === JSON.stringify(next);
+  } catch {
+    return false;
+  }
+}
+
 class SourceFailure extends CreatorInputError {
   constructor(readonly provider: Provider, reason: string, readonly shared: boolean, readonly temporary: boolean) {
     super(sites[provider] + " · " + reason);
@@ -634,6 +656,7 @@ export class CreatorSync {
       let takeLock = Promise.resolve();
       const acquireNextSyncTask = () => {
         const run = takeLock.then(async () => {
+          await vault.yieldToCreatorBrowsing();
           if (this.closed || this.current() !== vault || vault.getHealth().lifecycleState !== "RUNNING") return null;
           if (deadline !== null && deadline <= Date.now()) {
             deadline = await vault.resumeDueSources(Date.now());
@@ -653,6 +676,8 @@ export class CreatorSync {
       const runConvertLoop = async (): Promise<void> => {
         const runningConversions = new Set<Promise<void>>();
         while (!this.closed && this.current() === vault && vault.getHealth().lifecycleState === "RUNNING") {
+          await vault.yieldToCreatorBrowsing();
+          if (this.closed || this.current() !== vault || vault.getHealth().lifecycleState !== "RUNNING") break;
           const conv = await vault.takeCreatorTask(true);
           if (conv) {
             const p = this.convert(vault, conv).finally(() => {
@@ -920,6 +945,7 @@ export class CreatorSync {
     this.activeRuns.set(creatorId, activeRun);
 
     const waitIfPaused = async () => {
+      if (taskId) await vault.yieldToCreatorBrowsing(signal);
       while (live.paused && !signal.aborted) {
         await new Promise<void>((resolve) => {
           activeRun.resumers.add(resolve);
@@ -1056,8 +1082,11 @@ export class CreatorSync {
       if (saved.posts.slice(saved.next).some((post) => !binding.policy.order.includes(post.provider))) {
         throw new CreatorInputError("计划包含已停用的下载站，请取消后重新同步");
       }
-      if (binding.folder !== saved.folder || binding.sourceVersion !== saved.sourceVersion) {
-        throw new CreatorInputError("目标文件夹已变更");
+      if (binding.folder !== saved.folder) {
+        throw new CreatorInputError("目标文件夹已变更，请取消旧计划后重新同步");
+      }
+      if (binding.sourceVersion !== saved.sourceVersion && !migratedUnusedXSource(saved, binding.sourceVersion)) {
+        throw new CreatorInputError("同步来源或规则已变更，请取消旧计划后重新同步");
       }
 
       const settings = await vault.creatorSettings();
@@ -1362,6 +1391,7 @@ export class CreatorSync {
                 ? { width: image.width, height: image.height }
                 : await readFormatMetadata(filePath, ext).catch(() => null);
 
+              await waitIfPaused();
               const prepared = await vault.prepareSyncObject({
                 sourcePath: filePath,
                 precomputedSha256: sha256,

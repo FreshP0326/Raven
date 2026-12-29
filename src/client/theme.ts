@@ -154,38 +154,11 @@ export function useTheme() {
     return () => media.removeEventListener("change", onChange);
   }, []);
 
-  const setColorMode = useCallback((next: ColorMode) => {
-    try {
-      if (next === "system") {
-        localStorage.removeItem(COLOR_MODE_STORAGE_KEY);
-      } else {
-        localStorage.setItem(COLOR_MODE_STORAGE_KEY, next);
-      }
-    } catch {
-      // Keep the in-memory state usable when browser storage is unavailable.
-    }
-    setColorModeState(next);
-  }, []);
-
-  const setThemePreset = useCallback((next: ThemePresetId) => {
-    try {
-      if (next === "default") {
-        localStorage.removeItem(THEME_PRESET_STORAGE_KEY);
-      } else {
-        localStorage.setItem(THEME_PRESET_STORAGE_KEY, next);
-      }
-    } catch {
-      // Keep the in-memory state usable when browser storage is unavailable.
-    }
-    setThemePresetState(next);
-  }, []);
-
-  const toggleTheme = useCallback((origin?: ThemeTransitionOrigin) => {
-    const next: Theme = theme === "dark" ? "light" : "dark";
+  const runViewTransition = useCallback((nextTheme: Theme, nextPreset: ThemePresetId, applyState: () => void, origin?: ThemeTransitionOrigin) => {
     const startViewTransition = (document as Document & { startViewTransition?: StartViewTransition }).startViewTransition;
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (!startViewTransition || reducedMotion || !origin) {
-      setColorMode(next);
+      applyState();
       return;
     }
     const maxRadius = Math.hypot(
@@ -193,8 +166,8 @@ export function useTheme() {
       Math.max(origin.y, window.innerHeight - origin.y),
     );
     const transition = startViewTransition.call(document, () => {
-      flushSync(() => setColorMode(next));
-      applyTheme(next, themePreset);
+      flushSync(applyState);
+      applyTheme(nextTheme, nextPreset);
     });
     void transition.ready.then(() => {
       document.documentElement.animate(
@@ -211,7 +184,53 @@ export function useTheme() {
         },
       );
     }).catch(() => {});
-  }, [setColorMode, theme, themePreset]);
+  }, []);
+
+  const setColorMode = useCallback((next: ColorMode, origin?: ThemeTransitionOrigin) => {
+    const persist = () => {
+      try {
+        if (next === "system") {
+          localStorage.removeItem(COLOR_MODE_STORAGE_KEY);
+        } else {
+          localStorage.setItem(COLOR_MODE_STORAGE_KEY, next);
+        }
+      } catch {
+        // Keep the in-memory state usable when browser storage is unavailable.
+      }
+      setColorModeState(next);
+    };
+    const nextTheme = resolveTheme(next, systemPrefersLight);
+    if (nextTheme === theme) {
+      persist();
+      return;
+    }
+    runViewTransition(nextTheme, themePreset, persist, origin);
+  }, [runViewTransition, systemPrefersLight, theme, themePreset]);
+
+  const setThemePreset = useCallback((next: ThemePresetId, origin?: ThemeTransitionOrigin) => {
+    const persist = () => {
+      try {
+        if (next === "default") {
+          localStorage.removeItem(THEME_PRESET_STORAGE_KEY);
+        } else {
+          localStorage.setItem(THEME_PRESET_STORAGE_KEY, next);
+        }
+      } catch {
+        // Keep the in-memory state usable when browser storage is unavailable.
+      }
+      setThemePresetState(next);
+    };
+    if (next === themePreset) {
+      persist();
+      return;
+    }
+    runViewTransition(theme, next, persist, origin);
+  }, [runViewTransition, theme, themePreset]);
+
+  const toggleTheme = useCallback((origin?: ThemeTransitionOrigin) => {
+    const next: Theme = theme === "dark" ? "light" : "dark";
+    setColorMode(next, origin);
+  }, [setColorMode, theme]);
 
   return {
     theme,

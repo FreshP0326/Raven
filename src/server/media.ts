@@ -1,3 +1,4 @@
+import { isIPv6 } from "node:net";
 import { createReadStream, existsSync } from "node:fs";
 import { mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -6,9 +7,9 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import sharp from "sharp";
 import { parseThumbnailWidth, thumbnailHeight, type ThumbnailWidth } from "./thumbnail-size.js";
 import { ViewerDatabase } from "./db.js";
-import { workerPluginFor } from "./media-types.js";
+import { mimeForExtension, workerPluginFor } from "./media-types.js";
 import { DesignPreviewService, type PreviewStatus } from "./design-preview.js";
-import { isImageExtension, mimeForExtension, resolveInsideRoot, safeRelativePath } from "./lib/paths.js";
+import { isImageExtension, resolveInsideRoot, safeRelativePath } from "./lib/paths.js";
 import { PerformanceConfig, delayWithJitter } from "./performance-config.js";
 
 // Disable libvips operation cache so Windows does not retain open file handles on
@@ -102,7 +103,7 @@ export function isPrivateNetworkRequest(request: FastifyRequest): boolean {
     const second = Number(private172[1]);
     if (second >= 16 && second <= 31) return true;
   }
-  return /^(?:fc|fd|fe8|fe9|fea|feb)/i.test(hostname);
+  return isIPv6(hostname) && /^(?:fc|fd|fe8|fe9|fea|feb)/i.test(hostname);
 }
 
 export class MediaService {
@@ -547,7 +548,6 @@ export class MediaService {
     this.compactMediaPaths.delete(this.compactCacheKey(id, "preview"));
     this.invalidateMediaPaths(id);
 
-    // 立即失效相关的缓存媒体
     for (const key of this.verifiedFiles.keys()) {
       if (key.includes(`${id}.info`)) {
         this.verifiedFiles.delete(key);
@@ -555,16 +555,12 @@ export class MediaService {
     }
   }
 
-  /**
-   * 提供手动刷新路径缓存的方法
-   */
   invalidatePathCache(itemIds?: string[]): void {
     if (itemIds) {
       for (const id of itemIds) {
         this.invalidatePaths(id);
       }
     } else {
-      // 清空所有路径缓存
       this.rootPaths.clear();
       this.assetPaths.clear();
       this.pathLookups.clear();
@@ -1053,8 +1049,9 @@ export class MediaService {
         reply.code(416).header("Content-Range", `bytes */${info.size}`).send();
         return;
       }
-      const start = match[1] ? Number(match[1]) : 0;
-      const end = match[2] ? Math.min(Number(match[2]), info.size - 1) : info.size - 1;
+      const suffix = !match[1];
+      const start = suffix ? Math.max(0, info.size - Number(match[2])) : Number(match[1]);
+      const end = !suffix && match[2] ? Math.min(Number(match[2]), info.size - 1) : info.size - 1;
       if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= info.size) {
         reply.code(416).header("Content-Range", `bytes */${info.size}`).send();
         return;

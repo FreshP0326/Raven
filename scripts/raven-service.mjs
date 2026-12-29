@@ -228,17 +228,16 @@ export async function startService({ owner, detached, nodePath, config = getServ
     throw new Error("尚未构建服务，请先运行 pnpm build");
   }
   await mkdir(config.dataDir, { recursive: true });
-  const lock = await waitForStartLock(config);
-  if (!lock) return { startedByUs: false, owner: await readServiceOwner(config), child: null, config };
-
   let lockHandle;
-  try {
-    lockHandle = await open(config.lockPath, "wx", 0o600);
-  } catch (error) {
-    if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") throw error;
-    const anotherStart = await waitForStartLock(config);
-    if (!anotherStart) return { startedByUs: false, owner: await readServiceOwner(config), child: null, config };
-    lockHandle = await open(config.lockPath, "wx", 0o600);
+  const deadline = Date.now() + 90_000;
+  while (!lockHandle) {
+    if (Date.now() >= deadline) throw new Error("服务仍在启动，请稍后重试");
+    if (!await waitForStartLock(config)) return { startedByUs: false, owner: await readServiceOwner(config), child: null, config };
+    try {
+      lockHandle = await open(config.lockPath, "wx", 0o600);
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "EEXIST") throw error;
+    }
   }
 
   let child;

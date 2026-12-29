@@ -158,14 +158,12 @@ html[data-theme="light"] .creator-center.subscription-center::backdrop { backgro
 .subscription-center .sc-actions :is(.sc-icon,summary), .subscription-center .sc-search { background: color-mix(in srgb,var(--text-primary) 4%,transparent); }
 .subscription-center .sc-actions :is(.sc-icon,summary):hover { background: var(--surface-hover); }
 .subscription-center .sc-actions > button:first-child { padding-inline: 13px; gap: 8px; }
-.subscription-center .sc-add .sc-tools + .sc-tools { margin-top: 2px; gap: 14px; }
 .subscription-center .sc-person .sc-icon { color: var(--text-tertiary); }
 .subscription-center .sc-person, .subscription-center .sc-meta label { gap: 13px; }
 .subscription-center .sc-person time { margin-right: 0; }
 .subscription-center .sc-person small, .subscription-center .sc-meta, .subscription-center time, .subscription-center .sc-add small { font-size: 13px; }
-.subscription-center .sc-add button:disabled { opacity: 1; }
 .subscription-center .sc-add .sc-link { font-size: 13px; font-weight: 550; }
-.subscription-center .sc-add .sc-lookup { display: flex; flex: 1; min-width: 0; align-items: center; gap: 9px; padding-inline: 12px; border: 1px solid var(--line-strong); background: var(--surface-raised); border-radius: 8px; color: var(--text-tertiary); height: 40px; }
+.subscription-center .sc-add .sc-lookup { display: flex; flex: 1 1 285px; min-width: 0; align-items: center; gap: 9px; padding-inline: 12px; border: 1px solid var(--line-strong); background: var(--surface-raised); border-radius: 8px; color: var(--text-tertiary); height: 44px; }
 .subscription-center .sc-add .sc-lookup input:not([type=checkbox]) { border: none; color: var(--text-primary); height: 100%; padding: 0; outline: none; }
 .subscription-center .sc-add .sc-lookup:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--sc-tint); }
 .subscription-center .sc-add .sc-lookup svg { flex: none; }
@@ -173,9 +171,54 @@ html[data-theme="light"] .creator-center.subscription-center::backdrop { backgro
   background: var(--sc-tint); border: 1px solid var(--sc-edge); border-radius: 11px; padding: 16px 17px 10px;
   margin-bottom: 21px;
 }
+.subscription-center .sc-add { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; padding-bottom: 16px; container-type: inline-size; }
 .subscription-center .sc-add .sc-tools { margin-bottom: 0; }
-.subscription-center .sc-add :is(form input:not([type=checkbox]),form button) { height: 40px; border-radius: 8px; }
-.subscription-center .sc-add form input:not([type=checkbox]) { background: var(--surface-raised); border-color: var(--line-strong); }
+.subscription-center .sc-add form > button { height: 44px; }
+.subscription-center .sc-add form .sc-icon { padding: 0; width: 24px; }
+.subscription-center .sc-add :is(button,summary,.sc-recognized) { white-space: nowrap; flex-shrink: 0; }
+.subscription-center .sc-add .sc-view { color: var(--accent); border-color: var(--accent-border); background: var(--surface-raised); }
+.subscription-center .sc-add .sc-view:hover { background: var(--accent-dim); }
+.sc-recognized, .sc-hint, .sc-recognition, .sc-identity, .sc-intents, .sc-methods summary, .sc-matches > div {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.sc-recognized { flex-wrap: nowrap; gap: 4px; color: var(--accent); background: var(--accent-dim); padding: 3px 9px; border-radius: 20px; font-size: 12px; }
+.sc-hint { gap: 2px 10px; }
+.subscription-center .sc-hint button.sc-link { min-height: 24px; gap: 2px; }
+.sc-recognition { justify-content: space-between; padding: 16px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-raised); }
+.sc-identity { flex: 1 1 300px; min-width: 0; flex-wrap: nowrap; overflow-wrap: anywhere; }
+.sc-identity strong { font-size: 16px; color: var(--text-primary); }
+.sc-platform { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--surface); flex: none; }
+.sc-platform .site-logo { width: 34px; height: 34px; border-radius: 50%; }
+.sc-intents { margin-left: auto; justify-content: flex-end; }
+.subscription-center .sc-intents > button, .sc-methods summary { min-height: 40px; padding-inline: 14px; }
+.sc-methods { position: relative; }
+.sc-methods summary { flex-wrap: nowrap; list-style: none; cursor: pointer; border: 1px solid var(--line-strong); border-radius: 8px; color: var(--text-primary); font-size: 14px; }
+.sc-methods summary:hover { background: var(--surface-hover); }
+.sc-methods > div {
+  position: absolute; z-index: 5; right: 0; top: calc(100% + 5px); width: min(420px, 100cqi - 20px);
+  padding: 5px; background: var(--surface-raised); border: 1px solid var(--line-strong); border-radius: 12px;
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--bg) 35%, transparent);
+}
+.subscription-center .sc-methods button {
+  width: 100%; padding: 10px; gap: 10px; justify-content: flex-start; align-items: flex-start;
+  text-align: left; color: var(--text-primary); border: none; background: transparent; font-weight: 600;
+}
+.subscription-center .sc-methods button:hover { background: var(--surface-hover); }
+.sc-methods button svg { flex: none; margin-top: 2px; color: var(--text-secondary); }
+.sc-methods small { display: block; white-space: normal; margin-top: 3px; }
+.sc-matches > div { justify-content: space-between; padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+@container (max-width: 485px) {
+  .subscription-center .sc-add form > button { width: 100%; }
+  .sc-recognition { padding: 10px; }
+  .sc-intents { width: 100%; }
+  .subscription-center .sc-intents > button, .sc-methods summary { padding-inline: 9px; }
+  .subscription-center .sc-add .sc-lookup { gap: 5px; padding-inline: 7px; }
+}
+@container (max-width: 285px) {
+  .sc-intents { display: grid; grid-template-columns: 1fr; gap: 6px; }
+  .sc-methods summary { justify-content: center; }
+}
+
 .subscription-center .sc-search {
   height: 34px; gap: 8px; min-width: 140px; flex: 1; border-radius: 8px;
   background: color-mix(in srgb,var(--text-primary) 3%,transparent); color: var(--text-secondary); padding-inline: 11px;
@@ -224,8 +267,6 @@ html[data-theme="light"] .creator-center.subscription-center::backdrop { backgro
   .subscription-center .sc-task time { grid-row: 2; grid-column: 2 / -1; text-align: left; }
   .subscription-center .sc-task .sc-fill { min-width: 0; }
   .subscription-center .sc-task .sc-state { font-size: 11px; }
-  .subscription-center .sc-add .sc-tools + .sc-tools { gap: 2px; }
-  .subscription-center .sc-add .sc-tools small { font-size: 12px; }
   .subscription-center .sc-person { gap: 6px; }
   .subscription-center .sc-person-main { font-size: 14px; gap: 7px; }
   .subscription-center .sc-person time { font-size: 11px; }
@@ -241,7 +282,6 @@ html[data-theme="light"] .creator-center.subscription-center::backdrop { backgro
   .subscription-center .sc-person time { margin-right: 6px; }
   .subscription-center .sc-search { flex-basis: 100%; }
   .subscription-center .sc-add { padding: 10px; }
-  .subscription-center .sc-add form { flex-wrap: nowrap; }
   .subscription-center .sc-tag { margin: 2px; }
   .subscription-center .sc-avatar { width: 28px; height: 28px; }
   .subscription-center .sc-actions .sc-pop { right: -20px; }
@@ -293,10 +333,10 @@ html[data-theme="light"] .creator-center.subscription-center::backdrop { backgro
 .subscription-center .batch-retry { color: var(--danger-text); background: var(--danger-dim); border-color: var(--danger-border); }
 .subscription-center .batch-retry:hover { background: var(--danger-hover); }
 .subscription-center .batch-meter {
-  display: flex; height: 4px; margin-top: 10px; border-radius: 4px; overflow: hidden; background: var(--line-strong);
+  position: relative;   display: flex; height: 4px; margin-top: 10px; border-radius: 4px; overflow: hidden; background: var(--line-strong);
 }
-.subscription-center .batch-meter span:first-child { background: var(--success); position: relative; overflow: hidden; }
-.subscription-center .batch-meter span:last-child { background: var(--danger-strong); }
+.subscription-center .batch-meter span:first-child { position: relative; width: 100%; background: var(--success); overflow: hidden; transform-origin: left center; }
+.subscription-center .batch-meter span:last-child { position: absolute; inset: 0; width: 100%; background: var(--danger-strong); transform-origin: right center; }
 .subscription-center .batch-meter[data-running=true] span:first-child { background: var(--accent); }
 .subscription-center .batch-summary {
   margin-top: 7px; font-size: 13px; line-height: 1.55; color: var(--text-secondary);
@@ -327,13 +367,13 @@ html[data-theme="light"] .creator-center.subscription-center::backdrop { backgro
   .subscription-center .batch-summary { white-space: normal; overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .subscription-center .batch-meter span { transition: width 240ms ease; }
+  .subscription-center .batch-meter span { transition: transform var(--duration-base) var(--ease-out); }
   .subscription-center .batch-meter[data-running=true] span:first-child::after {
     content: ""; position: absolute; inset: 0;
     background: linear-gradient(100deg,transparent 30%,color-mix(in srgb,var(--surface) 38%,transparent),transparent 70%);
-    animation: batch-sweep 2.6s ease-in-out infinite;
+    animation: batch-sweep 2.2s var(--ease-in-out) infinite;
   }
-  .subscription-center .batch-panel { animation: batch-expand 160ms ease-out; transform-origin: top; }
+  .subscription-center .batch-panel { animation: batch-expand var(--duration-fast) var(--ease-out); }
 }
 @keyframes batch-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 @keyframes batch-expand { from { opacity: 0; transform: translateY(-4px); } }

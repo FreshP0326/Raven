@@ -345,6 +345,7 @@ async function startDesktop() {
     });
     window.on("closed", () => { mainWindow = null; });
     createTray();
+    if (!tray) hideToTrayOnClose = false;
     if (process.platform === "linux") {
       hideToTrayOnClose = Boolean(tray) && await hasLinuxTray();
     }
@@ -418,12 +419,21 @@ function watchOwnedService(child) {
   });
 }
 
-ipcMain.handle("raven:copy-originals", async (event, ids, image) => {
+ipcMain.handle("raven:login-site", async (event, site) => {
+  if (!mainWindow || !serviceConfig || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== mainWindow.webContents.mainFrame ||
+      new URL(event.senderFrame.url).origin !== new URL(serviceConfig.localUrl).origin ||
+      (site !== "pixiv" && site !== "x" && site !== "instagram" && site !== "pinterest" && site !== "behance")) return { saved: false, error: "请在 Raven 主窗口登录" };
+  const { loginSite } = await import("./raven-site-login.mjs");
+  return loginSite(mainWindow, serviceConfig.localUrl, site);
+});
+
+ipcMain.handle("raven:copy-originals", async (event, ids, image, asJpg) => {
   if (!mainWindow || !serviceConfig || event.sender !== mainWindow.webContents ||
       event.senderFrame !== mainWindow.webContents.mainFrame ||
       new URL(event.senderFrame.url).origin !== new URL(serviceConfig.localUrl).origin) return { error: "请在画廊主窗口复制文件" };
   const { copyOriginals } = await import("./raven-clipboard.mjs");
-  return copyOriginals(event.sender.session, serviceConfig.localUrl, ids, image === true);
+  return copyOriginals(event.sender.session, serviceConfig.localUrl, ids, image === true, asJpg === true);
 });
 
 ipcMain.handle("raven:open-original", async (event, id, deleted) => {

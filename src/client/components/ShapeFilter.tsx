@@ -1,3 +1,4 @@
+import { usePopoverDismiss } from "../usePopoverDismiss";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Shapes, X } from "lucide-react";
 import type { ShapeCounts, ShapeFilterKey } from "../types";
@@ -54,21 +55,7 @@ export function ShapeFilter({
     return () => controller.abort();
   }, [countsKey, loadCounts, open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const closeOnOutside = (event: PointerEvent): void => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const closeOnEscape = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", closeOnOutside);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("pointerdown", closeOnOutside);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
-  }, [open]);
+  usePopoverDismiss(open, rootRef, setOpen);
 
   const normalizeDimension = (value: string): string => value.replace(/\D/g, "").slice(0, 5);
 

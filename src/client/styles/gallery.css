@@ -66,9 +66,11 @@ button.subfolder-heading:hover {
 .subfolder-toggle { display: flex; align-items: center; gap: var(--space-2); color: var(--text-secondary); font-size: var(--text-xs); cursor: pointer; user-select: none; }
 .subfolder-toggle input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .subfolder-toggle i { position: relative; width: 30px; height: 17px; flex: 0 0 auto; border-radius: 10px; background: var(--line-strong); transition: background var(--duration-base) var(--ease-out); }
-.subfolder-toggle b { position: absolute; top: 3px; left: 3px; width: 11px; height: 11px; border-radius: 50%; background: var(--text-tertiary); transition: transform var(--duration-base) var(--ease-out), background var(--duration-base) var(--ease-out); }
+.subfolder-toggle b { position: absolute; top: 3px; left: 3px; width: 11px; height: 11px; border-radius: 50%; background: var(--text-tertiary); transition: transform 220ms var(--ease-spring), width var(--duration-fast) var(--ease-out), background var(--duration-base) var(--ease-out); }
+.subfolder-toggle:active b { width: 13px; }
 .subfolder-toggle input:checked + i { background: var(--accent); }
 .subfolder-toggle input:checked + i b { background: var(--accent-ink); transform: translateX(13px); }
+.subfolder-toggle input:checked:active + i b { transform: translateX(11px); }
 .subfolder-toggle input:focus-visible + i { outline: 2px solid var(--accent-border); outline-offset: 2px; }
 .subfolder-grid {
   height: 112px;
@@ -93,12 +95,29 @@ button.subfolder-heading:hover {
   text-align: left;
   transition:
     background var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out);
+    border-color var(--duration-fast) var(--ease-out),
+    translate var(--duration-fast) var(--ease-out),
+    scale var(--duration-instant) var(--ease-out);
   content-visibility: auto;
   contain-intrinsic-size: 116px 112px;
 }
-.subfolder-card:hover { background: var(--surface-hover); transform: translateY(-2px); }
-.subfolder-card:active { transform: scale(.98); }
+.subfolder-card:hover { background: var(--surface-hover); translate: 0 -2px; border-color: var(--line-strong); }
+.subfolder-card:active { scale: 0.98; }
+.subfolder-collapse-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows var(--duration-base) var(--ease-out), opacity var(--duration-fast) var(--ease-out);
+}
+.subfolder-collapse-body.is-collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+.subfolder-collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
 .subfolder-cover {
   width: 100%;
   height: 60px;
@@ -168,7 +187,7 @@ button.subfolder-heading:hover {
   border-radius: var(--radius-md);
   cursor: zoom-in;
   contain: layout style paint;
-  transition: none;
+  transition: box-shadow var(--duration-fast) var(--ease-out);
 }
 .image-tile:not(.list-view) {
   display: flex;
@@ -191,6 +210,7 @@ button.subfolder-heading:hover {
 }
 .image-tile.has-footer .tile-media {
   border: 1px solid var(--line-strong);
+  transition: box-shadow var(--duration-fast) var(--ease-out);
 }
 .image-tile.has-footer::after {
   display: none;
@@ -263,11 +283,13 @@ button.subfolder-heading:hover {
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
-.image-tile img { width: 100%; height: 100%; display: block; object-fit: cover; opacity: 0; transition: opacity 180ms var(--ease-out), transform var(--duration-slow) var(--ease-out), border-radius var(--duration-base) var(--ease-out); }
+.image-tile img { width: 100%; height: 100%; display: block; object-fit: cover; opacity: 0; transition: opacity var(--duration-base) var(--ease-out), transform 280ms var(--ease-out), filter 220ms var(--ease-out), border-radius var(--duration-base) var(--ease-out); }
 .image-tile img.is-loaded { opacity: 1; }
+.gallery-scroll.has-header .image-tile img { transition-property: transform, filter, border-radius; transition-duration: 280ms, 220ms, var(--duration-base); }
 .font-tile-sample { position: relative; z-index: 1; width: 100%; height: 100%; padding: 8%; display: flex; flex-direction: column; justify-content: center; overflow: hidden; background: var(--surface-raised); color: var(--text-primary); font-size: clamp(11px, 1.6vw, 19px); line-height: 1.25; text-align: center; white-space: pre-wrap; }
 .image-tile::after { content: ""; position: absolute; inset: 0; border: 1px solid var(--tile-line); border-radius: inherit; pointer-events: none; transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out); }
-.image-tile:hover img { transform: scale(1.025); }
+.gallery-scroll.has-hover-zoom .image-tile:not(.list-view):hover img { transform: scale(1.05); }
+.gallery-scroll.has-hover-zoom .image-tile.list-view:hover img { transform: scale(1.04); }
 .image-tile:hover::after { border-color: var(--line-strong); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14); }
 .image-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .image-tile:focus-visible .image-label { opacity: 1; transform: translateY(0); }
@@ -288,7 +310,7 @@ button.subfolder-heading:hover {
   gap: 4px;
   pointer-events: none;
 }
-.tile-badges-left { left: 7px; }
+.tile-badges-left { left: 7px; transition: top var(--duration-fast) var(--ease-out); }
 .tile-badges-right { right: 7px; }
 .image-tile.is-selecting .tile-badges-left { top: 34px; }
 .media-type-badge,
@@ -409,7 +431,7 @@ button.subfolder-heading:hover {
 .image-tile.list-view .selection-marker { position: static; order: -1; flex: 0 0 22px; margin-left: 4px; }
 
 .loading-line { height: 40px; display: grid; place-items: center; }
-.empty-state { height: 100%; min-height: 300px; display: grid; align-content: center; justify-items: center; }
+.empty-state { height: 100%; min-height: 300px; display: grid; align-content: center; justify-items: center; animation: content-fade-in var(--duration-base) var(--ease-out) both; }
 .empty-state p { margin: 0; font-size: var(--text-lg); color: var(--text-primary); }
 .empty-state span { margin-top: var(--space-2); color: var(--text-secondary); font-size: var(--text-sm); }
 .empty-state button { min-height: 34px; margin-top: var(--space-4); padding: 0 12px; border: 1px solid var(--accent-border); border-radius: var(--radius-md); background: var(--accent-dim); color: var(--accent); cursor: pointer; font-size: var(--text-sm); }

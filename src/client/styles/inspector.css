@@ -11,6 +11,7 @@
   border-left: 1px solid var(--line-strong);
   background: var(--surface);
   box-shadow: var(--shadow-dialog);
+  animation: drawer-right-in var(--duration-base) var(--ease-out) both;
 }
 @media (min-width: 821px) {
   .workspace-inspector {

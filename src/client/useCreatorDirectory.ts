@@ -60,6 +60,7 @@ export function useCreatorDirectory(profileId: string | null, enabled: boolean, 
       lastFetchAtRef.current = Date.now();
     }
     const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort("timeout"), 35_000);
     abortRef.current = controller;
     if (!isPrefetch && enabledRef.current) setError("");
 
@@ -135,15 +136,14 @@ export function useCreatorDirectory(profileId: string | null, enabled: boolean, 
         }
       })
       .catch((reason) => {
-        if (abortRef.current === controller) {
-          inFlightRef.current = false;
-          isPrefetchRef.current = false;
-          abortRef.current = null;
-        }
-        if (controller.signal.aborted || profileIdRef.current !== targetProfileId) return;
-        if (!isPrefetch && enabledRef.current) setError(String(reason));
-
+        if (abortRef.current !== controller || profileIdRef.current !== targetProfileId) return;
+        inFlightRef.current = false;
+        isPrefetchRef.current = false;
+        abortRef.current = null;
+        const timedOut = controller.signal.reason === "timeout";
+        if (controller.signal.aborted && !timedOut) return;
         if (!enabledRef.current) return;
+        setError(timedOut ? "创作者加载超时" : String(reason));
         const queued = pendingKindRef.current;
         const wasManual = manualPendingRef.current;
         pendingKindRef.current = null;
@@ -165,7 +165,8 @@ export function useCreatorDirectory(profileId: string | null, enabled: boolean, 
             }
           }
         }
-      });
+      })
+      .finally(() => window.clearTimeout(timeout));
   }, []);
 
   useEffect(() => {

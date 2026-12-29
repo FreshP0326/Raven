@@ -101,6 +101,11 @@ function splitValues(raw: string, offset: number): string[] {
   for (let index = 0; index < raw.length; index += 1) {
     const char = raw[index];
     if (char === '"') {
+      if (quoted && raw[index + 1] === '"') {
+        current += '"';
+        index += 1;
+        continue;
+      }
       quoted = !quoted;
       continue;
     }

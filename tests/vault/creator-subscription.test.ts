@@ -32,6 +32,84 @@ async function exercise(transport:GalleryTransport, run:(vault:VaultApplicationS
 }
 
 describe("creator subscriptions",()=>{
+  it("saves schedule, account priority and rules atomically and keeps remaining bindings on removal", async () => {
+    await exercise({ async enumerate() { return []; }, async download() {} }, async (vault, _sync, id) => {
+      await vault.changeCreator({ action: "setSource", id, provider: "pixiv", tag: "456", append: true });
+      const policy = { mode: "priority", order: ["pixiv", "gelbooru"], review: true, accounts: [
+        { provider: "pixiv", tag: "456", enabled: true },
+        { provider: "pixiv", tag: "123", enabled: false },
+        { provider: "gelbooru", tag: "prints", enabled: true },
+      ] };
+      const rules = { ratings: ["g"], includeTags: ["print"], excludeTags: [], initialAfter: "", convert: "inherit" };
+      const change = { action: "saveSync", id, policy, rules, hours: 6 };
+      await expect(vault.changeCreator({ ...change, hours: 999 })).rejects.toThrow();
+      expect((await vault.creatorDetail(id)).subscription).toBeNull();
+      expect((await vault.creatorSyncBinding(id, false)).rules).toEqual({});
+      await vault.changeCreator(change);
+      const binding = await vault.creatorSyncBinding(id, false);
+      expect(binding.sources.map(a => a.tag)).toEqual(["456", "prints"]);
+      expect(binding.rules).toMatchObject({ ratings: ["g"], includeTags: ["print"] });
+      await vault.changeCreator({ action: "setSource", id, provider: "gelbooru", tag: "prints", remove: true, unbind: true });
+      expect((await vault.creatorSyncBinding(id, false)).sources.map(a => a.tag)).toEqual(["456"]);
+      await vault.changeCreator({ action: "saveSync", id, policy: { ...policy, accounts: [], order: [] } });
+      await expect(vault.creatorSyncBinding(id, false)).rejects.toThrow(/未绑定/);
+    });
+  });
+
+  it("orders synced artwork by publication across tied and undated pages", async () => {
+    const dates = ["2024-01-01T01:00:00+08:00", "invalid", "2023-12-31T18:00:00Z", undefined, "2023-12-31T17:00:00Z"];
+    await exercise({
+      async enumerate({ provider }) {
+        return provider === "gelbooru" ? dates.map((createdAt, i) => ({
+          provider, id: String(i + 1), md5: "", rating: "g", tags: [], createdAt,
+        })) : [];
+      },
+      async download(post, dir) {
+        const background = { r: Number(post.id) * 45, g: 80, b: 100 };
+        writeFileSync(join(dir, "original"), await sharp({ create: { width: 80, height: 60, channels: 3, background } }).png().toBuffer());
+      },
+    }, async (vault, sync, creatorId) => {
+      const { plan } = await sync.handle(vault, { action: "preview", creatorId, full: true });
+      await sync.handle(vault, { action: "start", creatorId, planId: plan!.id });
+      for (const sortOrder of ["asc", "desc"] as const) {
+        const query = { sort: "published", sortOrder, limit: 1 } as const;
+        let page = await vault.searchAssets(query);
+        const names = [];
+        for (let i = 0; i < dates.length; i++) {
+          names.push(page.items[0]?.name);
+          if (!page.nextCursor) break;
+          page = await vault.searchAssets({ ...query, cursor: page.nextCursor });
+        }
+        expect(page.nextCursor).toBeNull();
+        expect(names.slice(3).sort()).toEqual(["gelbooru_2", "gelbooru_4"]);
+        const dated = names.slice(0, 3);
+        if (sortOrder === "desc") dated.reverse();
+        expect(dated[2]).toBe("gelbooru_3");
+        expect(dated.slice(0, 2).sort()).toEqual(["gelbooru_1", "gelbooru_5"]);
+      }
+      dates[1] = "2025-01-01T00:00:00Z";
+      await sync.handle(vault, { action: "preview", creatorId, full: true });
+      expect((await vault.searchAssets({ sort: "published", limit: 1 })).items[0].name).toBe("gelbooru_2");
+    });
+  }, 15000);
+
+  it("keeps the homepage as profile data and separates matched, direct and archive intents", async () => {
+    await exercise({ async enumerate() { return []; }, async download() {} }, async vault => {
+      await vault.creatorSettings({ subscription: { mode: "priority", order: ["gelbooru"], review: true } });
+      const homepage = "https://x.com/ma_tsukasa";
+      const add = { action: "addHomepage", homepage };
+      const matched = await vault.changeCreator({ ...add, intent: "matched", provider: "gelbooru", tag: "artist_tag" });
+      expect((await vault.creatorSyncBinding(matched, false)).sources).toMatchObject([{ provider: "gelbooru", tag: "artist_tag" }]);
+      expect(await vault.creatorDetail(matched)).toMatchObject({ note: homepage, subscription: null });
+      const direct = await vault.changeCreator({ ...add, intent: "direct" });
+      expect((await vault.creatorSyncBinding(direct, false)).sources).toMatchObject([{ provider: "x", tag: homepage }]);
+      expect((await vault.creatorDetail(direct)).subscription).toMatchObject({ order: ["x"], review: true });
+      const archive = await vault.changeCreator({ ...add, intent: "archive" });
+      expect((await vault.listCreators()).creators.find(c => c.id === archive)).toMatchObject({ subscribed: false, hours: null });
+      expect((await vault.creatorSettings()).subscription.order).toEqual(["gelbooru"]);
+    });
+  });
+
   it("starts only newly imported subscriptions immediately and advances their schedules", async () => {
     const image = await sharp({ create: { width: 64, height: 48, channels: 3, background: "#7b8e39" } }).png().toBuffer();
     const downloads: string[] = [];
@@ -673,7 +751,7 @@ describe("creator subscriptions",()=>{
     });
   }, 20000);
 
-  it("propagates includeVideos toggle to enumerator and rejects unsupported site sources", async () => {
+  it("propagates includeVideos toggle to enumerator and accepts built-in gallery hosts only", async () => {
     const seenVideoFlags: boolean[] = [];
     await exercise({
       async enumerate(source, _signal, settings) {
@@ -683,7 +761,9 @@ describe("creator subscriptions",()=>{
       async download() { throw new Error("unexpected download"); },
     }, async (vault, sync, id) => {
       await expect(vault.changeCreator({ action: "setSource", id, provider: "gallery", tag: "https://www.instagram.com/artist/" }))
-        .rejects.toThrow("暂不支持");
+        .resolves.toBe(id);
+      await expect(vault.changeCreator({ action: "setSource", id, provider: "gallery", tag: "https://www.instagram.com.example.org/artist/" }))
+        .rejects.toThrow("RAVEN_GALLERY_HOSTS");
       await vault.changeCreator({ action: "setSource", id, provider: "misskey", tag: "https://misskey.io/@artist" });
       await vault.changeCreator({ action: "subscription", id, policy: { mode: "priority", order: ["misskey"], review: false } });
       const { plan } = await sync.handle(vault, { action: "preview", creatorId: id });

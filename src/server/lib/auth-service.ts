@@ -116,8 +116,7 @@ export class AuthService {
         // A touch can move the idle expiry past the signed token's original
         // expiry. Re-issue immediately so the browser cookie follows the
         // sliding session instead of expiring while the store is still live.
-        const tokenExpiresAt = principal.exp * 1000;
-        const refreshCookie = resolved.refreshCookie || resolved.session.expiresAt > tokenExpiresAt;
+        const refreshCookie = resolved.refreshCookie || Math.floor(resolved.session.expiresAt / 1000) > principal.exp;
         return {
           session: resolved.session,
           ...(refreshCookie ? {

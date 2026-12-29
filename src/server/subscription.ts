@@ -7,12 +7,13 @@ export const sites = {
   mastodon: "Mastodon",
   bluesky: "Bluesky",
   bilibili: "Bilibili",
-  gallery: "其他自定义网址",
+  gallery: "gallery-dl 站点与自定义网址",
 } as const;
 
 export type Provider = keyof typeof sites;
 export type PrimarySyncProvider = Exclude<Provider, "gallery">;
-export type Subscription = { mode: "priority" | "all"; order: Provider[]; review: boolean };
+export type AccountPreference = { provider: Provider; tag: string; enabled: boolean };
+export type Subscription = { accounts?: AccountPreference[]; mode: "priority" | "all"; order: Provider[]; review: boolean };
 
 export const PRIMARY_SYNC_PROVIDERS: readonly PrimarySyncProvider[] = [
   "gelbooru",
@@ -41,34 +42,35 @@ export const defaultSubscription: Subscription = {
   mode: "priority", order: ["gelbooru"], review: false,
 };
 
-export function isSubscription(value: unknown): value is Subscription {
+export function isSubscription(value: unknown, personal = false): value is Subscription {
   return !!value && typeof value === "object" && "mode" in value && (value.mode === "priority" || value.mode === "all")
     && "review" in value && typeof value.review === "boolean"
-    && "order" in value && Array.isArray(value.order) && value.order.length > 0
+    && "order" in value && Array.isArray(value.order) && (personal || value.order.length > 0)
+    && (!("accounts" in value) || (personal && Array.isArray(value.accounts) && value.accounts.every(account =>
+      account && typeof account.provider === "string" && Object.hasOwn(sites, account.provider)
+      && typeof account.tag === "string" && typeof account.enabled === "boolean")))
     && value.order.every(key => typeof key === "string" && Object.hasOwn(sites, key))
     && new Set(value.order).size === value.order.length;
 }
 
-export const UNSUPPORTED_SYNC_SITES = ["behance", "artstation", "instagram", "pinterest"] as const;
-export type UnsupportedSyncSite = typeof UNSUPPORTED_SYNC_SITES[number];
-const UNSUPPORTED_SYNC_SITE_SET: ReadonlySet<string> = new Set(UNSUPPORTED_SYNC_SITES);
-const UNSUPPORTED_SYNC_DOMAINS = [
-  "instagram.com",
-  "pinterest.com",
-  "pin.it",
-  "artstation.com",
-  "behance.net",
-] as const;
-
-export const UNSUPPORTED_SYNC_MESSAGE = "Instagram、Pinterest、ArtStation、Behance 暂不支持作为同步源";
-
-export function isUnsupportedSiteId(site: string): site is UnsupportedSyncSite {
-  return UNSUPPORTED_SYNC_SITE_SET.has(site.toLowerCase());
+export const galleryDomains = {
+  pinterest: "pinterest.com", instagram: "instagram.com", artstation: "artstation.com", behance: "behance.net",
+} as const;
+export type GallerySite = keyof typeof galleryDomains;
+export function isGallerySite(site: string): site is GallerySite {
+  return Object.hasOwn(galleryDomains, site);
 }
 
-export function isUnsupportedSyncHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/\.$/, "");
-  return UNSUPPORTED_SYNC_DOMAINS.some((domain) => host === domain || host.endsWith("." + domain));
+export function gallerySiteForUrl(url: URL): GallerySite | undefined {
+  if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash ||
+      [...url.searchParams.keys()].some(key => /token|auth|secret|pass|key|signature|cookie/i.test(key))) return;
+  const host = url.hostname.replace(/^www\./, "");
+  return (Object.keys(galleryDomains) as GallerySite[]).find(site => galleryDomains[site] === host);
+}
+
+export const UNSUPPORTED_SYNC_MESSAGE = "请使用完整的 Pinterest 地址，不支持 pin.it 短链接";
+function isUnsupportedSyncHost(host: string) {
+  return /(^|\.)pin\.it\.?$/i.test(host);
 }
 
 export function isUnsupportedSyncUrl(raw: string): boolean {
@@ -139,7 +141,6 @@ function isSafePublicHostname(rawHost: string): boolean {
   const host = rawHost.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (!host || !host.includes(".")) return false;
   if (
-    host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
@@ -154,7 +155,7 @@ function isSafePublicHostname(rawHost: string): boolean {
 
 function isNonFederatedHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^www\./, "");
-  if (isUnsupportedSyncHost(host) || NON_FEDERATED_HOSTS.has(host)) return true;
+  if (Object.values(galleryDomains).some(domain => host === domain || host.endsWith("." + domain)) || isUnsupportedSyncHost(host) || NON_FEDERATED_HOSTS.has(host)) return true;
   return [...NON_FEDERATED_HOSTS].some((d) => host.endsWith("." + d));
 }
 
@@ -174,7 +175,8 @@ function parsePublicHttpUrl(raw: string): URL | null {
 }
 
 export interface ParsedCreatorHomepage {
-  provider: PrimarySyncProvider;
+  provider: Provider;
+  gallerySite?: GallerySite;
   tag: string;
   label: string;
 }
@@ -184,6 +186,13 @@ export function parseCreatorHomepageUrl(raw: string): ParsedCreatorHomepage | nu
   if (!url) return null;
   const host = url.hostname.toLowerCase();
   const path = url.pathname;
+
+  const gallerySite = gallerySiteForUrl(url);
+  if (gallerySite) {
+    const match = path.match(/^\/([a-z0-9_.-]{1,100})\/?$/i);
+    if (!match || /^(?:login|accounts|explore|search|pin|p|gallery|artwork|reels?|settings|saved|feed)$/i.test(match[1])) return null;
+    return { provider: "gallery", gallerySite, tag: url.origin + path, label: match[1] };
+  }
 
   // Pixiv
   if (host === "pixiv.net" || host === "www.pixiv.net") {
@@ -395,10 +404,17 @@ export function extractScrapedAccounts(urls: readonly string[]): Map<PrimarySync
   for (const raw of urls) {
     const parsed = parseCreatorHomepageUrl(raw);
     if (!parsed) continue;
-    if (parsed.provider === "gelbooru" || parsed.provider === "danbooru") continue;
+    if (parsed.provider === "gallery" || parsed.provider === "gelbooru" || parsed.provider === "danbooru") continue;
     const set = result.get(parsed.provider) ?? new Set<string>();
     set.add(parsed.tag);
     result.set(parsed.provider, set);
   }
   return result;
 }
+
+export type ArtistMatch = { provider: "gelbooru" | "danbooru"; tag: string };
+export type HomepageMatches = {
+  candidates: ArtistMatch[];
+  preferred: ArtistMatch | null;
+  warning?: string;
+};

@@ -52,7 +52,7 @@ export interface AccessStateResponse {
   folders: AccessFolderOption[];
 }
 
-export interface GuestPreviewResponse {
+interface GuestPreviewResponse {
   mode: "guest" | "share";
   label: string;
   enabled: boolean;

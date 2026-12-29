@@ -20,6 +20,7 @@ import type { ShortcutBinding, ShortcutCommandId, ShortcutWhen } from "../shortc
 interface ShortcutsSettingsPanelProps {
   bindings: ShortcutBinding[];
   onChange: (next: ShortcutBinding[]) => void;
+  searchTarget?: import("../settings-search").SettingsHit;
   onRecordingChange?: (recording: boolean) => void;
 }
 
@@ -27,8 +28,10 @@ export function ShortcutsSettingsPanel({
   bindings,
   onChange,
   onRecordingChange,
+  searchTarget,
 }: ShortcutsSettingsPanelProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  useEffect(() => { if (searchTarget) setSearchQuery(""); }, [searchTarget]);
   const [recordingId, setRecordingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [addCommand, setAddCommand] = useState<ShortcutCommandId>(SHORTCUT_COMMANDS[0].id);

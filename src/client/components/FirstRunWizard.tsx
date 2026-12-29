@@ -49,6 +49,7 @@ export function FirstRunWizard({
 }) {
   const [data, setData] = useState<SetupCenterResponse>(initialData);
   const [step, setStep] = useState<number>(Math.max(0, Math.min(4, initialData.state.wizardStep || 0)));
+  const [stepDir, setStepDir] = useState<"forward" | "back">("forward");
   const [goals, setGoals] = useState<SetupGoal[]>(initialData.state.goals);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>(
     initialData.environment.candidates.length > 0 ? "connect" : "create",
@@ -89,6 +90,7 @@ export function FirstRunWizard({
     setBusy(true);
     try {
       await persistState({ goals, wizardStep: clamped });
+      setStepDir(clamped >= step ? "forward" : "back");
       setStep(clamped);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "保存向导进度失败");
@@ -249,6 +251,7 @@ export function FirstRunWizard({
         <div className="wizard-body scrollbar-fade">
           {error && <p className="wizard-error" role="alert">{error}</p>}
           {notice && <p className="wizard-note" role="status">{notice}</p>}
+          <div key={step} className="wizard-step-panel" data-dir={stepDir}>
 
           {step === 0 && (
             <div className="wizard-goal-grid">
@@ -411,7 +414,7 @@ export function FirstRunWizard({
                   <Wifi size={18} aria-hidden="true" />
                   <div>
                     <strong>打开网络与下载</strong>
-                    <span>配置代理模式、并发限制与重试策略</span>
+                    <span>设置应用代理、单文件上限并测试连接</span>
                   </div>
                   <ArrowRight size={15} aria-hidden="true" />
                 </button>
@@ -476,6 +479,7 @@ export function FirstRunWizard({
               </div>
             </div>
           )}
+          </div>
         </div>
 
         <footer className="wizard-footer">

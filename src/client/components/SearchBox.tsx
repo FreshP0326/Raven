@@ -16,6 +16,7 @@ export function SearchBox({ value, onChange, folder, includeSubfolders, trash = 
   const inputRef = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(value);
   const lastEmittedRef = useRef(value);
+  const blurTimerRef = useRef<number | null>(null);
   const emitTimerRef = useRef<number | null>(null);
   const [focused, setFocused] = useState(false);
   const [response, setResponse] = useState<SearchSuggestionResponse | null>(null);
@@ -36,6 +37,7 @@ export function SearchBox({ value, onChange, folder, includeSubfolders, trash = 
   }, [value]);
 
   useEffect(() => () => {
+    if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
     if (emitTimerRef.current !== null) window.clearTimeout(emitTimerRef.current);
   }, []);
 
@@ -108,10 +110,14 @@ export function SearchBox({ value, onChange, folder, includeSubfolders, trash = 
           ref={inputRef}
           value={draft}
           onChange={(event) => emitChange(event.target.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => window.setTimeout(() => setFocused(false), 120)}
+          onFocus={() => {
+            if (blurTimerRef.current !== null) window.clearTimeout(blurTimerRef.current);
+            setFocused(true);
+          }}
+          onBlur={() => { blurTimerRef.current = window.setTimeout(() => setFocused(false), 120); }}
           onClick={() => setCaretRevision((current) => current + 1)}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "ArrowDown" && suggestions.length > 0) {
               event.preventDefault();
               setActive((current) => (current + 1) % suggestions.length);

@@ -1,4 +1,5 @@
 import { existsSync, statSync } from "node:fs";
+import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
 import type { DbConnectionRegistry } from "./db-registry.js";
 import { fsyncFile } from "./portability-fs.js";
@@ -83,6 +84,7 @@ export class VaultWriterGateway {
   private closed = false;
   private consecutiveP0Count = 0;
   private commitsSinceWalCheck = 0;
+  private checkpoint?: Promise<void>;
   private walTimer: NodeJS.Timeout | null = null;
   private walState: WalBackpressureState = "NORMAL";
   private writeSeq = 0;
@@ -118,11 +120,14 @@ export class VaultWriterGateway {
       // Bulk ingest keeps more pages in RAM while retaining synchronous=FULL.
       this.db.pragma("cache_size = -512000");
       this.db.pragma("wal_autocheckpoint = 16000");
+    } else {
+      // Periodic checkpoints run off-thread. Keep a safety ceiling for a stalled worker.
+      this.db.pragma("wal_autocheckpoint = 32768");
     }
     this.pageSize = Number(this.db.pragma("page_size", { simple: true })) || 4096;
     this.walTimer = setInterval(() => {
       if (!this.closing && !this.closed && !this.processing) {
-        this.sampleWalAndTransition();
+        this.scheduleCheckpoint();
       }
     }, this.bulkIngestMode ? 60_000 : 15_000);
     this.walTimer.unref();
@@ -274,8 +279,7 @@ export class VaultWriterGateway {
           this.commitsSinceWalCheck += 1;
           const walCheckInterval = this.bulkIngestMode ? 100 : 50;
           if (this.commitsSinceWalCheck >= walCheckInterval) {
-            this.commitsSinceWalCheck = 0;
-            this.sampleWalAndTransition();
+            this.scheduleCheckpoint();
           }
           next.resolve(result);
         } catch (error) {
@@ -298,13 +302,44 @@ export class VaultWriterGateway {
     }
   }
 
-  /**
-   * Dual-signal WAL hysteresis sampler (sole owner of checkpoints).
-   */
+  private scheduleCheckpoint() {
+    if (this.closing || this.closed || this.checkpoint) return;
+    if (this.bulkIngestMode) {
+      this.commitsSinceWalCheck = 0;
+      this.sampleWalAndTransition();
+      return;
+    }
+    if (!this.commitsSinceWalCheck && this.walState === "NORMAL" && !this.lastUncheckpointedBytes) return;
+    this.commitsSinceWalCheck = 0;
+    const suffix = import.meta.url.endsWith(".ts") ? "ts" : "js";
+    this.checkpoint = new Promise<WalCheckpointResult>((resolve, reject) => {
+      const worker = new Worker(new URL(`./checkpoint-worker.${suffix}`, import.meta.url), {
+        workerData: { path: this.dbPath },
+      });
+      let result: WalCheckpointResult | undefined;
+      worker.once("message", value => { result = value; });
+      worker.once("error", reject);
+      worker.once("exit", code => {
+        if (code === 0 && result && result.log >= 0) resolve(result);
+        else reject(new Error("Checkpoint worker did not return WAL metrics"));
+      });
+    }).then(result => {
+      this.updateWalState(result);
+    }).catch(() => {
+      // Preserve pressure sampling on runtimes that cannot start a worker.
+      if (!this.closed) this.sampleWalAndTransition();
+    }).finally(() => { this.checkpoint = undefined; });
+  }
+
+  /** Explicit synchronous sampling for bulk import and fallback. */
   sampleWalAndTransition(): WalBackpressureState {
     if (!this.db || this.closed) return this.walState;
     const rows = this.db.pragma("wal_checkpoint(PASSIVE)") as WalCheckpointResult[];
-    const ckpt = rows[0] ?? { busy: 0, log: 0, checkpointed: 0 };
+    return this.updateWalState(rows[0] ?? { busy: 0, log: 0, checkpointed: 0 });
+  }
+
+  private updateWalState(ckpt: WalCheckpointResult): WalBackpressureState {
+    if (!this.db || this.closed) return this.walState;
     const uncheckpointedFrames = Math.max(0, ckpt.log - ckpt.checkpointed);
     const uncheckpointedBytes = uncheckpointedFrames * this.pageSize;
 
@@ -361,6 +396,7 @@ export class VaultWriterGateway {
    */
   async checkpointTruncateAndSync(maxAttempts = 10, retryDelayMs = 50): Promise<WalCheckpointResult> {
     await this.drainQueue();
+    await this.checkpoint;
     if (!this.db) throw new Error("Writer database is already closed");
 
     let last: WalCheckpointResult = { busy: 1, log: 0, checkpointed: 0 };
@@ -384,6 +420,7 @@ export class VaultWriterGateway {
 
   async runVacuumInto(targetPath: string): Promise<void> {
     await this.drainQueue();
+    await this.checkpoint;
     if (!this.db) throw new Error("Writer database is closed");
     const escaped = targetPath.replace(/'/g, "''");
     this.db.exec(`VACUUM INTO '${escaped}'`);
@@ -413,6 +450,7 @@ export class VaultWriterGateway {
       this.walTimer = null;
     }
     await this.drainQueue();
+    await this.checkpoint;
     this.closed = true;
     if (this.db) {
       try {

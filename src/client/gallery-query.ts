@@ -33,8 +33,10 @@ export function galleryPageParams({
       lowZoom = Number.isFinite(zoom) && zoom > 0 && zoom <= 70;
     } catch { /* ignore */ }
   }
-  const pageLimit = tier === "compact" ? 24 : reset && sort === "random" ? 32 : lowZoom ? 120 : 60;
   const params = new URLSearchParams(creatorQuery);
+  const people = params.get("creators");
+  const firstCreatorPage = reset && people && !people.includes(",") && !lowZoom;
+  const pageLimit = tier === "compact" || firstCreatorPage ? 24 : reset && sort === "random" ? 32 : lowZoom ? 120 : 60;
   params.set("limit", String(pageLimit));
   params.set("sort", sort);
   if (sort !== "random" && sortOrder !== defaultSortOrderFor(sort)) {

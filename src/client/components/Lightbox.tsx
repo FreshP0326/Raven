@@ -30,9 +30,11 @@ import { createDefaultShortcutBindings, isEditableElement, matchesShortcut, matc
 import type { ShortcutBinding } from "../shortcuts";
 import { DEFAULT_PREVIEW_PREFERENCES, getUiZoomFactor, readStoredItemRotation, writeStoredItemRotation } from "../ui-preferences";
 import type { PreviewPreferences, SpacebarAction, WheelAction } from "../ui-preferences";
+import { animateFlipClose, animateFlipOpen, canAnimate, useOpenPresence } from "../motion";
 import { computeActualSizeScale, constrainTransform, normalizeWheelDelta, rotatedBounds, rotatedFitScale, type ImageTransform, zoomAroundPoint } from "../zoom";
 
 interface LightboxProps {
+  originRect?: DOMRect;
   item: GalleryItem;
   currentIndex: number;
   itemCount: number;
@@ -142,7 +144,7 @@ function midpoint(left: Point, right: Point): Point {
   return { x: (left.x + right.x) / 2, y: (left.y + right.y) / 2 };
 }
 
-export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevious, hasNext, onPrevious, onNext, onClose: finishClose, onSelectFolder, onSelectTag, onSelectColor, mediaAccess: initialMediaAccess, onRefreshMediaAccess, wheelAction = "navigate", spacebarAction = "quick-preview", quickPreview = false, shortcutBindings, previewPreferences = DEFAULT_PREVIEW_PREFERENCES, originalsAllowed = true, thumbnailWidth = null, thumbnailQuality = "performance", supportsThumbnailVariants = true, isAdmin = false, profileId, allTags = [], onNeedTags, onItemUpdated, onAnnotationCountChange, onOpenCompare, onTrash,onProfileImage,onRestore, onClassify, folderRevision, review, record, onEditing }: LightboxProps) {
+export function Lightbox({ originRect, item, currentIndex, itemCount, hasMoreItems, hasPrevious, hasNext, onPrevious, onNext, onClose: finishClose, onSelectFolder, onSelectTag, onSelectColor, mediaAccess: initialMediaAccess, onRefreshMediaAccess, wheelAction = "navigate", spacebarAction = "quick-preview", quickPreview = false, shortcutBindings, previewPreferences = DEFAULT_PREVIEW_PREFERENCES, originalsAllowed = true, thumbnailWidth = null, thumbnailQuality = "performance", supportsThumbnailVariants = true, isAdmin = false, profileId, allTags = [], onNeedTags, onItemUpdated, onAnnotationCountChange, onOpenCompare, onTrash,onProfileImage,onRestore, onClassify, folderRevision, review, record, onEditing }: LightboxProps) {
   const [original, setOriginal] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [originalLoaded, setOriginalLoaded] = useState(false);
@@ -153,13 +155,19 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
   const [rotation, setRotation] = useState<number>(() => (
     previewPreferences.rotateMode === "write" ? readStoredItemRotation(item.id) : 0
   ));
+  const [displayRotation, setDisplayRotation] = useState<number>(() => (
+    previewPreferences.rotateMode === "write" ? readStoredItemRotation(item.id) : 0
+  ));
   const [manipulating, setManipulating] = useState(false);
-  const [slideDirection, setSlideDirection] = useState<"next" | "prev" | null>(null);
+  const [zoomAnimating, setZoomAnimating] = useState(false);
+  const zoomAnimTimerRef = useRef<number | null>(null);
+  const [swipeDragX, setSwipeDragX] = useState(0);
   const [panBounceY, setPanBounceY] = useState(0);
   const [reading, setReading] = useState(false);
   const [editingTags, setEditingTags] = useState(false);
   const [ratingOpen, setRatingOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsPresence = useOpenPresence(detailsOpen, 150);
   const [details, setDetails] = useState<ItemDetails | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [detailsError, setDetailsError] = useState("");
@@ -208,18 +216,30 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
     : thumbnailWidth;
   const thumbBaseUrl = mediaUrl(item.id, item.modificationTime, "thumbnail", mediaAccess, undefined, effectiveThumbTier, effectiveThumbWidth, supportsThumbnailVariants);
   const matchedThumbUrl = isRenderedPreview(item.previewCapability) ? `${thumbBaseUrl}&design=1` : thumbBaseUrl;
+  const reviewPresence = useOpenPresence(Boolean(onClassify && review.active), 150);
   const lightboxRef = useRef<HTMLDivElement>(null);
   const closeTo = useCallback((done: () => void) => {
     const root = lightboxRef.current;
-    if (!root || quickPreview || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!root || !canAnimate(root)) {
       done();
       return;
     }
     if (root.classList.contains("is-closing")) return;
-    const opacity = getComputedStyle(root).opacity;
     root.classList.add("is-closing");
-    root.animate([{ opacity }, { opacity: 0 }],
-      { duration: 145, easing: "ease-in", fill: "forwards" }).onfinish = () => {
+    const duration = quickPreview ? 120 : 150;
+    const stageEl = stageRef.current;
+    const targetTile = document.querySelector<HTMLElement>(`.gallery-scroll [data-item-id="${CSS.escape(activeItemIdRef.current)}"]`);
+    const targetMedia = targetTile?.querySelector<HTMLElement>(".tile-media") ?? targetTile;
+    const scrollEl = document.querySelector(".gallery-scroll");
+    const activeMedia = stageEl?.querySelector<HTMLElement>(".lightbox-image.is-loaded, .lightbox-placeholder:not(.is-hidden), .lightbox-video");
+    const bgExit = root.animate(
+      [{ opacity: getComputedStyle(root).opacity }, { opacity: 0 }],
+      { duration, easing: "cubic-bezier(0.4, 0, 0.7, 0.2)", fill: "forwards" },
+    );
+    if (activeMedia && !quickPreview) {
+      animateFlipClose(activeMedia, targetMedia?.getBoundingClientRect(), scrollEl, { duration });
+    }
+    bgExit.onfinish = () => {
       if (root.isConnected) done();
     };
   }, [quickPreview]);
@@ -291,22 +311,44 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
 
   const bounds = useCallback(() => rotatedBounds(rawBounds(), rotationRef.current), [rawBounds]);
 
+  const slideAnimRef = useRef<Animation | null>(null);
+  const triggerZoomAnim = useCallback(() => {
+    setZoomAnimating(true);
+    if (zoomAnimTimerRef.current !== null) window.clearTimeout(zoomAnimTimerRef.current);
+    zoomAnimTimerRef.current = window.setTimeout(() => {
+      zoomAnimTimerRef.current = null;
+      setZoomAnimating(false);
+    }, 220);
+  }, []);
+  const cancelZoomAnim = useCallback(() => {
+    if (zoomAnimTimerRef.current !== null) {
+      window.clearTimeout(zoomAnimTimerRef.current);
+      zoomAnimTimerRef.current = null;
+    }
+    setZoomAnimating(false);
+  }, []);
+
   const resetZoom = useCallback(() => {
+    triggerZoomAnim();
     setReading(false);
     setTransform({ scale: 1, x: 0, y: 0 });
-  }, [setTransform]);
+  }, [setTransform, triggerZoomAnim]);
 
   const rotate = useCallback((delta:number) => {
+    triggerZoomAnim();
     const next = (rotationRef.current + 360+delta) % 360;
     rotationRef.current = next;
     setRotation(next);
+    setDisplayRotation((prev) => prev + delta);
     if (previewPreferences.rotateMode === "write") {
       writeStoredItemRotation(item.id, next);
     }
     setTransform(constrainTransform(transformRef.current, rotatedBounds(rawBounds(), next)));
-  }, [item.id, previewPreferences.rotateMode, rawBounds, setTransform]);
+  }, [item.id, previewPreferences.rotateMode, rawBounds, setTransform, triggerZoomAnim]);
 
-  const applyZoom = useCallback((scale: number, point: Point = { x: 0, y: 0 }) => {
+  const applyZoom = useCallback((scale: number, point: Point = { x: 0, y: 0 }, animate = false) => {
+    if (animate) triggerZoomAnim();
+    else cancelZoomAnim();
     const next = zoomAroundPoint(transformRef.current, scale, point.x, point.y, bounds());
     setTransform(next);
     if (originalsAllowed && next.scale > autoOriginalScale && item.previewCapability === "native-image" && !original) {
@@ -314,7 +356,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
       setOriginal(true);
       setNativePreviewMessage("正在加载原图");
     }
-  }, [originalsAllowed, autoOriginalScale, bounds, item.previewCapability, original, setTransform]);
+  }, [originalsAllowed, autoOriginalScale, bounds, cancelZoomAnim, item.previewCapability, original, setTransform, triggerZoomAnim]);
 
   useEffect(() => {
     setMediaAccess(initialMediaAccess);
@@ -329,16 +371,40 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
     };
   }, []);
 
+  useLayoutEffect(() => {
+    const root = lightboxRef.current;
+    const stageEl = stageRef.current;
+    if (!root || quickPreview || !canAnimate(root)) return;
+    const bgAnim = root.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
+    const flipAnim = stageEl ? animateFlipOpen(stageEl, originRect, { duration: 210 }) : null;
+    return () => {
+      bgAnim.cancel();
+      flipAnim?.cancel();
+    };
+  }, [originRect, quickPreview]);
+
   useEffect(() => {
     const previous = prevIndexRef.current;
     prevIndexRef.current = currentIndex;
     if (previous === currentIndex) return;
-    setSlideDirection(currentIndex > previous ? "next" : "prev");
-    const timer = window.setTimeout(() => setSlideDirection(null), 240);
-    return () => window.clearTimeout(timer);
+    const stageEl = stageRef.current;
+    const direction = currentIndex > previous ? 1 : -1;
+    const target = stageEl?.querySelector<HTMLElement>(".lightbox-image.is-loaded, .lightbox-placeholder:not(.is-hidden), .lightbox-video");
+    if (canAnimate(target)) {
+      slideAnimRef.current?.cancel();
+      slideAnimRef.current = target.animate(
+        [
+          { opacity: 0.38, translate: `${direction * 26}px 0px` },
+          { opacity: 1, translate: "0px 0px" },
+        ],
+        { duration: 190, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+      );
+    }
   }, [currentIndex]);
 
   useEffect(() => () => {
+    slideAnimRef.current?.cancel();
+    if (zoomAnimTimerRef.current !== null) window.clearTimeout(zoomAnimTimerRef.current);
     if (panBounceTimerRef.current !== null) window.clearTimeout(panBounceTimerRef.current);
     if (wheelQuietTimerRef.current !== null) window.clearTimeout(wheelQuietTimerRef.current);
   }, []);
@@ -364,7 +430,10 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
     detailsRequest.current += 1;
     setMenu(undefined);setMirror(false);
     actualRatioAppliedRef.current = false;
-    setRotation(previewPreferences.rotateMode === "write" ? readStoredItemRotation(item.id) : 0);
+    const initRot = previewPreferences.rotateMode === "write" ? readStoredItemRotation(item.id) : 0;
+    setRotation(initRot);
+    setDisplayRotation(initRot);
+    setSwipeDragX(0);
     const savedPosition = previewPreferences.rememberLastPosition ? lastViewPositions.get(positionKey) : undefined;
     if (savedPosition) {
       restoredPositionRef.current = true;
@@ -946,11 +1015,12 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
   const handleDoubleClick = (event: React.MouseEvent) => {
     if (lastPointerType.current === "touch" || (event.target instanceof Element && event.target.closest("button, a"))) return;
     const nextScale = transformRef.current.scale > 1 ? 1 : 2.5;
-    applyZoom(nextScale, stagePoint(event.clientX, event.clientY));
+    applyZoom(nextScale, stagePoint(event.clientX, event.clientY), true);
   };
 
   const handlePointerDown = (event: React.PointerEvent) => {
     if (event.target instanceof Element && event.target.closest("button, a, input, textarea, select, .zoom-controls, .region-editor-popover, .lightbox-info")) return;
+    cancelZoomAnim();
     lastPointerType.current = event.pointerType;
     stageRectRef.current = stageRef.current?.getBoundingClientRect() ?? null;
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -1003,6 +1073,13 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
         x: activeGesture.origin.x + (event.clientX - activeGesture.start.x) / zoom,
         y: activeGesture.origin.y + (event.clientY - activeGesture.start.y) / zoom,
       }, bounds()));
+    } else if (pointers.current.size === 1 && activeGesture.type === "drag" && event.pointerType !== "mouse" && !reading && activeGesture.origin.scale === 1) {
+      const rawDx = (event.clientX - activeGesture.start.x) / getUiZoomFactor();
+      const rawDy = (event.clientY - activeGesture.start.y) / getUiZoomFactor();
+      if (Math.abs(rawDx) > Math.abs(rawDy) * 1.15 && Math.abs(rawDx) > 4) {
+        const atEdge = (rawDx > 0 && !hasPrevious) || (rawDx < 0 && !hasNext);
+        setSwipeDragX(atEdge ? rawDx * 0.25 : rawDx);
+      }
     }
   };
 
@@ -1028,7 +1105,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
       const now = Date.now();
       const previousTap = lastTap.current;
       if (previousTap && now - previousTap.time < 300 && Math.hypot(endPoint.x - previousTap.point.x, endPoint.y - previousTap.point.y) < 30) {
-        applyZoom(transformRef.current.scale > 1 ? 1 : 2.5, stagePoint(endPoint.x, endPoint.y));
+        applyZoom(transformRef.current.scale > 1 ? 1 : 2.5, stagePoint(endPoint.x, endPoint.y), true);
         lastTap.current = null;
         return;
       }
@@ -1039,14 +1116,20 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
       const deltaX = endPoint.x - startPoint.x;
       const deltaY = endPoint.y - startPoint.y;
       if (Math.abs(deltaX) > 60 && Math.abs(deltaX) > Math.abs(deltaY) * 1.4) {
+        setSwipeDragX(0);
         if (deltaX > 0 && hasPrevious) onPrevious();
         if (deltaX < 0 && hasNext) onNext();
+        return;
       }
+    }
+    if (swipeDragX !== 0) {
+      triggerZoomAnim();
+      setSwipeDragX(0);
     }
   };
 
   const fitScale = rotatedFitScale(rawBounds(), rotation);
-  const imageTransform = `translate3d(${transform.x}px, ${transform.y + panBounceY}px, 0) scaleX(${mirror?-1:1}) scale(${transform.scale * fitScale})${rotation ? ` rotate(${rotation}deg)` : ""}`;
+  const imageTransform = `translate3d(${transform.x + swipeDragX}px, ${transform.y + panBounceY}px, 0) scaleX(${mirror?-1:1}) scale(${transform.scale * fitScale})${displayRotation ? ` rotate(${displayRotation}deg)` : ""}`;
   const meta = details?.id === item.id ? details : null;
   const { filename, source, title, url } = artworkTitle(item, meta);
   const favorite = meta?.tags.includes("收藏") ?? false;
@@ -1080,6 +1163,8 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
       applyZoom(
         computeActualSizeScale(item.width, width, window.devicePixelRatio || 1, getUiZoomFactor()) /
           rotatedFitScale(rawBounds(), rotationRef.current),
+        undefined,
+        true,
       );
   }, [item.width, applyZoom, rawBounds]);
   const handlePreviewShortcut = useEffectEvent((e: KeyboardEvent) => {
@@ -1097,7 +1182,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
       return;
     if (e.key === "0") resetZoom();
     else if (e.key === "1") actualSize();
-    else if (e.key.toLowerCase() === "r") rotate(90);
+    else if (e.key.toLowerCase() === "r" && !(onClassify && !annotating && !e.shiftKey && (review.active || review.names.length))) rotate(90);
     else if (e.key.toLowerCase() === "i") toggleDetails();
     else if (e.key === "Delete" && onTrash) onTrash();
     else return;
@@ -1308,7 +1393,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
       <div
         ref={stageRef}
         onContextMenu={e=>{if(!imagePreview||nativeMenu(e.target))return;e.preventDefault();e.stopPropagation();setMenu({x:e.clientX,y:e.clientY});if(!meta)void loadDetails();}}
-        className={`lightbox-stage ${reading && imagePreview && rotation % 180 === 0 ? "is-reading" : ""} ${manipulating ? "is-manipulating" : ""} ${transform.scale > 1 ? "is-zoomed" : ""} ${pixelated ? "is-pixelated" : ""} ${isVideo ? "is-video" : ""} ${isAudio ? "is-audio" : ""} ${isModel3D ? "is-model3d" : ""} ${isGif && gifFrameMode ? "is-gif-frame" : ""} ${slideDirection ? `is-slide-${slideDirection}` : ""}`}
+        className={`lightbox-stage ${reading && imagePreview && rotation % 180 === 0 ? "is-reading" : ""} ${manipulating ? "is-manipulating" : ""} ${zoomAnimating && !manipulating ? "is-zoom-animating" : ""} ${transform.scale > 1 ? "is-zoomed" : ""} ${pixelated ? "is-pixelated" : ""} ${isVideo ? "is-video" : ""} ${isAudio ? "is-audio" : ""} ${isModel3D ? "is-model3d" : ""} ${isGif && gifFrameMode ? "is-gif-frame" : ""}`}
         onDoubleClick={imagePreview ? handleDoubleClick : undefined}
         onPointerDown={imagePreview ? handlePointerDown : undefined}
         onPointerMove={imagePreview ? handlePointerMove : undefined}
@@ -1333,6 +1418,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
         {originalsAllowed && isVideo && (
           <Suspense fallback={null}>
             <VideoTimelinePlayer
+              key={item.id}
               itemId={item.id}
               src={mediaUrl(item.id, item.modificationTime, "original", null)}
               poster={matchedThumbUrl}
@@ -1556,16 +1642,18 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
         ) : nativePreviewMessage && <div className="native-preview-status">{nativePreviewMessage}</div>}
         {previewStatus && previewStatus.state !== "ready" && previewStatus.message && (
           <div className={`preview-status is-${previewStatus.state}`}>
-            {previewStatus.state === "queued" || previewStatus.state === "rendering" ? <LoaderCircle size={16} /> : null}
+            {previewStatus.state === "queued" || previewStatus.state === "rendering" ? <LoaderCircle size={16} className="spin" /> : null}
             <span>{previewStatus.message}</span>
           </div>
         )}
         <button className="lightbox-nav previous" disabled={!hasPrevious || navDisabledByPan} onClick={onPrevious} aria-label="上一张"><ChevronLeft size={25} /></button>
         <button className="lightbox-nav next" disabled={!hasNext || navDisabledByPan} onClick={onNext} aria-label="下一张"><ChevronRight size={25} /></button>
       </div>
-      {detailsOpen && (
+      {detailsPresence.mounted && (
           <aside
             className="lightbox-info"
+            data-presence={detailsPresence.state}
+            inert={detailsPresence.exiting || undefined}
             aria-label="素材信息"
             onPointerDown={(event) => event.stopPropagation()}
             onWheel={(event) => event.stopPropagation()}
@@ -1592,7 +1680,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
                 <button onClick={() => setDetailsOpen(false)} aria-label="关闭素材信息"><X size={17} /></button>
               </div>
             </div>
-            {detailsLoading && <div className="lightbox-info-loading"><LoaderCircle size={18} /><span>正在读取元信息</span></div>}
+            {detailsLoading && <div className="lightbox-info-loading"><LoaderCircle size={18} className="spin" /><span>正在读取元信息</span></div>}
             {detailsError && (
               <div className="lightbox-info-error">
                 <span>{detailsError}</span>
@@ -1871,9 +1959,9 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
       {imagePreview && <div className="zoom-controls" aria-label="图片缩放">
           <span className="art-size">{item.width}×{item.height}{item.size ? " · " + formatBytes(item.size) : ""}</span>
           <i />
-          <button onClick={() => applyZoom(transform.scale - 0.5)} disabled={transform.scale <= 1} aria-label="缩小"><Minus size={17} /></button>
+          <button onClick={() => applyZoom(transform.scale - 0.5, undefined, true)} disabled={transform.scale <= 1} aria-label="缩小"><Minus size={17} /></button>
           <button className="zoom-value" onClick={resetZoom} disabled={transform.scale === 1} aria-label="重置缩放">{Math.round(transform.scale * 100)}%</button>
-          <button onClick={() => applyZoom(transform.scale + 0.5)} disabled={transform.scale >= 5} aria-label="放大"><Plus size={17} /></button>
+          <button onClick={() => applyZoom(transform.scale + 0.5, undefined, true)} disabled={transform.scale >= 5} aria-label="放大"><Plus size={17} /></button>
           <button className="art-fit" onClick={resetZoom} aria-label="适应窗口">适应</button>
           <i />
           <button onClick={()=>rotate(90)} title={previewPreferences.rotateMode === "write" ? "顺时针旋转 90°（写入）" : "顺时针旋转 90°（仅预览）"} aria-label="顺时针旋转 90°"><RotateCw size={15} /></button>
@@ -1886,8 +1974,8 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
             </div>}
           </>}
       </div>}
-      {onClassify && review.active && (
-        <footer className="review-bar" aria-label="连续筛图操作">
+      {reviewPresence.mounted && (
+        <footer className="review-bar" data-presence={reviewPresence.state} inert={reviewPresence.exiting || undefined} aria-label="连续筛图操作">
           <div className="lightbox-actions">
             <button disabled={review.busy || savingMeta} aria-pressed={review.decision === "keep"} onClick={() => decide("keep")}><kbd>A</kbd>保留</button>
             <button disabled={review.busy || savingMeta} onClick={() => decide()}><kbd>S</kbd>跳过</button>

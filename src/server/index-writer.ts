@@ -51,12 +51,10 @@ export class IndexWriter {
     console.error("Index writer worker error:", error);
     this.workerFailed = true;
 
-    // 将所有待处理请求降级到主线程
     const pendingRequests = Array.from(this.pending.entries());
     this.pending.clear();
 
     for (const [, request] of pendingRequests) {
-      // 通知调用者 worker 失败，让它们重试
       request.reject(new Error("Worker failed, please retry"));
     }
   }
@@ -70,7 +68,6 @@ export class IndexWriter {
   }
 
   upsertItems(items: EagleItem[], updateSearch = true, updateFolderScope = true): Promise<void> {
-    // Worker 失败时降级到主线程
     if (!this.worker || this.workerFailed) {
       this.localDb.upsertItems(items, updateSearch, updateFolderScope);
       return Promise.resolve();

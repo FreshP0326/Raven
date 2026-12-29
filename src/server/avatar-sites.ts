@@ -126,13 +126,6 @@ export function normalizeAvatarPolicy(value: unknown): AvatarPolicy {
   };
 }
 
-export function avatarSiteRank(order: readonly AvatarSite[], site: AvatarSite): number {
-  const index = order.indexOf(site);
-  if (index >= 0) return index;
-  const fallbackIndex = DEFAULT_AVATAR_ORDER.indexOf(site);
-  return order.length + (fallbackIndex >= 0 ? fallbackIndex : DEFAULT_AVATAR_ORDER.length);
-}
-
 export function parseSocialAvatarUrl(raw: string, hintProvider?: string): AvatarAccount | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 512) return null;

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 function walkTsFiles(dir: string, acc: string[] = []): string[] {
@@ -18,7 +18,7 @@ function walkTsFiles(dir: string, acc: string[] = []): string[] {
 describe("Phase 1 Full-Repo Static Isolation Gate", () => {
   const srcRoot = resolve("src");
   const vaultRoot = resolve("src/server/vault");
-  const files = walkTsFiles(srcRoot).filter((f) => !f.startsWith(vaultRoot));
+  const files = walkTsFiles(srcRoot).filter((f) => !f.startsWith(vaultRoot + sep));
 
   const forbiddenPatterns: Array<{ name: string; re: RegExp }> = [
     { name: "direct import of vault/internal", re: /vault\/internal\// },

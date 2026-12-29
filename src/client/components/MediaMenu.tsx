@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Copy, Download, ExternalLink, File, Image, Link, Folder } from "lucide-react";
 import { Row } from "./ContextMenu";
 import { canCopyImage, copyImage } from "../copy-image";
+import { readControlPreferences } from "../ui-preferences";
 import { api } from "../api";
 import { itemDetailsCache } from "../item-details-cache";
 import type { GalleryItem, ItemDetails } from "../types";
@@ -57,7 +58,7 @@ export function MediaRows({
     try {
       if (kind === "pixels") {
         if (window.ravenDesktop?.copyOriginals) {
-          const result = await window.ravenDesktop.copyOriginals([item.id], true);
+          const result = await window.ravenDesktop.copyOriginals([item.id], true, readControlPreferences().copyAsJpg);
           if ("error" in result) throw new Error(result.error);
         } else await copyImage("/media/" + encodeURIComponent(item.id) + "/download");
       }

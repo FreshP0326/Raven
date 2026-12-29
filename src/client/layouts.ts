@@ -44,6 +44,7 @@ export interface IncrementalLayoutState {
 }
 
 interface LayoutOptions {
+  preserveRatio?: boolean;
   gap?: number;
   padding?: number;
   targetSize?: number;
@@ -55,10 +56,10 @@ interface LayoutOptions {
 const MIN_ASPECT_RATIO = 0.2;
 const MAX_ASPECT_RATIO = 5;
 
-function itemAspectRatio(item: LayoutSourceItem): number {
+function itemAspectRatio(item: LayoutSourceItem, preserveRatio = false): number {
   const measured = item.aspectRatio || (item.width && item.height ? item.width / item.height : 1);
   if (!Number.isFinite(measured) || measured <= 0) return 1;
-  return Math.min(MAX_ASPECT_RATIO, Math.max(MIN_ASPECT_RATIO, measured));
+  return preserveRatio ? measured : Math.min(MAX_ASPECT_RATIO, Math.max(MIN_ASPECT_RATIO, measured));
 }
 
 function normalizeOptions(mode: LayoutMode, options: LayoutOptions) {
@@ -83,6 +84,7 @@ function layoutWaterfallRange(
   padding: number,
   footerHeight: number,
   initialTallest: number,
+  preserveRatio = false,
 ): { height: number; tallest: number } {
   let tallest = initialTallest;
   for (let index = startIndex; index < items.length; index += 1) {
@@ -91,7 +93,7 @@ function layoutWaterfallRange(
       if (columnHeights[candidate] < columnHeights[column]) column = candidate;
     }
 
-    const height = columnWidth / itemAspectRatio(items[index]) + footerHeight;
+    const height = columnWidth / itemAspectRatio(items[index], preserveRatio) + footerHeight;
     if (height > tallest) tallest = height;
     const tile: LayoutTile = {
       index,
@@ -147,6 +149,7 @@ export function buildWaterfallLayout(
     padding,
     footerHeight,
     0,
+    options.preserveRatio,
   );
   return { tiles, height, tallest };
 }
@@ -603,4 +606,50 @@ export function getVisibleTiles(layout: Layout, tallest: number, top: number, bo
     if (tiles[i].y + tiles[i].height >= top) visible.push(tiles[i]);
   }
   return visible;
+}
+
+export type NavigationKey = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
+
+function distanceToSpan(point: number, start: number, size: number) {
+  return Math.max(0, start - point, point - start - size);
+}
+
+export function adjacentTile(layout: Layout, mode: LayoutMode, index: number, key: NavigationKey): LayoutTile | undefined {
+  const current = layout.tiles[index];
+  if (!current) return;
+  const step = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
+  if (mode === "list") return layout.tiles[index + step];
+  const horizontal = key === "ArrowLeft" || key === "ArrowRight";
+  if (horizontal && mode !== "waterfall") {
+    const next = layout.tiles[index + step];
+    return next?.y === current.y ? next : undefined;
+  }
+
+  let best: LayoutTile | undefined;
+  if (horizontal) {
+    // A tall waterfall image may share an edge with several shorter images.
+    const center = current.y + current.height / 2;
+    for (const tile of getVisibleTiles(layout, layout.tallest, current.y, current.y + current.height)) {
+      if ((tile.x - current.x) * step <= 0) continue;
+      if (!best || (tile.x - best.x) * step < 0 ||
+          (tile.x === best.x && distanceToSpan(center, tile.y, tile.height) < distanceToSpan(center, best.y, best.height))) {
+        best = tile;
+      }
+    }
+    return best;
+  }
+
+  // Tops are sorted. Stay in the waterfall column, or project the center onto the next row.
+  const center = current.x + current.width / 2;
+  for (let i = index + step; i >= 0 && i < layout.tiles.length; i += step) {
+    const tile = layout.tiles[i];
+    if (mode === "waterfall") {
+      if (tile.x === current.x) return tile;
+      continue;
+    }
+    if (tile.y === current.y) continue;
+    if (best && tile.y !== best.y) break;
+    if (!best || distanceToSpan(center, tile.x, tile.width) < distanceToSpan(center, best.x, best.width)) best = tile;
+  }
+  return best;
 }

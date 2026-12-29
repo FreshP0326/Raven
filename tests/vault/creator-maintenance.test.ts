@@ -12,7 +12,7 @@ import { initLibrarySchema } from "../../src/server/vault/internal/schema.js";
 import { maintain,maintenanceView,remoteTargets,saveFindings,scanFolders } from "../../src/server/vault/internal/creator-maintenance.js";
 import { readSyncBinding } from "../../src/server/vault/internal/creator-sync.js";
 import { inspectCreators, decideCandidate, saveCandidates } from "../../src/server/vault/internal/creator-discovery.js";
-import { computeCreatorUsage, creatorDetail, creatorPreviews, listCreators, listCreatorsSummary, mutateCreator } from "../../src/server/vault/internal/creators.js";
+import { creatorSortStats, computeCreatorUsage, creatorDetail, creatorPreviews, listCreators, listCreatorsSummary, mutateCreator } from "../../src/server/vault/internal/creators.js";
 import { checkRemote } from "../../src/server/creator-lookup.js";
 
 let db:Database.Database;
@@ -59,6 +59,8 @@ it("keeps creator notes and statistics scoped to the selected artist and live as
   expect(listCreators(db).creators[0]).toMatchObject({
     count: 2, updated: 44,
   });
+  db.exec("UPDATE assets SET star=3, created_at=CASE is_deleted WHEN 1 THEN 99 ELSE 12 END WHERE rowid_pk IN (2,3)");
+  expect(creatorSortStats(db)).toEqual([{ id, recent: 12, unread: 1, starred: 1 }]);
   expect(creatorPreviews(db, [id, other])).toEqual({
     [id]: [{ id: "recent", modificationTime: 44 }, { id: "live", modificationTime: 42 }],
     [other]: [],

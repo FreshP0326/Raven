@@ -1,9 +1,9 @@
+import { makeTempDir } from "../temp-directory.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   canonicalJsonStringify,
   computeEnvelopeSha256,
@@ -18,20 +18,6 @@ import {
   durableWriteFile,
   getPlatformDurabilityCapabilities,
 } from "../../src/server/vault/internal/portability-fs.js";
-
-const tempDirs: string[] = [];
-function makeTempDir(prefix: string): string {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(d);
-  return d;
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const d = tempDirs.pop()!;
-    rmSync(d, { recursive: true, force: true });
-  }
-});
 
 describe("S1 Foundation: Canonical JSON, PortabilityFs, VaultOwnerLock & ObjectLeaseManager", () => {
   it("produces deterministic Canonical JSON and verifies golden-vector envelope checksum", () => {
@@ -111,6 +97,19 @@ describe("S1 Foundation: Canonical JSON, PortabilityFs, VaultOwnerLock & ObjectL
 
     const reacquired = await VaultOwnerLock.acquire(vaultDir);
     reacquired.release();
+  });
+
+  it("keeps awakened leases visible to deletion", async () => {
+    const leases = new ObjectLeaseManager(true);
+    const hash = "a".repeat(64);
+    for (const kind of ["read", "publish"] as const) {
+      const deletion = leases.tryAcquireDelete("gc", hash)!;
+      const pending = kind === "read" ? leases.acquireRead(kind, hash) : leases.acquirePublish(kind, hash);
+      deletion.release();
+      const active = await pending;
+      expect(leases.tryAcquireDelete("other", hash)).toBeNull();
+      active.release();
+    }
   });
 
   it("enforces ObjectLeaseManager global lexicographical lock order, LIFO release, no upgrade, barrierPending anti-starvation & activeOperations", async () => {

@@ -13,7 +13,6 @@ import type { EagleItem, IndexOperation, IndexStatus, LibraryMetadata, Reconcili
 import { PerformanceConfig, MemoryMonitor } from "./performance-config.js";
 import { readMtimeIndex, type MtimeIndex } from "./mtime-index.js";
 
-// 使用性能配置中的常量
 const METADATA_BACKFILL_BATCH_SIZE = PerformanceConfig.indexer.metadataBackfillBatchSize;
 const METADATA_BACKFILL_READ_CONCURRENCY = PerformanceConfig.indexer.metadataBackfillConcurrency;
 const METADATA_BACKFILL_BATCH_PAUSE_MS = PerformanceConfig.indexer.metadataBackfillPauseMs;
@@ -57,7 +56,9 @@ export class EagleIndexer {
   private metadataIndexTimer: NodeJS.Timeout | null = null;
   private recoveryTimer: NodeJS.Timeout | null = null;
   private syncing = false;
-  private colorIndexing = false;
+  private colorBuild: Promise<void> | null = null;
+  private resumeTimer?: NodeJS.Timeout;
+  private reconciliationTimer?: NodeJS.Timeout;
   private metadataIndexing = false;
   private metadataIndexBuild: Promise<void> | null = null;
   private verifying = false;
@@ -185,7 +186,7 @@ export class EagleIndexer {
   }
 
   isBusy(): boolean {
-    return this.syncing || this.verifying || this.reconciling || this.colorIndexing || this.status.operation !== "idle";
+    return this.syncing || this.verifying || this.reconciling || this.colorBuild !== null || this.status.operation !== "idle";
   }
 
   startManualSync(folderId?: string): { started: boolean; message: string } {
@@ -273,7 +274,11 @@ export class EagleIndexer {
       }
     })();
     this.folderImports.set(folderId, job);
-    return job;
+    try {
+      await job;
+    } finally {
+      this.folderImports.delete(folderId);
+    }
   }
 
   async ensureFolderScopeReady(): Promise<void> {
@@ -368,18 +373,20 @@ export class EagleIndexer {
       this.scheduleMetadataIndex();
       this.scheduleColorIndex();
       if (["running", "interrupted"].includes(this.status.verification.state)) {
-        const resumeTimer = setTimeout(() => {
-          if (!this.isBusy()) this.startVerification(true);
+        clearTimeout(this.resumeTimer);
+        this.resumeTimer = setTimeout(() => {
+          if (!this.stopped && !this.isBusy()) this.startVerification(true);
         }, 10_000);
-        resumeTimer.unref();
+        this.resumeTimer.unref();
       }
       const lastReconciliation = Number(this.db.getMeta("reconciliation_last_run") ?? 0);
       const tolerance = Math.max(50, this.status.expected * 0.002);
       if (!lastReconciliation || Date.now() - lastReconciliation > 24 * 60 * 60_000 || Math.abs(this.status.indexed - this.status.expected) > tolerance) {
-        const reconciliationTimer = setTimeout(() => {
-          if (!this.isBusy()) this.startReconciliation();
+        clearTimeout(this.reconciliationTimer);
+        this.reconciliationTimer = setTimeout(() => {
+          if (!this.stopped && !this.isBusy()) this.startReconciliation();
         }, 15_000);
-        reconciliationTimer.unref();
+        this.reconciliationTimer.unref();
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "未知索引错误";
@@ -395,6 +402,8 @@ export class EagleIndexer {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    clearTimeout(this.resumeTimer);
+    clearTimeout(this.reconciliationTimer);
     if (this.timer) clearInterval(this.timer);
     if (this.colorIndexTimer) clearTimeout(this.colorIndexTimer);
     if (this.metadataIndexTimer) clearTimeout(this.metadataIndexTimer);
@@ -409,6 +418,8 @@ export class EagleIndexer {
       await this.writer.setMeta("metadata_index_state", "interrupted").catch(() => undefined);
     }
     await this.metadataIndexBuild?.catch(() => undefined);
+    await this.colorBuild;
+    await Promise.all(this.folderImports.values());
     await this.writer.close();
   }
 
@@ -504,23 +515,21 @@ export class EagleIndexer {
     const startTime = Date.now();
     let consecutiveThrottles = 0;
 
-    while (!this.stopped && (!this.canRunBackgroundIo() || this.memoryMonitor.shouldThrottle())) {
+    while (!this.stopped && (!this.canRunBackgroundIo() || this.memoryMonitor.isMemoryPressure())) {
       await pause(100);
 
-      // 超时检查
       if (Date.now() - startTime > maxWaitMs) {
         this.logger.warn({
           waitTime: maxWaitMs,
-          memoryPressure: this.memoryMonitor.shouldThrottle(),
+          memoryPressure: this.memoryMonitor.isMemoryPressure(),
           backgroundAllowed: this.canRunBackgroundIo(),
         }, "Background I/O window wait timeout, forcing execution with reduced batch size");
 
-        // 超时后继续执行，但会使用更小的批次
         break;
       }
 
       // 连续节流检查 - 如果持续被内存压力阻塞，尝试强制 GC
-      if (this.memoryMonitor.shouldThrottle()) {
+      if (this.memoryMonitor.isMemoryPressure()) {
         consecutiveThrottles++;
         if (consecutiveThrottles > 50 && consecutiveThrottles % 50 === 0) {
           this.logger.warn({ consecutiveThrottles }, "Long memory pressure, forcing GC");
@@ -554,8 +563,7 @@ export class EagleIndexer {
   }
 
   private async ensureColorIndexReady(): Promise<void> {
-    if (this.colorIndexing || this.db.getMeta("color_index_version") === "2") return;
-    this.colorIndexing = true;
+    if (this.stopped || this.db.getMeta("color_index_version") === "2") return;
     const startedAt = Date.now();
     try {
       if (this.db.getMeta("color_legacy_index_version") !== "1") {
@@ -580,8 +588,8 @@ export class EagleIndexer {
       const PAUSE_MS = PerformanceConfig.indexer.colorIndexPauseMs;
 
       for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
-        // 等待后台 I/O 窗口（包含内存压力检查）
         await this.waitForBackgroundIoWindow();
+        if (this.stopped) return;
 
         const batchIds = ids.slice(offset, offset + BATCH_SIZE);
         const results = await Promise.all(batchIds.map((id) => readStableJson<EagleItem>(join(this.libraryPath as string, "images", `${id}.info`, "metadata.json"))));
@@ -619,14 +627,19 @@ export class EagleIndexer {
       await this.writer.setMeta("color_index_state", "error").catch(() => undefined);
       this.logger.debug({ err: error }, "Unable to prepare the optional color index");
     } finally {
-      this.colorIndexing = false;
-      if (this.db.getMeta("color_index_version") !== "2") this.scheduleColorIndex(5 * 60_000);
+      if (!this.stopped && this.db.getMeta("color_index_version") !== "2") this.scheduleColorIndex(5 * 60_000);
     }
   }
 
   private scheduleColorIndex(delay = 5_000): void {
     if (this.colorIndexTimer) clearTimeout(this.colorIndexTimer);
-    this.colorIndexTimer = setTimeout(() => void this.ensureColorIndexReady(), delay);
+    if (this.stopped) return;
+    this.colorIndexTimer = setTimeout(() => {
+      if (this.stopped || this.colorBuild) return;
+      this.colorBuild = this.ensureColorIndexReady()
+        .catch(error => this.logger.debug({ err: error }, "Color indexing failed"))
+        .finally(() => { this.colorBuild = null; });
+    }, delay);
     this.colorIndexTimer.unref();
   }
 
@@ -732,7 +745,7 @@ export class EagleIndexer {
       this.logger.warn({ err: error, folderId }, "Manual index sync failed");
       this.status.message = `${message}，将自动重试`;
       this.recordRecoveryFailure(message, () => {
-        if (!this.isBusy()) this.startManualSync(folderId);
+        if (!this.stopped && !this.isBusy()) this.startManualSync(folderId);
       });
       this.finishOperation("同步暂时失败，将自动重试");
       return false;
@@ -921,7 +934,7 @@ export class EagleIndexer {
       await this.writer.setMeta("verification_state", this.stopped ? "interrupted" : "error").catch(() => undefined);
       if (!this.stopped) {
         this.recordRecoveryFailure(message, () => {
-          if (!this.isBusy()) this.startVerification(true);
+          if (!this.stopped && !this.isBusy()) this.startVerification(true);
         });
       }
       this.finishOperation(this.stopped ? "校验已暂停，将在下次启动继续" : "校验失败，将自动重试");
@@ -1036,7 +1049,6 @@ export class EagleIndexer {
       lastError: message,
     };
 
-    // 记录更详细的恢复信息
     this.logger.warn({
       attempts,
       nextRetryIn: Math.round(delay / 1000),
@@ -1220,7 +1232,6 @@ export class EagleIndexer {
           this.status.indexed = existingIds.size;
           this.updateOperation(existingIds.size, expected);
 
-          // 更频繁的进度更新（每2000项）
           if (existingIds.size % 2_000 < 1_000) {
             const progress = Math.round((existingIds.size / expected) * 100);
             await this.writer.setMeta("indexed_count", String(existingIds.size));
@@ -1234,7 +1245,7 @@ export class EagleIndexer {
           }
 
           // 提前退出：当返回的数量少于请求数量时，说明已到达末尾
-          if (items.length < limit) break;
+          if (data.length < limit) break;
         }
         apiItemCount = totalImported;
       } catch (error) {
@@ -1318,7 +1329,6 @@ export class EagleIndexer {
         continue;
       }
       reads.push(this.readJson<EagleItem>(join(imagesDir, entry.name, "metadata.json")));
-      // 从固定 32 提升到动态值（32-64）
       if (reads.length >= PerformanceConfig.indexer.scanReadConcurrency) await flushReads();
     }
     await flushReads();

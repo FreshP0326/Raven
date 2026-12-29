@@ -1,11 +1,13 @@
 import { fileTypeFromBuffer, fileTypeFromFile } from "file-type";
+import { checkLocalGallery, configuredGallerySites, disconnected, setDisconnected } from "./local-gallery.js";
+import { PixivGallery } from "./pixiv-gallery.js";
 import { stat } from "node:fs/promises";
 import { createTagDictionary, getTagDictionaryStatus, type TagMatch } from "./gallery-tag-dictionary.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { findArtistCandidates } from "./creator-lookup.js";
 import { isRecord } from "./vault/index.js";
 import sharp from "sharp";
-import { siteFetch, readNetworkSettings, readSystemProxy, clearWindowsProxyCache, resolveEffectiveProxy, stageImage, FileLimitError, saveNetworkSettings } from "./network-settings.js";
+import { siteFetch, readNetworkSettings, readSystemProxy, clearSystemProxyCache, resolveEffectiveProxy, stageImage, FileLimitError, saveNetworkSettings } from "./network-settings.js";
 import {
   clearSiteAccount,
   getSiteAccountStorageProtection,
@@ -23,10 +25,11 @@ import {
   type SiteAccountKey,
   type StoredSiteAccounts,
 } from "./site-accounts.js";
-import { classifyDownloadError, verifyCreatorHomepageSync, verifyGalleryDlCapability, verifyGalleryDlDownload, verifyOgImageDownload, verifyYtDlpDownload } from "./creator-gallery.js";
-import { isUnsupportedSiteId, normalizeProviderSource, type PrimarySyncProvider } from "./subscription.js";
+import { classifyDownloadError, verifyCreatorHomepageSync, verifyGalleryAccount, verifyGalleryDlCapability, verifyGalleryDlDownload, verifyOgImageDownload, verifyYtDlpDownload } from "./creator-gallery.js";
+import { galleryDomains, gallerySiteForUrl, isGallerySite, normalizeProviderSource, parseCreatorHomepageUrl } from "./subscription.js";
 import { inspectFormatTools } from "./format-tools.js";
-export type OnlineGallerySource = "pixiv" | "danbooru" | "gelbooru";
+import { isChannel, isPixivFeed, requiresAccount, type GalleryMode, type OnlineGallerySource } from "./gallery-channels.js";
+export type { GalleryMode, OnlineGallerySource } from "./gallery-channels.js";
 export interface OnlineGalleryPost {
   source: OnlineGallerySource;
   id: string;
@@ -39,6 +42,14 @@ export interface OnlineGalleryPost {
   originalUrl: string;
   width: number;
   height: number;
+  rank?: number;
+  score?: number;
+  favorites?: number;
+  likes?: number;
+  pages?: number;
+  animated?: boolean;
+  video?: boolean;
+  rating?: "general" | "sensitive" | "restricted";
 }
 
 type RequireAdmin = (request: FastifyRequest, reply: FastifyReply) => Promise<boolean>;
@@ -83,11 +94,21 @@ function pixivHeaders(session?: string) {
   if (session) headers.set("Cookie", "PHPSESSID=" + session);
   return headers;
 }
-export type GalleryMode = "search" | "popular" | "favorites";
-export type GallerySettings = { configured: Record<OnlineGallerySource, boolean> };
+export interface GalleryPage {
+  items: OnlineGalleryPost[];
+  date?: string;
+  nextId?: string;
+  more?: boolean;
+}
+export type GallerySettings = { configured: Record<OnlineGallerySource, boolean>; pixivGalleryDl?: boolean; pixivWeb?: boolean };
 type BooruAccount = { login: string; apiKey: string };
 type Accounts = { danbooru?: BooruAccount; gelbooru?: BooruAccount; pixiv?: string };
+export type GalleryPeriod = "daily" | "weekly" | "monthly" | "hot";
 type SearchOptions = {
+  lastId?: string;
+  sort?: "popular";
+  period?: GalleryPeriod;
+  date?: string;
   source: OnlineGallerySource; mode: GalleryMode; q: string; page: number;
   userId?: string; from?: string; to?: string; random: boolean;
 };
@@ -107,49 +128,127 @@ function booruAuth(source: "danbooru" | "gelbooru", url: URL, account?: BooruAcc
   return headers;
 }
 
-function bookmarks(session: string, page: number, tag: string, hidden = false) {
+function bookmarks(session: string, page: number, tag: string) {
   const id = session.split("_")[0];
   const url = new URL(`https://www.pixiv.net/ajax/user/${id}/illusts/bookmarks`);
-  url.search = new URLSearchParams({ tag, offset: String((page - 1) * 40), limit: "40", rest: hidden ? "hide" : "show" }).toString();
+  url.search = new URLSearchParams({ tag, offset: String((page - 1) * 40), limit: "40", rest: "show" }).toString();
   return url;
 }
 
-async function search(dataDir: string, options: SearchOptions, accounts: Accounts, timeoutMs = 20000): Promise<{ items: OnlineGalleryPost[] }> {
+function count(value: unknown) {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^-?\d+$/.test(value))) return undefined;
+  return Number.isFinite(Number(value)) ? Number(value) : undefined;
+}
+
+async function pixivFeed(dataDir: string, options: Pick<SearchOptions, "mode" | "page" | "lastId">, headers: Headers, timeout: number) {
+  const { mode, page, lastId } = options;
+  const path = mode === "following" ? "follow_latest/illust" : mode === "latest" ? "illust/new"
+    : mode === "discovery" ? "discovery/artworks" : "top/illust";
+  const url = new URL("https://www.pixiv.net/ajax/" + path);
+  const params = new URLSearchParams({ lang: "zh" });
+  if (mode === "latest") {
+    params.set("lastId", lastId ?? "0");
+    params.set("limit", "20");
+    params.set("type", "illust");
+    params.set("r18", "false");
+  } else {
+    params.set("mode", "all");
+    if (mode === "discovery") params.set("limit", "60");
+    if (mode === "following") {
+      params.set("p", String(page));
+      params.set("tag", "");
+    }
+  }
+  url.search = params.toString();
+  const response = await json(dataDir, url, headers, timeout);
+  if (!isRecord(response) || !isRecord(response.body)) throw new Error("Pixiv 未返回频道数据，请检查登录状态");
+  const body = response.body;
+  if (mode === "latest") {
+    if (!Array.isArray(body.illusts)) throw new Error("Pixiv 未返回全站新作");
+    // The cursor must come from the raw feed, including entries filtered out of the gallery.
+    const tail: unknown = body.illusts.at(-1);
+    const id = isRecord(tail) ? String(tail.id ?? "") : "";
+    return { rows: body.illusts, nextId: /^\d+$/.test(id) && id !== lastId ? id : undefined };
+  }
+  const thumbs = isRecord(body.thumbnails) ? body.thumbnails.illust : undefined;
+  if (!Array.isArray(thumbs)) throw new Error("Pixiv 未返回频道缩略图，请检查登录状态");
+  const section = isRecord(body.page) ? body.page : {};
+  // The home response also contains rankings and other sections. Only show recommended IDs.
+  const group = mode === "recommended" ? section.recommend ?? section.recommendedIllusts ?? body.recommendedIllusts
+    : mode === "following" ? section.ids : body.recommendedIllusts;
+  const ids = isRecord(group) ? group.ids : group;
+  if (!Array.isArray(ids)) {
+    if (mode === "recommended") throw new Error("Pixiv 首页未返回推荐列表，请刷新或重新登录");
+    return { rows: thumbs };
+  }
+  const byId = new Map(thumbs.filter(isRecord).map(row => [String(row.id), row]));
+  const keys = ids.map((entry: unknown) => String(isRecord(entry) ? entry.illustId ?? entry.id : entry));
+  if (mode === "discovery" && !keys.some(key => byId.has(key))) return { rows: thumbs };
+  const rows = [...new Set(keys)].flatMap(id => {
+    const row = byId.get(id);
+    return row ? [row] : [];
+  });
+  return { rows };
+}
+
+async function search(dataDir: string, options: SearchOptions, accounts: Accounts, pixiv?: PixivGallery, timeoutMs = 20000): Promise<GalleryPage> {
   const { source, mode, q, page, userId, from, to } = options;
   let rows: unknown;
+  let date: string | undefined;
+  let nextId: string | undefined;
+  let more: boolean | undefined;
   if (source !== "pixiv") {
     const dan = source === "danbooru";
     const url = new URL(dan ? "https://danbooru.donmai.us/posts.json" : "https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1");
+    const popular = dan && mode === "popular" && options.period && options.period !== "hot";
+    if (popular) {
+      url.pathname = "/explore/posts/popular.json";
+      url.searchParams.set("scale", options.period === "monthly" ? "month" : options.period === "weekly" ? "week" : "day");
+      if (options.date) url.searchParams.set("date", options.date);
+    }
     const tags = [q];
     if (options.random && mode === "search") {
       if (dan) tags.push("random:40");
       else tags.push("sort:random");
     }
-    if (mode === "popular") tags.push(dan ? "order:score" : "sort:score:desc");
+    if (mode === "hot") tags.push("order:rank");
+    if ((mode === "popular" || options.sort === "popular") && !popular) tags.push(!dan ? "sort:score:desc" : options.period === "hot" ? "order:rank" : "order:score");
     if (mode === "favorites") tags.push("fav:" + accounts[source]!.login);
     if (from || to) tags.push("date:" + (from || "") + ".." + (to || ""));
     url.searchParams.set("tags", tags.filter(Boolean).join(" "));
     url.searchParams.set("limit", "40");
     if (dan) {
-      url.searchParams.set("only", "id,file_url,large_file_url,preview_file_url,tag_string_artist,tag_string,image_width,image_height");
+      url.searchParams.set("only", "id,file_url,large_file_url,preview_file_url,tag_string_artist,tag_string,image_width,image_height,score,fav_count,rating");
     }
     url.searchParams.set(dan ? "page" : "pid", String((options.random && mode === "search" ? 1 : page) - (dan ? 0 : 1)));
     const body = await json(dataDir, url, booruAuth(source, url, accounts[source]), timeoutMs);
     rows = !dan && isRecord(body) ? body.post ?? [] : body;
+  } else if (pixiv?.enabled) {
+    const result = await pixiv.page(options.random && mode === "search" && !q
+      ? { ...options, page: Math.floor(Math.random() * 5) + 1 } : options);
+    rows = result.rows;
+    nextId = result.nextId;
+    more = result.more;
+    date = options.date;
   } else {
     const headers = pixivHeaders(accounts.pixiv);
-    if (mode === "favorites") {
+    if (isPixivFeed(source, mode)) {
+      ({ rows, nextId } = await pixivFeed(dataDir, options, headers, timeoutMs));
+    } else if (mode === "favorites") {
       const response = await json(dataDir, bookmarks(accounts.pixiv!, page, q), headers, timeoutMs);
       rows = isRecord(response) && isRecord(response.body) ? response.body.works : null;
     } else if (!q) {
       const url = new URL("https://www.pixiv.net/ranking.php?content=illust&format=json");
-      url.searchParams.set("mode", mode === "popular" ? "daily" : "weekly");
+      url.searchParams.set("mode", mode === "popular" ? options.period ?? "daily" : "weekly");
+      if (options.date) url.searchParams.set("date", options.date.replaceAll("-", ""));
       url.searchParams.set("p", String(mode === "search" ? Math.floor(Math.random() * 5) + 1 : page));
       const response = await json(dataDir, url, headers, timeoutMs);
       rows = isRecord(response) ? response.contents : null;
+      if (isRecord(response) && typeof response.date === "string" && /^\d{8}$/.test(response.date))
+        date = response.date.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3");
     } else {
       const url = new URL("https://www.pixiv.net/ajax/search/illustrations/" + encodeURIComponent(q));
-      url.search = new URLSearchParams({ order: mode === "popular" ? "popular_d" : "date_d",
+      url.search = new URLSearchParams({ order: mode === "popular" || options.sort === "popular" ? "popular_d" : "date_d",
         mode: "all", p: String(page), word: q, s_mode: "s_tag", type: "illust" }).toString();
       if (userId) url.searchParams.set("user_id", userId);
       if (from) url.searchParams.set("scd", from);
@@ -166,7 +265,7 @@ async function search(dataDir: string, options: SearchOptions, accounts: Account
     if (!/^\d+$/.test(id)) return [];
     if (source === "pixiv") {
       const thumb = safeUrl(raw.url, source);
-      if (!thumb || raw.isMasked || raw.illustType === 2) return [];
+      if (!thumb || raw.isMasked || raw.is_masked || raw.illustType === 2) return [];
       const base = "/api/admin/online-gallery/pixiv-image?";
       return [
         {
@@ -179,14 +278,22 @@ async function search(dataDir: string, options: SearchOptions, accounts: Account
           thumbnailUrl: base + "thumbnail=" + encodeURIComponent(thumb),
           imageUrl: base + "id=" + id,
           originalUrl: "https://www.pixiv.net/artworks/" + id,
+          rank: count(raw.rank),
+          pages: count(raw.pageCount ?? raw.illust_page_count),
+          likes: count(raw.rating_count ?? raw.likeCount),
+          favorites: count(raw.bookmarkCount ?? raw.bookmark_count),
+          rating: number(raw.xRestrict) > 0 || (isRecord(raw.illust_content_type) && number(raw.illust_content_type.sexual) > 0)
+            || (Array.isArray(raw.tags) && raw.tags.some(tag => tag === "R-18" || tag === "R-18G")) ? "restricted" : "general",
           width: number(raw.width),
           height: number(raw.height),
         },
       ];
     }
     const imageUrl = safeUrl(raw.file_url, source) || safeUrl(raw.large_file_url, source);
-    if (!imageUrl || /\.(mp4|webm|zip|swf)(\?|$)/i.test(imageUrl)) return [];
+    if (!imageUrl || /\.(zip|swf)(\?|$)/i.test(imageUrl)) return [];
+    const video = /\.(mp4|webm)(\?|$)/i.test(imageUrl);
     const thumbnail = safeUrl(raw.preview_file_url, source) || safeUrl(raw.preview_url, source) || imageUrl;
+    if (video && thumbnail === imageUrl) return [];
     // The gallery's CSP only allows same-origin images. Keep upstream URLs behind the admin route.
     const localImage = (url: string) => "/api/admin/online-gallery/download?" +
       new URLSearchParams({ source, url, filename: source + "-" + id, inline: "1" });
@@ -208,6 +315,13 @@ async function search(dataDir: string, options: SearchOptions, accounts: Account
           source === "danbooru"
             ? "https://danbooru.donmai.us/posts/" + id
             : "https://gelbooru.com/index.php?page=post&s=view&id=" + id,
+        score: count(raw.score),
+        favorites: count(raw.fav_count),
+        video,
+        animated: /\.gif(?:\?|$)/i.test(imageUrl),
+        rating: ["g", "general"].includes(String(raw.rating)) ? "general"
+          : ["s", "sensitive"].includes(String(raw.rating)) ? "sensitive"
+          : ["q", "e", "questionable", "explicit"].includes(String(raw.rating)) ? "restricted" : undefined,
         width: number(raw.image_width ?? raw.width),
         height: number(raw.image_height ?? raw.height),
       },
@@ -219,7 +333,7 @@ async function search(dataDir: string, options: SearchOptions, accounts: Account
       [items[i], items[j]] = [items[j], items[i]];
     }
   }
-  return { items };
+  return { items, date, nextId, more };
 }
 async function onlineTags(dataDir: string, source: OnlineGallerySource, term: string, session?: string): Promise<TagMatch[]> {
   const headers = new Headers({ "User-Agent": "PotetoGallery/1.0", Accept: "application/json" });
@@ -287,7 +401,7 @@ export function resolvePixivTagTranslations(
   );
 }
 
-export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: RequireAdmin, dataDir: string): void {
+export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: RequireAdmin, dataDir: string, gallery = new PixivGallery(dataDir)): void {
   const thumbnails = new Map<string, { data: Buffer; mime: string; expires: number }>();
   const pixivIllustCache = new Map<string, { promise: Promise<unknown>; expiresAt: number }>();
   let bytes = 0;
@@ -355,7 +469,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
     }
     let data: Buffer = Buffer.concat(chunks, length);
     const type = await fileTypeFromBuffer(data).catch(() => undefined);
-    if (!type || !["image/jpeg", "image/png", "image/gif", "image/webp", ...(pixiv ? [] : ["image/tiff"])].includes(type.mime)) {
+    if (!type || !["image/jpeg", "image/png", "image/gif", "image/webp", ...(pixiv ? [] : ["image/tiff", "video/mp4", "video/webm"])].includes(type.mime)) {
       reply.code(415).send({ error: "不支持的图片格式" });
       return;
     }
@@ -389,19 +503,34 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
     return accountsFromStore(store);
   }
   function settings(accounts: Accounts): GallerySettings {
-    return { configured: { danbooru: !!accounts.danbooru, gelbooru: !!accounts.gelbooru, pixiv: !!accounts.pixiv } };
+    return {
+      configured: { danbooru: !!accounts.danbooru, gelbooru: !!accounts.gelbooru, pixiv: gallery.enabled || !!accounts.pixiv },
+      ...(gallery.enabled && { pixivGalleryDl: true, pixivWeb: !!accounts.pixiv }),
+    };
   }
+  async function verifyPixivSession(session: string) {
+    // Validate the same authenticated feed the gallery uses, including empty accounts.
+    try {
+      await pixivFeed(dataDir, { mode: "following", page: 1 }, pixivHeaders(session), 20000);
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("HTTP 403")) {
+        throw new Error("Pixiv 拒绝 Raven 读取关注新作（HTTP 403），无法完成后台校验");
+      }
+      throw error;
+    }
+  }
+  let localPixivCheck: { at: string; error: string | null } | undefined;
   async function verifySiteCredential(site: SiteAccountKey, store: StoredSiteAccounts): Promise<void> {
     if (site === "pixiv") {
-      if (store.pixiv?.phpsessid) {
-        const result = await json(dataDir, bookmarks(store.pixiv.phpsessid, 1, "", true), pixivHeaders(store.pixiv.phpsessid));
-        if (!isRecord(result) || !isRecord(result.body) || !Array.isArray(result.body.works)) {
-          throw new Error("Pixiv 会话校验未通过");
-        }
+      if (gallery.enabled) {
+        await gallery.page({ mode: "following", page: 1 });
         return;
       }
+      if (store.pixiv?.phpsessid) {
+        return verifyPixivSession(store.pixiv.phpsessid);
+      }
       if (store.pixiv?.refreshToken) {
-        return;
+        return verifyGalleryAccount(site, dataDir);
       }
       throw new Error("尚未配置 Pixiv 凭据");
     }
@@ -424,9 +553,26 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
     }
     if (site === "x") {
       if (!store.x) throw new Error("尚未配置 X / Twitter 凭据");
-      return;
+      return verifyGalleryAccount(site, dataDir);
     }
     if (!store.generic?.[site]?.credential) throw new Error(`尚未配置 ${SITE_ACCOUNT_LABELS[site]} 凭据`);
+    if (site === "instagram" || site === "bluesky") return verifyGalleryAccount(site, dataDir);
+    if (site === "misskey" || site === "mastodon") {
+      const auth = store.generic[site];
+      if (!auth.domain) throw new Error("请重新保存令牌以绑定实例域名，再校验账号");
+      const misskey = site === "misskey";
+      const path = misskey ? "/api/i" : "/api/v1/accounts/verify_credentials";
+      const response = await siteFetch("https://" + auth.domain + path, {
+        redirect: "error",
+        ...(misskey ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ i: auth.credential }) }
+          : { headers: { Authorization: "Bearer " + auth.credential } }),
+      }, dataDir, 15000);
+      if (!response.ok) { await response.body?.cancel(); throw new Error("HTTP " + response.status); }
+      const profile: unknown = await response.json();
+      if (!isRecord(profile) || !profile.id || !profile.username) throw new Error("实例未返回账号资料，校验失败");
+      return;
+    }
+    throw new Error("该站点不提供独立账号校验，请测试同步");
   }
   async function formatSiteAccountError(error: unknown, passthroughPattern: RegExp): Promise<string> {
     if (error instanceof Error && passthroughPattern.test(error.message)) {
@@ -458,10 +604,27 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       inspectFormatTools(),
       getTagDictionaryStatus(dataDir),
     ]);
+    const sites = summarizeSiteAccounts(store, galleryDl.available);
+    const pixiv = sites.find(site => site.site === "pixiv");
+    if (pixiv && gallery.enabled) {
+      pixiv.configured = true;
+      pixiv.hasGalleryDl = true;
+      pixiv.lastVerifiedAt = localPixivCheck?.at ?? null;
+      pixiv.lastError = localPixivCheck?.error ?? null;
+      pixiv.maskedIdentity = pixiv.maskedIdentity ? pixiv.maskedIdentity + " · gallery-dl" : "本机 gallery-dl";
+      pixiv.capabilities.favorites = pixiv.capabilities.original = "ready";
+      if (galleryDl.available) pixiv.capabilities.sync = "ready";
+      pixiv.syncNote = "在线画廊与画师主页同步使用本机 gallery-dl。「发现」展示推荐作品的相关插画。断开连接不会清除 gallery-dl 自身的授权。";
+    }
     return {
       storageProtection,
       effectiveProxy,
-      sites: summarizeSiteAccounts(store, galleryDl.available),
+      sites: sites.map(summary => {
+        const site = summary.site;
+        const current: StoredSiteAccounts = store;
+        const account = site === "x" || site === "danbooru" || site === "gelbooru" || site === "pixiv" ? current[site] : current.generic?.[site];
+        return { ...summary, revision: account?.updatedAt ?? 0 };
+      }),
       tools: {
         galleryDl,
         formatTools,
@@ -503,7 +666,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       let pixiv = new Map<string, string>();
       try {
         const accounts = await accountsFor();
-        pixiv = pixivTagTranslations(await fetchPixivIllust(id, accounts.pixiv));
+        if (!gallery.enabled) pixiv = pixivTagTranslations(await fetchPixivIllust(id, accounts.pixiv));
       } catch {
         // Local translations remain available if Pixiv's detail endpoint is unavailable.
       }
@@ -526,7 +689,9 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       const { id, thumbnail } = request.query;
       try {
         let image = safeUrl(thumbnail, "pixiv");
-        if (typeof id === "string" && /^\d+$/.test(id)) {
+        if (gallery.enabled && typeof id === "string" && /^\d{1,20}$/.test(id)) {
+          image = safeUrl(await gallery.original(id), "pixiv");
+        } else if (typeof id === "string" && /^\d+$/.test(id)) {
           const accounts = await accountsFor();
           const data = await fetchPixivIllust(id, accounts.pixiv);
           image =
@@ -563,17 +728,64 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
     if (!(await requireAdmin(request, reply))) return;
     return settings(await accountsFor());
   });
+  const checks = new Map<SiteAccountKey, { verified: boolean; error?: string; revision: number }>();
+  const onDevice = (request: FastifyRequest) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? "");
+  function connection(site: SiteAccountKey, configured: boolean) {
+    const last = checks.get(site);
+    const connected = site === "pixiv" ? gallery.enabled : configured && !disconnected(dataDir, site);
+    return { connected, verified: connected && (site === "pixiv" ? !!localPixivCheck && !localPixivCheck.error : !!last?.verified),
+      error: site === "pixiv" ? localPixivCheck?.error : last?.error, revision: last?.revision ?? (connected ? 1 : 0) };
+  }
+  app.get("/api/admin/site-accounts/local-gallery", async (request, reply) => {
+    if (!(await requireAdmin(request, reply))) return;
+    if (!onDevice(request)) return reply.code(403).send({ error: "请在本机管理 gallery-dl 授权" });
+    reply.header("Cache-Control", "private, no-store");
+    try {
+      const configured = await configuredGallerySites(dataDir);
+      return Object.fromEntries(Object.keys(SITE_ACCOUNT_LABELS).filter(isSiteAccountKey).filter(site => site !== "tumblr")
+        .map(site => [site, connection(site, configured.includes(site))]));
+    } catch {
+      return reply.code(503).send({ error: "本机配置检测失败，请检查 Python 与 gallery-dl 安装" });
+    }
+  });
+  app.put<{ Params: { site: string }; Body: { enabled?: boolean } }>("/api/admin/site-accounts/local-gallery/:site", async (request, reply) => {
+    if (!(await requireAdmin(request, reply))) return;
+    if (!onDevice(request)) return reply.code(403).send({ error: "请在本机管理 gallery-dl 授权" });
+    const site = request.params.site;
+    const enabled = request.body?.enabled;
+    if (!isSiteAccountKey(site) || site === "tumblr" || site === "misskey" || site === "mastodon" || typeof enabled !== "boolean")
+      return reply.code(400).send({ error: "无效的站点或连接选项" });
+    try {
+      let verified = false;
+      if (site === "pixiv") {
+        await gallery.connect(enabled);
+        localPixivCheck = enabled ? { at: new Date().toISOString(), error: null } : undefined;
+        verified = enabled;
+      } else {
+        if (enabled) verified = await checkLocalGallery(dataDir, site);
+        await setDisconnected(dataDir, site, !enabled);
+      }
+      checks.set(site, { verified, revision: enabled ? 1 : 0 });
+      return { connection: connection(site, enabled), accounts: await buildSiteAccountsPayload() };
+    } catch (error) {
+      const message = error instanceof Error && /gallery-dl|网络|验证|429/.test(error.message) ? error.message : "未能更新本机授权";
+      if (enabled && !/429|网络|超时/.test(message)) {
+        checks.set(site, { verified: false, error: message, revision: 0 });
+        if (site === "pixiv") localPixivCheck = { at: new Date().toISOString(), error: message };
+      }
+      return reply.code(502).send({ error: message });
+    }
+  });
   app.get("/api/admin/site-accounts", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
-    clearWindowsProxyCache();
+    clearSystemProxyCache();
     return buildSiteAccountsPayload();
   });
   app.put<{ Params: { site: string }; Body: Record<string, unknown> }>("/api/admin/site-accounts/:site", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
-    clearWindowsProxyCache();
+    clearSystemProxyCache();
     const site = request.params.site;
     if (!isSiteAccountKey(site)) return reply.code(400).send({ error: "不支持的站点" });
-    if (isUnsupportedSiteId(site)) return reply.code(400).send({ error: "该站点暂不支持" });
     const body = request.body ?? {};
     try {
       const nowIso = new Date().toISOString();
@@ -584,12 +796,24 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
         const patch: { phpsessid?: string; refreshToken?: string; lastVerifiedAt?: string | null; lastError?: string | null } = {};
         if (hasSession) {
           const session = validatePixivSession(body.phpsessid);
-          const result = await json(dataDir, bookmarks(session, 1, "", true), pixivHeaders(session));
-          if (!isRecord(result) || !isRecord(result.body) || !Array.isArray(result.body.works)) {
-            throw new Error("无法验证 Pixiv PHPSESSID");
+          try {
+            await verifyPixivSession(session);
+            patch.lastVerifiedAt = nowIso;
+          } catch (error) {
+            if (error instanceof Error && error.message.includes("HTTP 403")) {
+              return reply.code(502).send({ error: error.message, code: "pixiv-access-denied" });
+            }
+            const failure = classifyDownloadError(error, "", { channel: "direct" });
+            if (failure.code !== "network-timeout" && failure.code !== "proxy-error") {
+              const status = error instanceof Error && error.message.match(/HTTP \d{3}/)?.[0];
+              return reply.code(502).send({ error: status ? `Pixiv 会话验证失败（${status}）` : "Pixiv 未确认登录状态，请重新登录" });
+            }
+            if (body.saveIfOffline !== true) {
+              return reply.code(503).send({ error: "Raven 无法连接 Pixiv 验证会话，请检查「网络与下载」中的代理设置", code: "pixiv-unreachable" });
+            }
+            patch.lastVerifiedAt = null;
           }
           patch.phpsessid = session;
-          patch.lastVerifiedAt = nowIso;
           patch.lastError = null;
         }
         if (hasRefresh) {
@@ -600,12 +824,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
         const validated = site === "danbooru"
           ? validateDanbooruAccount(body.login, body.apiKey)
           : validateGelbooruAccount(body.login, body.apiKey);
-        const url = new URL(site === "danbooru" ? "https://danbooru.donmai.us/profile.json" :
-          "https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&limit=1");
-        const result = await json(dataDir, url, booruAuth(site, url, validated));
-        if (!isRecord(result) || (site === "danbooru" ? !result.id || !result.name : !Array.isArray(result.post))) {
-          throw new Error("无法验证账号和 API Key");
-        }
+        await verifySiteCredential(site, { version: 1, [site]: { ...validated, updatedAt: Date.now() } });
         await saveSiteAccount(dataDir, site, { ...validated, lastVerifiedAt: nowIso, lastError: null });
       } else if (site === "x") {
         const validated = validateXAccount(body.authToken, body.ct0);
@@ -613,7 +832,22 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       } else {
         const credential = typeof body.credential === "string" ? body.credential.trim() : "";
         if (!credential) return reply.code(400).send({ error: "请填写站点凭据" });
-        await saveSiteAccount(dataDir, site, { credential, lastVerifiedAt: null, lastError: null });
+        let domain: string | undefined;
+        if (site === "misskey" || site === "mastodon") {
+          domain = text(body.domain).toLowerCase();
+          if (!/^[a-z0-9.-]+$/.test(domain) || normalizeProviderSource(site, "https://" + domain + "/@example") !== "https://" + domain + "/@example")
+            return reply.code(400).send({ error: "实例域名无效" });
+        }
+        if (isGallerySite(site)) {
+          const host = galleryDomains[site];
+          const rows = credential.split(/\r?\n/).map(line => line.replace(/^#HttpOnly_/, "")).filter(line => line && !line.startsWith("#"));
+          if (!rows.length || rows.some(row => {
+            const fields = row.split("\t");
+            const name = fields[0].replace(/^\./, "").toLowerCase();
+            return fields.length !== 7 || (name !== host && !name.endsWith("." + host));
+          })) return reply.code(400).send({ error: "请提供仅包含本站的 Netscape Cookie 记录" });
+        }
+        await saveSiteAccount(dataDir, site, { credential, domain, lastVerifiedAt: null, lastError: null });
       }
       return buildSiteAccountsPayload();
     } catch (error) {
@@ -627,29 +861,32 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
     const site = request.params.site;
     if (!isSiteAccountKey(site)) return reply.code(400).send({ error: "不支持的站点" });
     const field = request.query.field === "phpsessid" || request.query.field === "refreshToken" ? request.query.field : undefined;
+    if (site === "pixiv" && !field && gallery.enabled) await gallery.connect(false);
     await clearSiteAccount(dataDir, site, field);
     return buildSiteAccountsPayload();
   });
   app.post<{ Params: { site: string } }>("/api/admin/site-accounts/:site/verify", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
-    clearWindowsProxyCache();
+    clearSystemProxyCache();
     const site = request.params.site;
     if (!isSiteAccountKey(site)) return reply.code(400).send({ error: "不支持的站点" });
-    if (isUnsupportedSiteId(site)) return reply.code(400).send({ error: "该站点暂不支持" });
     const store = await readSiteAccounts(dataDir).catch(() => ({ version: 1 as const }));
+    const local = site === "pixiv" && gallery.enabled;
     try {
       await verifySiteCredential(site, store);
-      await recordSiteVerification(dataDir, site, true, null);
+      if (local) localPixivCheck = { at: new Date().toISOString(), error: null };
+      else await recordSiteVerification(dataDir, site, true, null);
       return { ok: true, ...(await buildSiteAccountsPayload()) };
     } catch (error) {
-      const message = await formatSiteAccountError(error, /尚未配置|校验/);
-      await recordSiteVerification(dataDir, site, false, message);
+      const message = await formatSiteAccountError(error, /尚未配置|校验|gallery-dl|站点拒绝|网络连接|触发限流|作品不存在|未返回有效数据/);
+      if (local) localPixivCheck = { at: new Date().toISOString(), error: message };
+      else await recordSiteVerification(dataDir, site, false, message);
       return reply.code(502).send({ ok: false, error: message, ...(await buildSiteAccountsPayload()) });
     }
   });
   app.post<{ Body: { source?: string } }>("/api/admin/site-accounts/verify-download", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
-    clearWindowsProxyCache();
+    clearSystemProxyCache();
     const requested = request.body?.source;
     if (requested && requested !== "pixiv" && requested !== "danbooru" && requested !== "gelbooru") {
       return reply.code(400).send({ error: "不支持的检测站点" });
@@ -694,7 +931,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       try {
         const result = await search(dataDir, {
           source, mode: source === "pixiv" ? "popular" : "search", q: "", page: 1, random: false,
-        }, accounts, 8000);
+        }, accounts, gallery, 8000);
         const sample = result.items.find((item) => item.thumbnailUrl);
         if (!sample) throw new Error("未返回可测试的图片条目");
         let targetUrl = "";
@@ -775,39 +1012,54 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       checkedAt: new Date().toISOString(),
     };
   });
-  app.post<{ Body: { site?: unknown; url?: unknown } }>("/api/admin/site-accounts/verify-site-download", async (request, reply) => {
+  app.post<{ Body: { site?: unknown; url?: unknown; localGallery?: boolean } }>("/api/admin/site-accounts/verify-site-download", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
     const site = typeof request.body?.site === "string" ? request.body.site.toLowerCase() : "";
     const rawUrl = typeof request.body?.url === "string" ? request.body.url.trim() : "";
     if (!site || !rawUrl) return reply.code(400).send({ error: "请提供站点和创作者主页或公开作品 URL" });
-    if (isUnsupportedSiteId(site)) return reply.code(400).send({ error: "该站点暂不支持" });
     let parsed: URL;
     try { parsed = new URL(rawUrl); } catch { return reply.code(400).send({ error: "URL 格式无效" }); }
-    if (parsed.protocol !== "https:") return reply.code(400).send({ error: "仅支持 HTTPS URL" });
+    if (parsed.protocol !== "https:" || parsed.port || parsed.username || parsed.password || parsed.hash ||
+        [...parsed.searchParams.keys()].some(key => /token|auth|secret|pass|key|signature|cookie/i.test(key)))
+      return reply.code(400).send({ error: "仅支持无认证参数的公开 HTTPS URL" });
     const host = parsed.hostname.toLowerCase();
     const hostGroups: Record<string, string[]> = {
+      pixiv: ["pixiv.net"], danbooru: ["danbooru.donmai.us"], gelbooru: ["gelbooru.com"],
       x: ["x.com", "twitter.com"],
       bluesky: ["bsky.app"], bilibili: ["bilibili.com", "www.bilibili.com", "space.bilibili.com"],
       tumblr: ["tumblr.com"], misskey: [], mastodon: [],
     };
-    const allowed = hostGroups[site];
+    const allowed = isGallerySite(site) ? (gallerySiteForUrl(parsed) === site ? [host] : undefined) : Object.hasOwn(hostGroups, site) ? hostGroups[site] : undefined;
     const privateHost = host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || /^(127\.|10\.|192\.168\.|169\.254\.)/.test(host);
     if (!allowed || privateHost || !host.includes(".") || (allowed.length && !allowed.some((item) => host === item || host.endsWith(`.${item}`)))) return reply.code(400).send({ error: "URL 与站点不匹配" });
-    if (site === "x" || site === "misskey" || site === "mastodon" || site === "bluesky" || site === "bilibili") {
-      let normalized: string | null = null;
+    const home = parseCreatorHomepageUrl(parsed.href);
+    let source = isGallerySite(site) ? { provider: "gallery" as const, tag: parsed.href }
+      : home?.provider === site ? home : null;
+    if (site === "misskey" || site === "mastodon") {
+      try { source = { provider: site, tag: normalizeProviderSource(site, parsed.href), label: host }; }
+      catch { return reply.code(400).send({ error: "请填写公开的实例创作者主页" }); }
+    }
+    if (request.body.localGallery === true) {
+      if (!onDevice(request)) return reply.code(403).send({ error: "请在本机测试 gallery-dl" });
+      if (!isSiteAccountKey(site) || site === "tumblr") return reply.code(400).send({ error: "站点无效" });
       try {
-        normalized = normalizeProviderSource(site as PrimarySyncProvider, parsed.href);
-      } catch {
-        normalized = null;
+        if (site === "pixiv" && !gallery.enabled) return reply.code(400).send({ error: "请先重新检测 Pixiv 本机授权" });
+        const connected = site !== "misskey" && site !== "mastodon" && !disconnected(dataDir, site);
+        const target = site === "x" && source ? source.tag + "/media" : parsed.href;
+        const result = await verifyGalleryDlDownload(target, undefined, { site, dataDir, connected });
+        return { site, ok: true, bytes: result.bytes, checkedAt: new Date().toISOString() };
+      } catch (error) {
+        const message = error instanceof Error && !("code" in error) ? error.message : "同步测试失败";
+        return reply.code(502).send({ error: message });
       }
-      if (normalized) {
-        try {
-          const result = await verifyCreatorHomepageSync(site, normalized);
-          return { site, url: normalized, ...result, checkedAt: new Date().toISOString() };
-        } catch (error) {
-          const classified = classifyDownloadError(error, error instanceof Error ? error.message : "", { channel: "direct" });
-          return reply.code(502).send({ site, url: normalized, ok: false, code: classified.code, error: error instanceof Error ? error.message : classified.message, advice: classified.action, checkedAt: new Date().toISOString() });
-        }
+    }
+    if (source) {
+      try {
+        const result = await verifyCreatorHomepageSync(source.provider, source.tag);
+        return { site, ...result, checkedAt: new Date().toISOString() };
+      } catch (error) {
+        const classified = classifyDownloadError(error, "", { channel: "direct" });
+        return reply.code(502).send({ site, ok: false, code: classified.code, error: isGallerySite(site) && classified.code === "not-found" ? "未找到可访问的主页或作品，请检查链接和访问权限" : error instanceof Error ? error.message : classified.message, advice: classified.action, checkedAt: new Date().toISOString() });
       }
     }
     try {
@@ -841,7 +1093,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
   });
   app.post<{ Body: { source?: string } }>("/api/admin/network-settings/check", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
-    clearWindowsProxyCache();
+    clearSystemProxyCache();
     const targets = {
       pixiv: { api: "https://www.pixiv.net/", media: "https://i.pximg.net/" },
       danbooru: { api: "https://danbooru.donmai.us/", media: "https://cdn.donmai.us/" },
@@ -866,6 +1118,17 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
   app.put<{ Body: Record<string, unknown> }>("/api/admin/online-gallery/settings", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
     const { source, login, apiKey, pixivSessionId, clear } = request.body ?? {};
+    if (source === "pixiv" && typeof request.body.pixivGalleryDl === "boolean") {
+      if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(request.socket.remoteAddress ?? ""))
+        return reply.code(403).send({ error: "请在本机管理 gallery-dl 授权" });
+      try {
+        await gallery.connect(request.body.pixivGalleryDl);
+        localPixivCheck = gallery.enabled ? { at: new Date().toISOString(), error: null } : undefined;
+        return settings(await accountsFor());
+      } catch (error) {
+        return reply.code(502).send({ error: error instanceof Error ? error.message : "无法设置 gallery-dl" });
+      }
+    }
     if (source !== "pixiv" && source !== "danbooru" && source !== "gelbooru")
       return reply.code(400).send({ error: "来源无效" });
     if (clear === true) {
@@ -876,22 +1139,21 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       const nowIso = new Date().toISOString();
       if (source === "pixiv") {
         const session = validatePixivSession(pixivSessionId);
-        const result = await json(dataDir, bookmarks(session, 1, "", true), pixivHeaders(session));
-        if (!isRecord(result) || !isRecord(result.body) || !Array.isArray(result.body.works)) throw new Error();
+        await verifyPixivSession(session);
         const { store } = await saveSiteAccount(dataDir, "pixiv", { phpsessid: session, lastVerifiedAt: nowIso, lastError: null });
         return settings(accountsFromStore(store));
       } else {
         const validated = source === "danbooru"
           ? validateDanbooruAccount(login, apiKey)
           : validateGelbooruAccount(login, apiKey);
-        const url = new URL(source === "danbooru" ? "https://danbooru.donmai.us/profile.json" :
-          "https://gelbooru.com/index.php?page=dapi&s=post&q=index&json=1&limit=1");
-        const result = await json(dataDir, url, booruAuth(source, url, validated));
-        if (!isRecord(result) || (source === "danbooru" ? !result.id || !result.name : !Array.isArray(result.post))) throw new Error();
+        await verifySiteCredential(source, { version: 1, [source]: { ...validated, updatedAt: Date.now() } });
         const { store } = await saveSiteAccount(dataDir, source, { ...validated, lastVerifiedAt: nowIso, lastError: null });
         return settings(accountsFromStore(store));
       }
     } catch (error) {
+      if (source === "pixiv" && error instanceof Error && error.message.includes("HTTP 403")) {
+        return reply.code(502).send({ error: error.message });
+      }
       if (error instanceof Error && /格式/.test(error.message)) {
         return reply.code(400).send({ error: error.message });
       }
@@ -900,20 +1162,28 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
   });
   app.get<{ Querystring: Record<string, string> }>("/api/admin/online-gallery/search", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
-    const { source, q = "", mode = "search", userId, from, to, random } = request.query;
+    const { source, q = "", mode = "search", userId, from, to, random, period, date, sort, lastId } = request.query;
     const page = Number(request.query.page ?? 1);
     if ((source !== "pixiv" && source !== "danbooru" && source !== "gelbooru") ||
-        (mode !== "search" && mode !== "popular" && mode !== "favorites") ||
+        typeof mode !== "string" || !isChannel(source, mode) ||
+        (lastId !== undefined && (source !== "pixiv" || mode !== "latest" || typeof lastId !== "string" || !/^\d{1,20}$/.test(lastId))) ||
         typeof q !== "string" || q.length > 500 || !Number.isInteger(page) || page < 1 || page > 100 ||
         (userId && !/^\d+$/.test(userId)) || [from, to].some(d => d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) ||
+        (sort !== undefined && (sort !== "popular" || mode !== "search")) ||
+        (period !== undefined && (mode !== "popular" || source === "gelbooru" || q.trim() ||
+          (period !== "daily" && period !== "weekly" && period !== "monthly" && !(period === "hot" && source === "danbooru")))) ||
+        (date !== undefined && (!period || period === "hot" || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+          !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) ||
         (from && to && from > to))
       return reply.code(400).send({ error: "搜索参数无效" });
     if (source === "pixiv" && mode === "search" && !q.trim() && random !== "1")
       return reply.code(400).send({ error: "请输入 Pixiv 关键词或标签" });
     const accounts = await accountsFor();
-    if (mode === "favorites" && !accounts[source]) return reply.code(403).send({ error: "请先登录当前站点" });
+    const viaGallery = source === "pixiv" && gallery.enabled;
+    if (viaGallery || requiresAccount(source, mode)) reply.header("Cache-Control", "private, no-store");
+    if (!viaGallery && requiresAccount(source, mode) && !accounts[source]) return reply.code(403).send({ error: "请先登录当前站点" });
     try {
-      return await search(dataDir, { source, mode, q: q.trim(), page, userId, from, to, random: random === "1" }, accounts);
+      return await search(dataDir, { source, mode, q: q.trim(), page, userId, from, to, period, date, sort, lastId, random: random === "1" }, accounts, gallery);
     } catch (error) {
       return reply.code(502).send({ error: error instanceof Error ? error.message : "来源搜索失败" });
     }
@@ -926,13 +1196,13 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
     if (!url) return reply.code(400).send({ error: "图片地址无效" });
     try {
       const { maxFileSizeBytes } = await readNetworkSettings(dataDir);
-      const response = await proxyImage(url, { "User-Agent": "PotetoGallery/1.0", Accept: "image/*" },
+      const response = await proxyImage(url, { "User-Agent": "PotetoGallery/1.0", Accept: "image/*, video/mp4, video/webm" },
         request.query.inline === "1" && request.query.download !== "1", reply, maxFileSizeBytes);
       if (!response) return reply;
       const file = await stageImage(response, maxFileSizeBytes);
       try {
         const detected = await fileTypeFromFile(file.path).catch(() => undefined);
-        if (!detected || !["image/jpeg", "image/png", "image/gif", "image/webp", "image/tiff"].includes(detected.mime)) {
+        if (!detected || !["image/jpeg", "image/png", "image/gif", "image/webp", "image/tiff", "video/mp4", "video/webm"].includes(detected.mime)) {
           await file.cleanup();
           return reply.code(415).send({ error: "不支持的图片格式" });
         }

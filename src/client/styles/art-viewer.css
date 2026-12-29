@@ -7,6 +7,7 @@
 html[data-theme="light"] .lightbox { --art-paper: #fdfdfd; --art-canvas: #f2f3f5; }
 .art-viewer {
   --edge: clamp(12px, 2.08vw, 28px);
+  height: auto;
   background: var(--art-canvas);
   padding-top: max(var(--edge), env(safe-area-inset-top));
 }
@@ -76,7 +77,7 @@ html[data-theme="light"] .lightbox { --art-paper: #fdfdfd; --art-canvas: #f2f3f5
 }
 .art-viewer .zoom-controls button span { display: none; }
 .art-viewer :is(.lightbox-actions,.zoom-controls) > i { height: 17px; width: 1px; flex: none; background: var(--line-strong); margin-inline: 6px; }
-.art-viewer .lightbox-stage { margin-top: 12px; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.art-viewer .lightbox-stage { margin: 12px 0 18px; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
 @media (min-width: 801px) {
   .art-viewer.art-portrait .lightbox-stage { margin-top: -30px; }
 }
@@ -104,7 +105,7 @@ html[data-theme="light"] .lightbox { --art-paper: #fdfdfd; --art-canvas: #f2f3f5
   width: auto;
   max-width: calc(100% - 16px);
   height: 44px;
-  margin: 18px 0 max(22px, env(safe-area-inset-bottom));
+  margin: 0 0 max(22px, env(safe-area-inset-bottom));
   padding: 5px 10px;
   gap: 2px;
   font-size: 12px;
@@ -114,7 +115,7 @@ html[data-theme="light"] .lightbox { --art-paper: #fdfdfd; --art-canvas: #f2f3f5
 .art-viewer .zoom-controls .zoom-value { min-width: 48px; opacity: 1; }
 .art-viewer .zoom-controls .art-fit { min-width: 42px; font-size: 12px; }
 .art-size { padding-inline: 6px; color: var(--text-secondary); white-space: nowrap; }
-.art-stars { position: absolute; bottom: calc(100% + 8px); right: 0; padding: 4px 10px; }
+.art-stars { position: absolute; bottom: calc(100% + 8px); right: 0; padding: 4px 10px; transform-origin: bottom right; animation: popover-in var(--duration-fast) var(--ease-out) both; }
 .lightbox .lightbox-info {
   background: var(--art-paper);
   top: max(12px, env(safe-area-inset-top));
@@ -131,7 +132,7 @@ html[data-theme="light"] .lightbox { --art-paper: #fdfdfd; --art-canvas: #f2f3f5
 .lightbox-info .lightbox-info-head strong { font-size: 16px; }
 .art-more { position: relative; }
 .art-more summary { display: grid; place-items: center; width: 30px; height: 30px; cursor: pointer; }
-.art-more > div { position: absolute; z-index: 1; right: 0; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--art-paper); box-shadow: var(--art-shadow); }
+.art-more > div { position: absolute; z-index: 1; right: 0; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--art-paper); box-shadow: var(--art-shadow); transform-origin: top right; animation: popover-in var(--duration-fast) var(--ease-out) both; }
 .lightbox-info-head .art-more button { width: 104px; font-size: 13px; color: var(--text-primary); }
 .lightbox .lightbox-info-body { padding: 0 18px; }
 .lightbox-info-body > :is(section,.art-notes,.art-byline,.art-link) { padding: 13px 0; border-bottom: 1px solid var(--line); }
@@ -145,10 +146,12 @@ html[data-theme="light"] .lightbox { --art-paper: #fdfdfd; --art-canvas: #f2f3f5
 .lightbox .star-rating-button { width: 20px; }
 .lightbox :is(.star-rating-button.is-filled,.star-rating-readonly svg.is-filled) { color: var(--art-tone); }
 .lightbox .rating-advance { flex-direction: row-reverse; font-size: 11px; color: var(--text-primary); }
-.lightbox .rating-advance input[type="checkbox"] { appearance: none; width: 30px; height: 17px; margin: 0; padding: 2px; background: var(--line-strong); border-radius: 12px; cursor: pointer; }
+.lightbox .rating-advance input[type="checkbox"] { appearance: none; width: 30px; height: 17px; margin: 0; padding: 2px; background: var(--line-strong); border-radius: 12px; cursor: pointer; transition: background-color var(--duration-fast) var(--ease-out); }
 .lightbox .rating-advance input:checked { background: var(--art-tone); }
-.lightbox .rating-advance input::before { content: ""; display: block; width: 13px; height: 13px; background: var(--art-paper); border-radius: 50%; box-shadow: 0 1px 3px #0003; }
+.lightbox .rating-advance input::before { content: ""; display: block; width: 13px; height: 13px; background: var(--art-paper); border-radius: 50%; box-shadow: 0 1px 3px #0003; transition: transform 220ms var(--ease-spring), width var(--duration-fast) var(--ease-out); }
+.lightbox .rating-advance input:active::before { width: 15px; }
 .lightbox .rating-advance input:checked::before { transform: translateX(13px); }
+.lightbox .rating-advance input:checked:active::before { transform: translateX(11px); }
 .art-palette { gap: 10px; }
 .art-palette button {
   flex: 1;
@@ -192,7 +195,8 @@ html[data-theme="light"] .lightbox { --art-paper: #fdfdfd; --art-canvas: #f2f3f5
   .art-viewer .lightbox-top .lightbox-actions > button[aria-label="关闭"] { position: sticky; right: 0; background: var(--art-paper); }
   .art-viewer .read-mode span,.art-viewer .lightbox-nav { display: none; }
   .art-viewer .lightbox-stage :is(.lightbox-image,.lightbox-placeholder) { max-width: 100%; }
-  .art-viewer .zoom-controls { margin: 10px 0 max(12px,env(safe-area-inset-bottom)); }
+  .art-viewer .lightbox-stage { margin-bottom: 10px; }
+  .art-viewer .zoom-controls { margin-bottom: max(12px,env(safe-area-inset-bottom)); }
 }
 @media (max-width: 540px) {
   .art-viewer .art-size,.art-viewer .art-size + i { display: none; }
@@ -201,22 +205,22 @@ html[data-theme="light"] .lightbox { --art-paper: #fdfdfd; --art-canvas: #f2f3f5
   .art-viewer .zoom-controls button { flex: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .art-viewer .lightbox-stage { animation: art-enter 210ms var(--ease-out); }
   .art-viewer .lightbox-top { animation: art-tools 190ms var(--ease-out); }
   .art-viewer .zoom-controls { animation: art-tools 190ms var(--ease-out); --offset: 6px; }
-  .art-viewer.is-closing .lightbox-stage { animation: art-exit 145ms ease-in forwards; }
-  @keyframes art-enter { from { scale: .985; } }
+  .art-viewer.is-closing .lightbox-top { animation: art-tools-out var(--duration-exit) var(--ease-exit) forwards; }
+  .art-viewer.is-closing .zoom-controls { animation: art-tools-out var(--duration-exit) var(--ease-exit) forwards; --offset: 6px; }
   @keyframes art-tools { from { opacity: 0; translate: 0 var(--offset,-6px); } }
-  @keyframes art-exit { to { scale: .985; } }
+  @keyframes art-tools-out { to { opacity: 0; translate: 0 var(--offset,-6px); } }
 }
 @media (prefers-reduced-motion: reduce) {
   .lightbox,.lightbox * { animation: none !important; transition: none !important; }
 }
+.art-viewer .lightbox-top .lightbox-actions > button[aria-pressed="true"] svg { animation: raven-pop-in 240ms var(--ease-spring); }
 .art-viewer .lightbox-stage.is-reading :is(.lightbox-image,.lightbox-placeholder) {
   width: 100%;
   height: auto;
   max-height: none;
-  transition: opacity 140ms ease;
+  transition: opacity var(--duration-fast) var(--ease-out);
 }
 .art-viewer .lightbox-stage.is-reading:not(.is-manipulating) { cursor: grab; }
 .art-viewer:focus { outline: none; }

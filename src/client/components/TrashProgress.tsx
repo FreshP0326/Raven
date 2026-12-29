@@ -1,6 +1,6 @@
 import { formatBytes } from "../format";
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Pause, Play, Square, X } from "lucide-react";
+import { ChevronUp, Pause, Play, Square, X } from "lucide-react";
 import type { TrashJobKind, TrashJobSnapshot } from "../../server/trash-job-manager";
 
 interface TrashProgressProps {
@@ -205,8 +205,9 @@ export function TrashProgress({
 
   return (
     <section className={`trash-progress-wrapper${toneClass ? ` ${toneClass}` : ""}`} aria-label="回收站任务进度">
-      {expanded && (
-        <div className="trash-progress-detail" id="trash-progress-detail">
+      <div className={`progress-drawer${expanded ? " is-open" : ""}`} inert={!expanded || undefined}>
+        <div className="progress-drawer-inner">
+          <div className="trash-progress-detail" id="trash-progress-detail">
           <div className="trash-progress-metrics">
             <div className="trash-progress-metric">
               <span>任务类型</span>
@@ -262,8 +263,9 @@ export function TrashProgress({
               错误详情：{job.error}
             </p>
           )}
+          </div>
         </div>
-      )}
+      </div>
       <div className="trash-progress-bar">
         {display.indeterminate ? (
           <progress className={toneClass} aria-label="回收站任务进度" />
@@ -293,7 +295,7 @@ export function TrashProgress({
           aria-expanded={expanded}
           aria-controls="trash-progress-detail"
         >
-          {expanded ? <ChevronDown size={13} /> : <ChevronUp size={13} />}详情
+          <ChevronUp size={13} className={`progress-chevron${expanded ? " is-open" : ""}`} aria-hidden="true" />详情
         </button>
         {terminal && (
           <button type="button" disabled={controlBusy} onClick={onDismiss} aria-label="关闭回收站任务进度">

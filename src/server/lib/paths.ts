@@ -1,8 +1,7 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { previewCapabilityFor } from "../media-types.js";
-export { mimeForExtension } from "../media-types.js";
 
 const darwinCaseSensitivityCache = new Map<number, boolean>();
 
@@ -41,6 +40,18 @@ export function isCaseInsensitivePathSync(targetPath: string, platform: NodeJS.P
   while (true) {
     const parent = dirname(probeDir);
     if (parent === probeDir) return true;
+    // A mount point name is looked up on the parent volume.
+    if (statSync(parent, { throwIfNoEntry: false })?.dev !== currentStat.dev) {
+      try {
+        const child = readdirSync(probeDir).find(name => flipFirstAsciiLetter(name));
+        if (!child) return false;
+        const original = statSync(join(probeDir, child));
+        const alternate = statSync(join(probeDir, flipFirstAsciiLetter(child)!));
+        return original.dev === alternate.dev && original.ino === alternate.ino;
+      } catch {
+        return false;
+      }
+    }
     const segment = probeDir.slice(parent.length).replace(/^[\\/]+/, "");
     const flipped = flipFirstAsciiLetter(segment);
     if (flipped) {

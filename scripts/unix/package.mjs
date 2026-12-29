@@ -9,7 +9,6 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { cp } from "node:fs/promises";
@@ -57,6 +56,8 @@ const scriptNames = [
   "raven-clipboard.mjs",
   "raven-open-original.mjs",
   "raven-desktop-links.mjs",
+  "raven-site-login.mjs",
+  "pixiv-gallery.py", "gallery_local.py",
   "raven-desktop.mjs",
   "raven-desktop-preload.cjs",
   "raven-service.mjs",
@@ -264,11 +265,6 @@ exec "$APP_DIR/raven-bin" "$@"
       const ravenWrapper = join(bundleDir, "Raven");
       writeFileSync(ravenWrapper, launcherScript, { encoding: "utf8", mode: 0o755 });
       chmodSync(ravenWrapper, 0o755);
-      const sandboxBin = join(bundleDir, "chrome-sandbox");
-      if (existsSync(sandboxBin)) {
-        const mode = statSync(sandboxBin).mode;
-        chmodSync(sandboxBin, mode);
-      }
       await sharp(svgBuffer).resize(256, 256).png().toFile(join(resourcesDir, "raven.png"));
       writeLinuxDesktopInstaller(bundleDir);
     }

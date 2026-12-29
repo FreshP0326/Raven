@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from "react";
 import * as I from "lucide-react";
 import type { CreatorDirectory, CreatorDetail } from "../../server/vault/index";
+import { useCreatorOrder } from "../creator-order";
 import { api } from "../api";
 import { creatorAction } from "../menu-actions";
 import { notifySyncActivityChanged } from "../sync-status";
@@ -45,6 +46,8 @@ export function CreatorRows({
   remove,
   edit,
 }: Props) {
+  const { order, change } = useCreatorOrder(profileId);
+  const pinned = order.pins.includes(id);
   const person = directory.creators.find((c) => c.id === id);
   const [detail, setDetail] = useState<CreatorDetail>();
   const [status, setStatus] = useState<Awaited<ReturnType<typeof request>>>();
@@ -200,6 +203,11 @@ export function CreatorRows({
         }
       >
         设置所属分组…
+      </Row>
+      <Row icon={pinned ? I.PinOff : I.Pin} run={() => change({
+        pins: pinned ? order.pins.filter(pin => pin !== id) : [...order.pins, id],
+      })}>
+        {pinned ? "取消置顶" : "置顶"}
       </Row>
       {topic ? (
         <>

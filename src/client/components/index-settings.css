@@ -36,6 +36,7 @@
 }
 .index-health summary strong { margin-right: auto; font-size: 14px; color: var(--text-primary); }
 .index-health summary span { font-size: 12px; margin-right: 6px; }
+.index-card details > summary > svg, .index-discover svg:last-child { transition: transform var(--duration-fast) var(--ease-out); }
 .index-card details[open] > summary > svg, .index-discover[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
 .index-health summary i, .index-chips i {
   display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent);

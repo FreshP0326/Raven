@@ -2,6 +2,7 @@ import { Range } from "./SettingControls";
 import { BookmarkPlus, Maximize, Pause, Play, Repeat, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
 import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { isEditableElement } from "../shortcuts";
+import { prefersReducedMotion } from "../motion";
 import {
   clampTime,
   findAdjacentBookmark,
@@ -12,7 +13,7 @@ import {
   VIDEO_FPS_PRESETS,
 } from "../timeline-bookmarks";
 import type { TimelineBookmark } from "../types";
-import { TimelineBookmarkStrip } from "./TimelineBookmarkBar";
+import { TimelineBookmarkStrip, TimelineMarkers } from "./TimelineBookmarkBar";
 
 interface VideoTimelinePlayerProps {
   itemId: string;
@@ -66,9 +67,18 @@ export const VideoTimelinePlayer = memo(function VideoTimelinePlayer({
   const [scrubbing, setScrubbing] = useState(false);
   const [hoverRatio, setHoverRatio] = useState<number | null>(null);
   const [creatingBookmark, setCreatingBookmark] = useState(false);
-  const [hoveredBookmark, setHoveredBookmark] = useState<TimelineBookmark | null>(null);
   const [videoError, setVideoError] = useState("");
+  const [hud, setHud] = useState<{ label: string; icon: "play" | "pause" | "step"; nonce: number } | null>(null);
+  const hudTimerRef = useRef<number | null>(null);
   const pendingStepTimeRef = useRef<number | null>(null);
+  const showHud = useCallback((label: string, icon: "play" | "pause" | "step") => {
+    setHud((prev) => ({ label, icon, nonce: (prev?.nonce ?? 0) + 1 }));
+    if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = window.setTimeout(() => {
+      hudTimerRef.current = null;
+      setHud(null);
+    }, 540);
+  }, []);
 
   useEffect(() => {
     setPlaying(false);
@@ -77,12 +87,12 @@ export const VideoTimelinePlayer = memo(function VideoTimelinePlayer({
     currentTimeRef.current = 0;
     durationRef.current = 0;
     setCreatingBookmark(false);
-    setHoveredBookmark(null);
     setVideoError("");
     pendingStepTimeRef.current = null;
     const el = videoRef.current;
     return () => {
       if (scrubRafRef.current) cancelAnimationFrame(scrubRafRef.current);
+      if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
       if (el) {
         el.pause();
         el.removeAttribute("src");
@@ -159,10 +169,12 @@ export const VideoTimelinePlayer = memo(function VideoTimelinePlayer({
     pendingStepTimeRef.current = null;
     if (video.paused) {
       void video.play().catch(() => undefined);
+      showHud("播放", "play");
     } else {
       video.pause();
+      showHud("暂停", "pause");
     }
-  }, []);
+  }, [showHud]);
 
   const stepFrame = useCallback((deltaFrames: number) => {
     const video = videoRef.current;
@@ -174,7 +186,8 @@ export const VideoTimelinePlayer = memo(function VideoTimelinePlayer({
     pendingStepTimeRef.current = next;
     video.currentTime = next;
     setCurrentTime(next);
-  }, [duration, fps]);
+    showHud(deltaFrames < 0 ? "-1 帧" : "+1 帧", "step");
+  }, [duration, fps, showHud]);
 
   const jumpBookmark = useCallback((direction: "prev" | "next") => {
     const target = findAdjacentBookmark(bookmarks, currentTimeRef.current, direction);
@@ -248,7 +261,7 @@ export const VideoTimelinePlayer = memo(function VideoTimelinePlayer({
           className="lightbox-video"
           src={src}
           poster={poster}
-          autoPlay
+          autoPlay={!prefersReducedMotion()}
           loop={loop}
           playsInline
           preload="metadata"
@@ -265,19 +278,29 @@ export const VideoTimelinePlayer = memo(function VideoTimelinePlayer({
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onEnded={() => setPlaying(false)}
-          onSeeked={() => { pendingStepTimeRef.current = null; }}
+          onSeeked={(event) => {
+            pendingStepTimeRef.current = null;
+            currentTimeRef.current = event.currentTarget.currentTime;
+          }}
           onTimeUpdate={(event) => {
+            currentTimeRef.current = event.currentTarget.currentTime;
             if (!playing) setCurrentTime(event.currentTarget.currentTime);
           }}
           onError={() => setVideoError("浏览器无法直接解码当前视频格式，请下载原文件播放")}
         />
         {videoError && <div className="video-player-error" role="alert">{videoError}</div>}
+        {hud && (
+          <div key={hud.nonce} className="media-feedback-hud" aria-hidden="true">
+            {hud.icon === "play" ? <Play size={16} /> : hud.icon === "pause" ? <Pause size={16} /> : null}
+            <span>{hud.label}</span>
+          </div>
+        )}
       </div>
 
       <div className="video-dock">
         <div
           ref={trackRef}
-          className="timeline-scrubber"
+          className={`timeline-scrubber${scrubbing ? " is-scrubbing" : ""}`}
           role="slider"
           aria-label="视频时间轴"
           aria-valuemin={0}
@@ -326,8 +349,8 @@ export const VideoTimelinePlayer = memo(function VideoTimelinePlayer({
         >
           <div className="timeline-track-bg">
             <div ref={fillRef} className="timeline-track-fill" style={{ width: "100%", transformOrigin: "left", transform: `scaleX(${progressPct / 100})` }} />
-            <div ref={thumbRef} className="timeline-track-thumb" style={{ left: `${progressPct}%` }} />
           </div>
+          <div ref={thumbRef} className="timeline-track-thumb" style={{ left: `${progressPct}%` }} />
 
           {hoverRatio !== null && duration > 0 && (
             <div
@@ -338,38 +361,7 @@ export const VideoTimelinePlayer = memo(function VideoTimelinePlayer({
             </div>
           )}
 
-          {duration > 0 && sortedBookmarks.map((bm) => {
-            const pct = Math.max(0, Math.min(100, (bm.timeSec / duration) * 100));
-            return (
-              <button
-                key={bm.id}
-                type="button"
-                className="timeline-marker-pin"
-                style={{ left: `${pct}%`, ["--pin-color" as string]: bm.color || "#6ee7b7" }}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  seekTo(bm.timeSec);
-                }}
-                onMouseEnter={() => setHoveredBookmark(bm)}
-                onMouseLeave={() => setHoveredBookmark((prev) => (prev?.id === bm.id ? null : prev))}
-                aria-label={`跳转到书签 ${formatTimecode(bm.timeSec, true)}`}
-              />
-            );
-          })}
-
-          {hoveredBookmark && duration > 0 && (
-            <div
-              className="timeline-marker-popover"
-              style={{ left: `${Math.max(8, Math.min(92, (hoveredBookmark.timeSec / duration) * 100))}%` }}
-            >
-              <strong>
-                {formatTimecode(hoveredBookmark.timeSec, true)}
-                {hoveredBookmark.frameIndex !== null ? ` · F${hoveredBookmark.frameIndex + 1}` : ""}
-              </strong>
-              <span>{hoveredBookmark.note || "（无批注）"}</span>
-            </div>
-          )}
+          <TimelineMarkers key={itemId} kind="video" bookmarks={sortedBookmarks} duration={duration} onSeek={bm => seekTo(bm.timeSec)} />
         </div>
 
         <div className="video-controls-row">

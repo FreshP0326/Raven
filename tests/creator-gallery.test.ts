@@ -40,6 +40,7 @@ import {
 } from "../src/server/subscription.js";
 import { clearSiteAccountsKeyCache, saveSiteAccount } from "../src/server/site-accounts.js";
 import { syncRateLimiter } from "../src/server/sync-rate-limiter.js";
+import { readFormatMetadata } from "../src/server/format-metadata.js";
 
 const tempDirs: string[] = [];
 async function makeTempDir() {
@@ -337,6 +338,133 @@ describe("creator gallery transport", () => {
       ),
     ).rejects.toThrow("与来源记录不一致");
     await expect(stat(badPath)).rejects.toThrow();
+  });
+
+  it("restarts an interrupted response and preserves animated PNGs", async () => {
+    const dir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dir);
+    const header = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489000000086163544c0000000200000000f38d9370", "hex");
+    const broken = new ReadableStream({
+      start(controller) { controller.enqueue(header.subarray(0, 10)); },
+      pull(controller) { controller.error(new Error("ECONNRESET")); },
+    });
+    const fetchMock = vi.fn(async () => new Response(new Uint8Array(header)))
+      .mockResolvedValueOnce(new Response(broken));
+    vi.stubGlobal("fetch", fetchMock);
+    const path = join(dir, "image");
+    const result = await galleryTransport.downloadDirect!(
+      { provider: "gelbooru", id: "1", md5: createHash("md5").update(header).digest("hex"),
+        rating: "g", tags: [], mediaUrl: "https://img4.gelbooru.com/images/1.png" },
+      path, AbortSignal.timeout(5000),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result?.ext).toBe("apng");
+    expect(await readFile(path)).toEqual(header);
+  });
+
+  it("recovers missing Gelbooru originals only by matching their hash, without forwarding the post referer", async () => {
+    const dir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dir);
+    const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#123" } }).png().toBuffer();
+    const md5 = createHash("md5").update(png).digest("hex");
+    const key = `${md5.slice(0, 2)}/${md5.slice(2, 4)}/${md5}.png`;
+    const mediaUrl = "https://img4.gelbooru.com/images/" + key;
+    let bytes = png;
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (String(url) === mediaUrl) return new Response(null, { status: 404 });
+      expect(String(url)).toBe("https://cdn.donmai.us/original/" + key);
+      expect(new Headers(init.headers).has("referer")).toBe(false);
+      return new Response(new Uint8Array(bytes));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const download = (name: string) => galleryTransport.downloadDirect!(
+      { provider: "gelbooru", id: "1", md5, rating: "g", tags: [], mediaUrl },
+      join(dir, name), AbortSignal.timeout(5000),
+    );
+    await expect(download("original")).resolves.toMatchObject({ md5, ext: "png" });
+    bytes = Buffer.concat([png, Buffer.from("changed")]);
+    await expect(download("different")).rejects.toThrow("与来源记录不一致");
+    await expect(stat(join(dir, "different"))).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("preserves uncompressed BMP originals and rejects missing row padding", async () => {
+    const dir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dir);
+    const bmp = Buffer.from("424d3e0000000000000036000000280000000100000002000000010018000000000008000000000000000000000000000000000000000000ff00ff000000", "hex");
+    const md5 = createHash("md5").update(bmp).digest("hex");
+    const post = { provider: "gelbooru" as const, id: "1", md5, rating: "g", tags: [], mediaUrl: "https://img4.gelbooru.com/images/test.bmp" };
+    const path = join(dir, "original");
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(new Uint8Array(bmp)))
+      .mockResolvedValueOnce(new Response(new Uint8Array(bmp.subarray(0, -1))));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(galleryTransport.downloadDirect!(post, path, AbortSignal.timeout(5000))).resolves.toMatchObject({ ext: "bmp", md5 });
+    expect(await readFile(path)).toEqual(bmp);
+    expect(await readFormatMetadata(path, "bmp")).toEqual({ width: 1, height: 2 });
+    await expect(galleryTransport.downloadDirect!({ ...post, md5: "" }, join(dir, "short"), AbortSignal.timeout(5000)))
+      .rejects.toThrow("不是支持的图片或视频");
+  });
+
+  it("verifies Gelbooru MP4 metadata before or after a large payload", async () => {
+    const dir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dir);
+    const md5 = "ab".repeat(16);
+    const mediaUrl = `https://img4.gelbooru.com/images/ab/ab/${md5}.mp4`;
+    const box = (name: string, data: Buffer) => {
+      const header = Buffer.alloc(8);
+      header.writeUInt32BE(data.length + 8);
+      header.write(name, 4);
+      return Buffer.concat([header, data]);
+    };
+    const ftyp = box("ftyp", Buffer.from("isom0000isomiso2avc1mp41"));
+    const free = box("free", Buffer.alloc(0));
+    const mdat = box("mdat", Buffer.alloc(1024 * 1024 + 1));
+    const moov = box("moov", Buffer.from("Lavf57.56.101"));
+    const legacy = Buffer.concat([ftyp, free, mdat, moov]);
+    const fast = Buffer.concat([ftyp, moov, free, mdat]);
+    const response = (data: Buffer) => new Response(new Uint8Array(data), { headers: { "content-length": String(data.length) } });
+    const fetchMock = vi.fn(async () => response(legacy));
+    vi.stubGlobal("fetch", fetchMock);
+    const download = (name: string) => galleryTransport.downloadDirect!(
+      { provider: "gelbooru", id: "1", md5, rating: "g", tags: [], mediaUrl },
+      join(dir, name), AbortSignal.timeout(5000),
+    );
+    await expect(download("legacy")).resolves.toMatchObject({ ext: "mp4", md5: createHash("md5").update(legacy).digest("hex") });
+    fetchMock.mockResolvedValueOnce(response(fast)).mockResolvedValueOnce(response(fast));
+    await expect(download("fast")).resolves.toMatchObject({ ext: "mp4" });
+    fetchMock.mockResolvedValueOnce(response(legacy.subarray(0, -1)));
+    await expect(download("short")).rejects.toThrow("与来源记录不一致");
+    fetchMock.mockResolvedValueOnce(response(legacy)).mockResolvedValueOnce(response(fast));
+    await expect(download("changed")).rejects.toThrow("与来源记录不一致");
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+  });
+
+  it("requires repeatable, complete Gelbooru WebM variants when the upload hash differs", async () => {
+    const dir = await makeTempDir();
+    vi.stubEnv("DATA_DIR", dir);
+    const md5 = "ab".repeat(16);
+    const mediaUrl = `https://img4.gelbooru.com//images/ab/ab/${md5}.webm`;
+    const post = { provider: "gelbooru", id: "1", md5, rating: "g", tags: [], mediaUrl } as const;
+    const webm = Buffer.concat([
+      Buffer.from("1a45dfa39f4286810142f7810142f2810442f381084282847765626d4287810442858102185380670100000000000005", "hex"),
+      Buffer.from("Lavf1"),
+    ]);
+    const response = (bytes: Buffer) => new Response(new Uint8Array(bytes), { headers: { "content-length": String(bytes.length) } });
+    const fetchMock = vi.fn(async () => response(webm));
+    vi.stubGlobal("fetch", fetchMock);
+    const download = (name: string) => galleryTransport.downloadDirect!(
+      { ...post, tags: [] }, join(dir, name), AbortSignal.timeout(5000),
+    );
+    await expect(download("ok")).resolves.toMatchObject({ ext: "webm", md5: createHash("md5").update(webm).digest("hex") });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const changed = Buffer.from(webm);
+    changed[changed.length - 1]++;
+    fetchMock.mockResolvedValueOnce(response(webm)).mockResolvedValueOnce(response(changed));
+    await expect(download("changed")).rejects.toThrow("与来源记录不一致");
+    await expect(stat(join(dir, "changed"))).rejects.toThrow();
+    fetchMock.mockResolvedValueOnce(response(webm.subarray(0, -1)));
+    await expect(download("short")).rejects.toThrow("与来源记录不一致");
+    expect(fetchMock).toHaveBeenCalledTimes(5);
   });
 
   it("fans out Danbooru global feed with safe maxId and tags.json post_count pre-filter", async () => {
@@ -660,13 +788,13 @@ describe("creator gallery transport", () => {
     expect(parseCreatorHomepageUrl("https://bsky.app/profile/Artist.bsky.social/posts")).toEqual({ provider: "bluesky", tag: "https://bsky.app/profile/artist.bsky.social", label: "@artist.bsky.social" });
     expect(parseCreatorHomepageUrl("https://space.bilibili.com/42/dynamic")).toEqual({ provider: "bilibili", tag: "https://space.bilibili.com/42", label: "Bilibili 42" });
 
-    expect(isUnsupportedSyncUrl("https://www.instagram.com/artist/")).toBe(true);
-    expect(isUnsupportedSyncUrl("https://www.pinterest.com/artist/")).toBe(true);
+    for (const site of ["instagram", "pinterest", "artstation", "behance"]) {
+      const url = "https://www." + site + (site === "behance" ? ".net" : ".com") + "/artist/";
+      expect(parseCreatorHomepageUrl(url)).toMatchObject({ provider: "gallery", gallerySite: site, tag: url });
+      expect(normalizeProviderSource("gallery", url)).toBe(url);
+    }
     expect(isUnsupportedSyncUrl("https://pin.it/abc123")).toBe(true);
-    expect(isUnsupportedSyncUrl("https://www.artstation.com/artist")).toBe(true);
-    expect(isUnsupportedSyncUrl("https://www.behance.net/artist")).toBe(true);
-
-    expect(() => normalizeProviderSource("gallery", "https://www.instagram.com/artist/")).toThrow("暂不支持");
+    expect(parseCreatorHomepageUrl("https://www.pinterest.com/pin/123")).toBeNull();
     expect(() => normalizeProviderSource("x", "https://x.com/alice/status/12345")).toThrow();
     expect(() => normalizeProviderSource("misskey", "https://127.0.0.1/@alice")).toThrow();
     expect(normalizeProviderSource("misskey", "https://custom.misskey.example/@alice")).toBe("https://custom.misskey.example/@alice");

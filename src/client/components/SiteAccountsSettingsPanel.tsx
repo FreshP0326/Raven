@@ -14,7 +14,10 @@ export interface SiteSummary {
   label: string;
   configured: boolean;
   maskedIdentity: string | null;
+  domain?: string;
+  revision?: number;
   hasWebSession?: boolean;
+  hasGalleryDl?: boolean;
   hasSyncCredential?: boolean;
   capabilities: {
     browse: CapabilityState;
@@ -149,8 +152,9 @@ function compactToolDisplayName(tool: FormatToolInfo): string {
 }
 
 export function SiteAccountsSettingsPanel({
-  onNavigateSection,
+  onNavigateSection, onSubscribe,
 }: {
+  onSubscribe?: () => void;
   onNavigateSection?: (section: SettingsSectionId) => void;
 } = {}) {
   const [data, setData] = useState<SiteAccountsResponse | null>(null);
@@ -230,8 +234,8 @@ export function SiteAccountsSettingsPanel({
       setData(next);
       setNotice(`${site.toUpperCase()} 凭据验证通过。`);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "站点凭据验证失败");
       await load();
+      setError(caught instanceof Error ? caught.message : "站点凭据验证失败");
     } finally {
       setBusyKey(null);
     }
@@ -278,7 +282,7 @@ export function SiteAccountsSettingsPanel({
       return [account, ...domains.map(instance => ({
         ...account, site: instance.id, label: `${account.label} · ${instance.domain}`,
         maskedIdentity: "实例", configured: false, lastVerifiedAt: null, lastError: null,
-        syncNote: "实例地址保存在此设备，凭据由平台统一管理。",
+        syncNote: "实例地址保存在此设备，令牌只用于绑定的域名。",
       }))];
     });
   }, [data, enabledSites, instances]);
@@ -362,16 +366,16 @@ export function SiteAccountsSettingsPanel({
 
                 <p className="site-card-note">
                   {site.syncNote}
-                  {site.lastVerifiedAt && isLegacy && site.site !== "x" && (site.site !== "pixiv" || site.hasWebSession) && ` · 上次验证 ${new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(site.lastVerifiedAt))}`}
+                  {site.lastVerifiedAt && isLegacy && ` · 上次验证 ${new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(site.lastVerifiedAt))}`}
                 </p>
                 {site.lastError && <p className="site-card-error" role="alert">最近校验失败：{site.lastError}</p>}
               </div>
 
               <div className="site-card-actions">
                 <button type="button" className="security-button" disabled={Boolean(busyKey)} onClick={() => { setMenuSite(null); setCatalog(site.site); }}>
-                  <BookOpen size={14} aria-hidden="true" />配置教程
+                  <BookOpen size={14} aria-hidden="true" />站点配置
                 </button>
-                {site.configured && isLegacy && site.site !== "x" && (site.site !== "pixiv" || site.hasWebSession) && (
+                {site.configured && isLegacy && (
                   <button
                     type="button"
                     className="security-button"
@@ -395,7 +399,7 @@ export function SiteAccountsSettingsPanel({
       })}
 
       {catalog !== null && data && (
-        <SiteCatalog initial={catalog} data={data} enabled={enabledSites} instances={instances}
+        <SiteCatalog onSubscribe={onSubscribe} initial={catalog} data={data} instances={instances}
           onAdd={addSite} onUpdate={setData} onClose={() => setCatalog(null)} />
       )}
 

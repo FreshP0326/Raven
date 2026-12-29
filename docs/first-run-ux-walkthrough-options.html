@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Raven 从零用户旅程走查方案</title>
+<style>
+:root{color-scheme:dark;background:#000;color:#fff;font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}*{box-sizing:border-box}body{max-width:1040px;margin:auto;padding:30px 22px 64px}h1,h2,h3{line-height:1.25}h1{font-size:clamp(27px,4vw,40px);margin:8px 0}h2{font-size:23px;margin:32px 0 10px;border-top:1px solid #444;padding-top:18px}h3{font-size:17px;margin:0 0 8px}p{margin:8px 0;color:#ddd}.eyebrow,.muted,small{color:#aaa}.lead{font-size:17px;max-width:760px}.meta{display:flex;gap:9px;flex-wrap:wrap;margin:18px 0}.tag{border:1px solid #555;padding:3px 8px;color:#ccc;font-size:12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px;margin:15px 0}.option{border:1px solid #555;padding:16px}.option header{display:flex;justify-content:space-between;gap:14px;align-items:start}.letter{font-size:28px;font-weight:750;color:#aaa}ol,ul{padding-left:21px}li{padding:4px 0;color:#ddd}.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:7px;margin:12px 0}.step{border-left:2px solid #777;background:#111;padding:10px}.step b{display:block}.step span{font-size:13px;color:#bbb}.callout{border-left:3px solid #aaa;padding:9px 12px;margin:12px 0;color:#ddd;background:#0c0c0c}.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;min-width:680px}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #444;padding:9px}th{color:#aaa;font-weight:600}.small{font-size:13px;color:#aaa}.check{color:#fff;font-family:ui-monospace,monospace}a{color:#9bd4ff}
+details{border-bottom:1px solid #333;padding:10px 0;color:#bbb}summary{color:#fff;cursor:pointer;font-weight:600}details[open] summary{margin-bottom:8px;color:#9bd4ff}h3{margin-top:22px}.option,.tag{border:0;padding:0}.grid{gap:24px}.eyebrow{display:none}</style>
+<main>
+<p class="eyebrow">体验走查设计 · Raven 1.0 RC</p><h1>从零走一遍用户会走的流程</h1>
+<p class="lead">找出第一次使用者在哪一步不确定、走错、等不到反馈，或担心素材与访问安全。按下方五轮执行，展开题目即可核对结果。</p>
+<div class="meta"><span class="tag">范围：首装到升级与恢复</span><span class="tag">环境：隔离的测试用户和测试图库</span><span class="tag">产出：按严重度排序的问题记录</span></div>
+
+<h2>实际走查时，只看任务题</h2>
+<p>准备一套「夏夜封面」素材。公开和私密各一个文件夹，放入蓝色横图、红色竖图、两张近似稿、同名不同图、重复副本、GIF、分镜 PDF、音频、视频和 PSD。记下原件数量、目标图和目录层级。另备一份带标签与备注的 Eagle 小库副本。每轮记录安装包版本和构建日期。</p>
+<p>先收起下方判据。每次只读一句题目，动手前说出第一反应。停顿 10 秒就记下正在犹豫什么，90 秒仍无进展再查帮助，标为「求助」。后台等待单独计时。若有第一次用的人，让他先做，你只旁观。以下时间是建议安排，不含下载和备份等待。</p>
+<h3>第一轮 · 首次成功与隔日回访，约 30 分钟</h3>
+<details><summary>01　我想把「夏夜」这批参考图收好，以后不用翻下载目录。</summary>从空白 Windows 用户和安装包开始。记录从启动到第一张图可预览的时间。核对目标库、层级和同名文件。遇到不需要的联网选项，观察能否放心继续。</details>
+<details><summary>02　我已经用过 Eagle，想立刻找到备注里写着「逆光」的那张图。</summary>另从干净环境开始，只放测试库副本。观察自动发现和手动定位，索引未完成时先搜索，完成后复查。能说清是否复制了原件、当前写入哪个库。</details>
+<details><summary>03　我先关掉软件。明天再来，想接着看昨天选的图。</summary>先关窗再打开，再从托盘彻底退出后重开。记录两次差异，核对会话、图库、标记和向导。另一次中途跳过向导，尝试找回未完成的配置。</details>
+<h3>第二轮 · 做完一次封面选稿，约 35 分钟</h3>
+<details><summary>04　补几张图进去，其中一张来自剪贴板，一张可能已经存过。</summary>分别用拖放、粘贴和文件选择。先预测落点，核对重复副本、不同内容的同名图和原件。混入无法读取的样本，查失败详情，只重试失败项并核对数量。</details>
+<details><summary>05　给三张候选稿分组，统一标「夏夜」，只给首选打五星、写一句理由。</summary>核对批量操作范围、移动与分类的区别、取消选择后的单项修改。改一次标签名，离开再回来查哪些图受影响。</details>
+<details><summary>06　忘了文件名，只记得它偏蓝、横向，而且我很喜欢。</summary>组合颜色、形状、评分或标签。故意加错一个条件再恢复，切目录后检查筛选是否残留。大库副本中滚动较远再看图返回，观察位置和选中项。</details>
+<details><summary>07　两版构图很像，放大比一下，标出要改的细节，找回误删的一版。</summary>尝试对比、局部标注和相似度清理。确认保留对象后仅将测试副本移入回收站，恢复后核对原件、标签和所在目录。若当前库不支持某项，记录用户能否发现限制。</details>
+<details><summary>08　对照分镜和配乐找一个画面，明天还要回到这个时间点。</summary>切换 GIF、PDF、PSD、音视频，尝试逐帧、定位和时间书签。补测字体与模型样本。区分原件损坏、预览不支持和工具缺失。检查缩放、快捷键、缩略图偏好重启后的表现。</details>
+<h3>第三轮 · 从发现作品到持续追更，约 30 分钟</h3>
+<details><summary>09　找一张可保存的在线参考图，断网后还想看，之后还要找到出处。</summary>用允许下载的样本，分别尝试在线搜索与链接采集。核对来源、入库位置、本地原件和重复提交。模拟断网后恢复，观察失败原因和重试入口。</details>
+<details><summary>10　从这张图追到作者，以后只收我感兴趣的更新。</summary>在测试 Vault 中建立画师、核对同名身份、资料图和多个来源，设同步策略。先在缺 gallery-dl 的环境看诊断，再在工具可用环境同步。离开任务页面，回来找进度、日志和通知。</details>
+<details><summary>11　这一批想收两张，第三张我还没决定。下次还能看到它吗？</summary>先让走查者预测取消勾选的结果，再看确认提示。仅在测试库确认永久跳过。另留一批完全不处理，重开后对照待审、已入库、永久跳过三种状态。再次同步检查重复、未读与已读，并试着停止追更。</details>
+<h3>第四轮 · 换设备和换身份，约 20 分钟</h3>
+<details><summary>12　我想在沙发上用手机翻图，出门前再关闭手机访问。</summary>在隔离可信局域网从默认仅本机开始。找连接信息、扫码、登录、滑动、缩放、打开侧栏、返回。切回仅本机后用手机重新请求验证。外网分支仅在已有隔离 HTTPS 测试环境演练，缺失时标未测。</details>
+<details><summary>13　给朋友看公开稿，私稿不能被看到。看完后我想收回权限。</summary>用独立浏览器分别扮演访客和带口令链接的收件人。检查可见文件夹、搜索范围和原图权限。试错口令、到期、撤销链接与撤销访客会话，分别刷新旧页和新开链接。核对管理员仍能正常访问。</details>
+<h3>第五轮 · 用久以后，约 30 分钟</h3>
+<details><summary>14　把旧库搬进新库，再回旧库找一张遗漏的图。</summary>从 Eagle 副本预检并独立复制到新 Vault。核对总数、标签、目录和样本原件。尝试跨库传送一项，切回旧库确认写入位置、原库完整性与分享状态。</details>
+<details><summary>15　素材盘换了盘符，我还能找到原来的库吗？</summary>在无写入时安全弹出测试盘，区分缓存可见与原件可用。重新关联时先选错误的库再选正确的库，核对身份、索引和搜索恢复。不要用新建空库代替修复。</details>
+<details><summary>16　昨天改错了一批标签。如果连原盘也坏了呢？</summary>测试 Vault 先做快照和异盘备份，再改标签。先演练快照回退，预测会丢失哪些后续修改。另让测试原盘离线，从独立备份重建到新目录。核对数量、目录、标签和可打开的原件。</details>
+<details><summary>17　升级后继续工作，卸载重装后还能用原来的口令吗？</summary>单独用旧版测试环境，备份后托盘退出、覆盖升级，核对路径、订阅和样本。卸载重装观察配置保留和口令预期。需要真正首装时还原干净系统快照。</details>
+<p>若也发布源码版，另用独立环境走一次配置、启动、桌面与浏览器复用、CLI 查看状态和退出，检查端口冲突提示。窄窗口、150% 缩放和纯键盘各复走一次最困难的任务，尤其检查确认按钮、焦点和长路径。</p>
+<p><b>收尾</b>　每题标记「独立完成 / 求助完成 / 失败 / 未测」，未测写明缺什么。每轮挑一个最想放弃的瞬间。数据损失或私稿泄露风险立即停止该分支，保留脱敏证据。问题按风险、阻断、绕路、轻微困惑排序，修复后用同一道题复走。</p><h2>三种走查组织方式</h2>
+<div class="grid">
+<section class="option"><header><h3>A · 按真实时间顺序走查</h3><span class="letter">A</span></header><p>像第一次拿到应用一样，从安装包或全新数据目录一路走到完成首个任务。最容易发现信息断层和前后术语不一致。</p><div class="flow"><div class="step"><b>安装 / 启动</b><span>入口与等待</span></div><div class="step"><b>设口令 / 登录</b><span>理解访问方式</span></div><div class="step"><b>选用途 / 连库</b><span>完成引导</span></div><div class="step"><b>浏览 / 导入</b><span>看到首个结果</span></div><div class="step"><b>回访 / 修复</b><span>恢复与掌控感</span></div></div><p class="small">建议作为首轮基线。适合发现“用户不知道下一步做什么”。</p></section>
+<section class="option"><header><h3>B · 按用户目标做任务</h3><span class="letter">B</span></header><p>给每条旅程一个明确目标，让走查者自行完成。记录是否成功、绕路、求助和操作后果，避免把产品菜单当成用户流程。</p><ul><li>我已有 Eagle 图库，想马上找到一张素材。</li><li>我没有图库，想新建图库并导入一批文件。</li><li>我想订阅一位画师并处理发现的作品。</li><li>我想在手机上查看，且不想意外暴露给公网。</li></ul><p class="small">适合功能已基本完成后比较任务难度。需要每个目标独立重置状态。</p></section>
+<section class="option"><header><h3>C · 按分支和失败恢复走查</h3><span class="letter">C</span></header><p>围绕会改变用户选择或数据状态的分支做覆盖。优先检查失败后能否理解原因、继续任务，并确认不会重复或误删。</p><ul><li>自动发现已有库、未发现库、错误路径和不可用磁盘。</li><li>创建 Vault 后服务重启，向导状态是否接续。</li><li>首次导入中断、部分失败、重试与重复文件。</li><li>口令错误、服务重启、网络断开、可选工具缺失。</li></ul><p class="small">适合第二轮。先保证主线完成，再测边界与恢复。</p></section>
+</div>
+
+<h2>推荐的首轮路线</h2>
+<p>采用 A 的顺序，覆盖两个互斥的素材库起点。完成一条主线后，从快照重置环境再走另一条。订阅、在线站点、远程访问和分享都作为独立扩展任务，不把它们塞进首次成功的必经路。</p>
+<div class="flow"><div class="step"><b>0 · 准备干净环境</b><span>新 Windows 用户或独立配置目录。准备可丢弃的 Eagle 测试库、空目录和少量样本文件。</span></div><div class="step"><b>1 · 安装并启动</b><span>记录入口是否清楚、首次等待、权限提示及启动失败时的恢复线索。</span></div><div class="step"><b>2 · 设置口令并登录</b><span>检查规则是否事前可见、错误是否指出下一步、是否容易误以为口令可找回。</span></div><div class="step"><b>3 · 选择用途</b><span>仅选“本地图库整理”。观察能否跳过不需要的能力，后续是否还能找到配置入口。</span></div><div class="step"><b>4 · 选择图库起点</b><span>路线一连接自动发现的 Eagle 库。路线二创建 Vault，观察重启后是否能回到正确进度。</span></div><div class="step"><b>5 · 首次浏览</b><span>找一张样本、打开预览、返回列表。空库则确认空状态明确给出导入入口。</span></div><div class="step"><b>6 · 首次导入 / 整理</b><span>导入少量图片和一个不支持预览的文件，观察进度、完成反馈、失败详情和重试。</span></div><div class="step"><b>7 · 二次使用</b><span>完全退出再启动。检查库、登录会话、导入结果和向导完成状态是否符合预期。</span></div></div>
+
+<h2>每一步都问这五个问题</h2>
+<div class="table-wrap"><table><thead><tr><th>观察点</th><th>记录什么</th><th>问题信号</th></tr></thead><tbody>
+<tr><td>目标与文案</td><td>走查者认为当前步骤要做什么，是否理解术语。</td><td>把“图库、素材库、索引、Vault”理解成不同对象，或不知道选项后果。</td></tr>
+<tr><td>状态与反馈</td><td>点击后页面、进度、后台状态何时变化，等待时是否可判断仍在工作。</td><td>无反馈、反馈与实际结果不一致，或重启看起来像故障。</td></tr>
+<tr><td>可逆性与安全感</td><td>是否知道操作会写入哪里，是否能取消、撤销或确认目标。</td><td>误以为只是连接却实际新建 / 切换，担心覆盖原库或暴露访问。</td></tr>
+<tr><td>下一步与退出</td><td>完成后是否知道下一步，跳过后能否稍后返回。</td><td>被可选配置挡住主任务，关闭窗口后不知道如何继续。</td></tr>
+<tr><td>恢复能力</td><td>失败文案能否说明原因与安全的下一步，重试是否保留已完成部分。</td><td>只能重做、无法定位错误，或重试可能重复写入。</td></tr>
+</tbody></table></div>
+
+<h2>分支覆盖清单</h2>
+<div class="table-wrap"><table><thead><tr><th>阶段</th><th>正常路径</th><th>至少一个边界路径</th><th>通过信号</th></tr></thead><tbody>
+<tr><td>启动 / 登录</td><td>首次设置口令，登录成功</td><td>错误口令；关服务后重开</td><td>错误可理解，重启后入口仍明确且状态可预期</td></tr>
+<tr><td>图库接入</td><td>自动发现并连接 Eagle 库</td><td>手动路径；路径不存在；库设备暂时离线</td><td>连接对象可辨认，失败不丢失已保存配置</td></tr>
+<tr><td>创建图库</td><td>创建新 Vault 并激活</td><td>创建后触发重启；中途取消或目录不可写</td><td>重启提示提前出现，回来后步骤和目标路径清楚</td></tr>
+<tr><td>首次浏览</td><td>浏览有内容的库并打开原件</td><td>空库；缩略图尚未完成；原盘断开</td><td>渐进状态明确，空状态能引导完成第一个任务</td></tr>
+<tr><td>导入</td><td>选择文件夹并等待完成</td><td>部分失败、重复文件、不支持预览格式</td><td>成功与失败分开呈现，失败项可理解并可安全重试</td></tr>
+<tr><td>可选能力</td><td>从配置中心打开一项待配置任务</td><td>无网络；可选工具缺失；访客 / 远程设置未启用</td><td>未配置不阻断本地使用，暴露面和前置条件有说明</td></tr>
+</tbody></table></div>
+
+<h2>记录格式与排序</h2><div class="callout"><span class="check">[编号] [环境 / 路线] [步骤]</span><br>用户目标：……<br>实际操作与原话：……<br>预期 / 实际结果：……<br>影响：阻断任务 / 可能误操作 / 额外绕路 / 轻微困惑<br>复现条件：……</div>
+<p>严重度按任务是否阻断、数据或访问安全影响、出现频率排序。先修阻断与高风险误操作，再修绕路和文案困惑。单次走查只记录观察，不边走边修，以免改变后续路径。</p>
+
+<h2>范围边界</h2><p>首轮只验证本机隔离环境。远程访问、公网、真实私人账号或真实素材库不应作为试验对象。远程与分享流程可在以后用可丢弃账号和独立样本另开任务。本设计基于仓库内安装说明、首次向导和配置中心实现，尚未实际运行应用，因此是测试方案，不是已验证的问题清单。</p>
+</main></html>
+

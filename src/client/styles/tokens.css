@@ -94,13 +94,16 @@
   --radius-xl: 12px;
 
   /* 动画时长 */
+  --duration-instant: 90ms;
   --duration-fast: 140ms;
   --duration-base: 200ms;
+  --duration-exit: 150ms;
   --duration-slow: 300ms;
 
   /* 缓动曲线 */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-spring: cubic-bezier(0.22, 1.15, 0.36, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 0.7, 0.2);
+  --ease-spring: cubic-bezier(0.22, 1.18, 0.36, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
 
   /* 滚动条：深色模式下低对比度半透明，默认隐藏，滚动或悬停时柔和显现 */

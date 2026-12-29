@@ -2,6 +2,7 @@ import type { CreatorAvatarRef } from "../../server/vault/index";
 import type { MediaAccess } from "../types";
 import { creatorSummary } from "./creator-summary";
 import { creatorAvatarKey, creatorAvatarUrl } from "../media";
+import { markImageLoaded, onFadeImageLoad } from "../motion";
 
 export function CreatorAvatar({ id, name, profileId, mediaAccess, avatar, tone }: {
   id: string;
@@ -17,6 +18,9 @@ export function CreatorAvatar({ id, name, profileId, mediaAccess, avatar, tone }
     {resolved && (
       <img
         key={creatorAvatarKey(resolved)}
+        ref={el => { if (el?.complete && el.naturalWidth > 0) markImageLoaded(el); }}
+        data-fade-img=""
+        onLoad={onFadeImageLoad}
         loading="lazy"
         alt=""
         src={creatorAvatarUrl(resolved, mediaAccess)}

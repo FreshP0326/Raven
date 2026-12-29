@@ -34,6 +34,7 @@ function sanitizeFrameIndex(value: unknown): number | null | undefined {
 }
 
 function clampUnit(value: unknown): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return null;
   const num = Number(value);
   if (!Number.isFinite(num)) return null;
   return Math.max(0, Math.min(1, num));

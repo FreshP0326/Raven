@@ -10,7 +10,8 @@
   font: 13px/1.5 var(--font-sans);
   box-shadow: var(--shadow-pop);
 }
-.share-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.share-dialog[open] { animation: dialog-in var(--duration-base) var(--ease-out) both; }
+.share-dialog::backdrop { background: rgb(0 0 0 / 55%); animation: scrim-in var(--duration-fast) var(--ease-out) both; }
 .share-dialog :is(header,footer,.share-object,.share-pass,.share-buttons,.share-receipt),
 .share-dialog fieldset > * { display:flex; align-items:center; gap:8px; }
 .share-dialog header { height:48px; font-size:15px; justify-content:space-between; border-bottom:1px solid var(--line); }

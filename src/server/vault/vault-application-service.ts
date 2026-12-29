@@ -1,11 +1,9 @@
+import { readCreatorAvatarBlobFromDb as readCreatorAvatarBlob, resolveCreatorAvatarFromDb as resolveCreatorAvatar } from "./internal/creators.js";
 import { appendScan, appendScanBatch, readScan, type ScanState } from "./internal/creator-scan.js";
 import { resolveMediaAccess } from "./internal/media-access.js";
 import {
-  readCreatorAvatarBlob,
-  readCreatorAvatarBlobBytes,
   creatorAvatarTarget,
   creatorIdsForAvatarBackfill,
-  resolveCreatorAvatar,
   saveCreatorAvatarLinks,
   saveCreatorAvatarLinksBatch,
   saveCreatorAvatarResult,
@@ -13,7 +11,7 @@ import {
 } from "./internal/creator-avatars.js";
 import type { AvatarSite, CreatorAvatarRef } from "../avatar-sites.js";
 import { decideReview, decideReviewBatch, reviewInbox } from "./internal/creator-review.js";
-import { saveSubscription, syncPolicy, syncSettings, updateSyncSettings } from "./internal/sync-settings.js";
+import { addHomepage, saveCreatorSync, saveSubscription, syncPolicy, syncSettings, updateSyncSettings } from "./internal/sync-settings.js";
 import {
   maintenanceView,
   maintain,
@@ -24,11 +22,10 @@ import {
   type Finding,
 } from "./internal/creator-maintenance.js";
 import { decideCandidate, inspectCreators, saveCandidates, type Candidate } from "./internal/creator-discovery.js";
-import { changeTask, effectiveSyncProvider, enqueue, finishTask, invalidateQueuedSyncProviders, takeTask, taskActivity, taskList, type CreatorTask, type LiveSync } from "./internal/creator-tasks.js";
+import { changeTask, effectiveSyncProvider, enqueue, finishTask, invalidateQueuedSyncProviders, takeTask, taskList, type CreatorTask, type LiveSync } from "./internal/creator-tasks.js";
 import {
   checkpointSync,
   completeZeroUpdateBatch,
-  findKnownSyncItems,
   readFeedPrefetchCandidates,
   readKnownPixivArtworkIds,
   reuseSyncItem,
@@ -53,9 +50,8 @@ import Database from "better-sqlite3";
 import sharp from "sharp";
 import { MissingFormatTool } from "../format-tools.js";
 import { readFormatMetadata } from "../format-metadata.js";
-import { mimeForExtension } from "../lib/paths.js";
 import { PreviewWorker, previewLimits } from "../design-preview.js";
-import { IMAGE_EXTENSIONS, previewCapabilityFor, workerPluginFor, type PreviewRenderer } from "../media-types.js";
+import { IMAGE_EXTENSIONS, mimeForExtension, previewCapabilityFor, workerPluginFor, type PreviewRenderer } from "../media-types.js";
 import type { StoredRegionAnnotation, SimilarityCachedPhash, SimilaritySourceItem } from "../types.js";
 
 // Disable libvips operation cache so Windows does not retain open file handles on Vault objects/thumbs
@@ -357,7 +353,7 @@ export async function probeVaultMetadata(vaultPath: string): Promise<VaultProbeM
       };
     }
     const probe = JSON.parse(readFileSync(probePath, "utf8")) as { format?: unknown };
-    if (probe.format !== "vault-v1") {
+    if (probe?.format !== "vault-v1") {
       return {
         valid: false,
         canonicalPath: canonicalRoot,
@@ -383,13 +379,13 @@ export async function probeVaultMetadata(vaultPath: string): Promise<VaultProbeM
         (db.prepare("SELECT value FROM meta WHERE key = ?").get(k) as { value: string } | undefined)?.value ?? null;
       const vaultId = get("vault_id");
       const vaultEpoch = Number(get("vault_epoch") ?? "1");
-      if (!vaultId) {
+      if (!vaultId || !Number.isSafeInteger(vaultEpoch) || vaultEpoch < 1) {
         return {
           valid: false,
           canonicalPath: canonicalRoot,
           vaultId: null,
           vaultEpoch: 0,
-          error: "library.db 缺少 vault_id 元数据",
+          error: !vaultId ? "library.db 缺少 vault_id 元数据" : "library.db vault_epoch 无效",
         };
       }
       return { valid: true, canonicalPath: canonicalRoot, vaultId, vaultEpoch, error: null };
@@ -425,41 +421,45 @@ export async function createVaultDirectory(
   // Acquire exclusive OS VaultOwnerLock BEFORE checking/creating vault.json or library.db (zero TOCTOU!)
   const lock = await VaultOwnerLock.acquire(canonicalRoot);
   try {
-    const hasExistingVault =
-      existsSync(join(canonicalRoot, "vault.json")) || existsSync(join(canonicalRoot, "library.db"));
-    if (hasExistingVault) {
-      if (!opts?.allowExistingIfUnmounted) {
-        throw new VaultValidationError(
-          `Target directory already contains an existing Vault (${canonicalRoot}); use 'Add Existing Library' instead`,
-        );
-      }
-      const probe = await probeVaultMetadata(canonicalRoot);
-      if (!probe.valid || !probe.vaultId) {
-        throw new VaultValidationError(probe.error ?? "Existing Vault directory is invalid");
-      }
-      return { canonicalVaultRoot: canonicalRoot, vaultId: probe.vaultId };
-    }
-
-    await mkdir(join(canonicalRoot, "objects"), { recursive: true });
-    await mkdir(join(canonicalRoot, "staging", "quarantine"), { recursive: true });
-    await mkdir(join(canonicalRoot, "derived", "thumbs"), { recursive: true });
-    await mkdir(join(canonicalRoot, "derived", "cache"), { recursive: true });
-    await mkdir(join(canonicalRoot, "tmp"), { recursive: true });
-    await mkdir(join(canonicalRoot, "exports"), { recursive: true });
-
-    await durableWriteFile(join(canonicalRoot, "vault.json"), JSON.stringify({ format: "vault-v1" }, null, 2));
-
-    const dbPath = join(canonicalRoot, "library.db");
-    const db = new Database(dbPath);
-    try {
-      const info = initLibrarySchema(db);
-      db.pragma("wal_checkpoint(TRUNCATE)");
-      return { canonicalVaultRoot: canonicalRoot, vaultId: info.vaultId };
-    } finally {
-      db.close();
-    }
+    return await initializeLockedVault(canonicalRoot, opts);
   } finally {
     lock.release();
+  }
+}
+
+async function initializeLockedVault(canonicalRoot: string, opts?: { allowExistingIfUnmounted?: boolean }) {
+  const hasExistingVault =
+    existsSync(join(canonicalRoot, "vault.json")) || existsSync(join(canonicalRoot, "library.db"));
+  if (hasExistingVault) {
+    if (!opts?.allowExistingIfUnmounted) {
+      throw new VaultValidationError(
+        `Target directory already contains an existing Vault (${canonicalRoot}); use 'Add Existing Library' instead`,
+      );
+    }
+    const probe = await probeVaultMetadata(canonicalRoot);
+    if (!probe.valid || !probe.vaultId) {
+      throw new VaultValidationError(probe.error ?? "Existing Vault directory is invalid");
+    }
+    return { canonicalVaultRoot: canonicalRoot, vaultId: probe.vaultId };
+  }
+
+  await mkdir(join(canonicalRoot, "objects"), { recursive: true });
+  await mkdir(join(canonicalRoot, "staging", "quarantine"), { recursive: true });
+  await mkdir(join(canonicalRoot, "derived", "thumbs"), { recursive: true });
+  await mkdir(join(canonicalRoot, "derived", "cache"), { recursive: true });
+  await mkdir(join(canonicalRoot, "tmp"), { recursive: true });
+  await mkdir(join(canonicalRoot, "exports"), { recursive: true });
+
+  await durableWriteFile(join(canonicalRoot, "vault.json"), JSON.stringify({ format: "vault-v1" }, null, 2));
+
+  const dbPath = join(canonicalRoot, "library.db");
+  const db = new Database(dbPath);
+  try {
+    const info = initLibrarySchema(db);
+    db.pragma("wal_checkpoint(TRUNCATE)");
+    return { canonicalVaultRoot: canonicalRoot, vaultId: info.vaultId };
+  } finally {
+    db.close();
   }
 }
 
@@ -492,7 +492,7 @@ export class VaultApplicationService {
   private vaultEpoch = 0;
   private committedColorRev = 0;
   private contentRevision = "0";
-  private readonly thumbnailAssets = new Map<string, VaultAssetSummary>();
+  private readonly thumbnailAssets = new Map<string, Pick<VaultAssetSummary, "uid" | "ext" | "name" | "content_hash" | "size">>();
   private static readonly THUMBNAIL_ASSETS_MAX = 4096;
   private readonly avatarBlobCache = new Map<string, { mime: string; width: number; height: number; bytes: Buffer }>();
   private static readonly AVATAR_BLOB_CACHE_MAX = 512;
@@ -618,19 +618,17 @@ export class VaultApplicationService {
       if (existsSync(join(canonicalRoot, "metadata.json"))) {
         throw new VaultValidationError("Refusing to mount mixed Eagle/Vault directory (metadata.json present)");
       }
-      const probePath = join(canonicalRoot, "vault.json");
-      if (!existsSync(probePath)) {
-        await createVaultDirectory(canonicalRoot);
-      } else {
-        const probe = JSON.parse(readFileSync(probePath, "utf8")) as { format?: unknown };
-        if (probe.format !== "vault-v1") {
-          throw new VaultValidationError(`Unsupported vault.json format: ${String(probe.format)}`);
-        }
-      }
-
-      // ① OS exclusive lock
       this.ownerLock = await VaultOwnerLock.acquire(canonicalRoot);
       this.canonicalVaultRoot = canonicalRoot;
+      const probePath = join(canonicalRoot, "vault.json");
+      if (!existsSync(probePath)) {
+        await initializeLockedVault(canonicalRoot);
+      } else {
+        const probe = JSON.parse(readFileSync(probePath, "utf8")) as { format?: unknown } | null;
+        if (probe?.format !== "vault-v1") {
+          throw new VaultValidationError(`Unsupported vault.json format: ${String(probe?.format)}`);
+        }
+      }
 
       this.options.onMountStage?.("vault-lock");
       // ② Restore Journal disk-fact reconciliation FIRST
@@ -648,7 +646,6 @@ export class VaultApplicationService {
       }
 
       this.options.onMountStage?.("vault-recovery");
-      // Create S1 foundation instances
       this.leases = new ObjectLeaseManager();
       this.registry = new DbConnectionRegistry();
 
@@ -842,7 +839,7 @@ export class VaultApplicationService {
     return read(db);
   }
 
-  private setThumbnailAsset(asset: VaultAssetSummary): void {
+  private setThumbnailAsset(asset: Pick<VaultAssetSummary, "uid" | "ext" | "name" | "content_hash" | "size">): void {
     this.thumbnailAssets.delete(asset.uid);
     if (this.thumbnailAssets.size >= VaultApplicationService.THUMBNAIL_ASSETS_MAX) {
       const oldest = this.thumbnailAssets.keys().next().value;
@@ -932,13 +929,15 @@ export class VaultApplicationService {
         this.protection.close();
         this.protection = null;
       }
-      if (this.ownerLock) {
-        this.ownerLock.release();
-        this.ownerLock = null;
-      }
-      this.resetReadCaches();
     } catch {
-      // best effort cleanup on failed mount
+      // Failed mounts may have already closed some resources.
+    } finally {
+      try {
+        this.ownerLock?.release();
+      } finally {
+        this.ownerLock = null;
+        this.resetReadCaches();
+      }
     }
   }
 
@@ -1006,7 +1005,6 @@ export class VaultApplicationService {
     return this.mount(vaultPath);
   }
 
-  // ---- Read Operations (all via VaultReadPool) ----
 
   async readTextNote(uid: string) {
     const asset = await this.getAssetDetail(uid);
@@ -1045,11 +1043,12 @@ export class VaultApplicationService {
           .all() as { id: number; hash: string }[],
       { priority: "P2", label: "find-notes" },
     );
+    let readFailed = false;
     for (let offset = 0; offset < rows.length; offset += 8) {
       const batch = await Promise.all(
         rows.slice(offset, offset + 8).map(async (row) => ({
           ...row,
-          note: await readNote(objectAbsolutePath(root, row.hash)).catch(() => null),
+          note: await readNote(objectAbsolutePath(root, row.hash)).catch(() => { readFailed = true; return null; }),
         })),
       );
       await writer.execute(
@@ -1062,12 +1061,16 @@ export class VaultApplicationService {
         { priority: "P2", label: "index-notes" },
       );
     }
-    this.indexedNotesRevision = revision;
+    if (!readFailed && writer === this.writer) this.indexedNotesRevision = revision;
   }
 
-  creatorDetail(creatorId: string) {
+  async creatorDetail(creatorId: string) {
     this.assertRunning();
-    return this.readPool!.creatorDetail(creatorId);
+    const pool = this.readPool!;
+    const revision = this.contentRevision;
+    const { detail, cover } = await pool.creatorDetail(creatorId);
+    if (cover && pool === this.readPool && revision === this.contentRevision) this.setThumbnailAsset(cover);
+    return detail;
   }
 
   private scheduleCreatorUsageBackfill(): void {
@@ -1138,13 +1141,20 @@ export class VaultApplicationService {
     return this.readPool!.creatorPreviews(unique);
   }
 
+  async creatorSortStats() {
+    this.assertRunning();
+    return this.readPool!.creatorSortStats();
+  }
+
   async listCreatorsSummary(): Promise<ReturnType<typeof listCreatorsSummaryFromDb>> {
     this.assertRunning();
     const key = `${this.contentRevision}:${this.creatorsCacheVersion}`;
     if (this.creatorsCache?.key === key) return this.creatorsCache.data;
     if (this.creatorsSummaryCache?.key === key) return this.creatorsSummaryCache.data;
-    const data = await this.readMetadata((db) => listCreatorsSummaryFromDb(db));
-    if (!this.writer!.isCreatorUsageReady()) {
+    const pool = this.readPool!;
+    const data = await pool.listCreatorsSummary();
+    if (pool !== this.readPool) return data;
+    if (!data.countsReady) {
       this.scheduleCreatorUsageBackfill();
     }
     if (`${this.contentRevision}:${this.creatorsCacheVersion}` === key) {
@@ -1190,7 +1200,9 @@ export class VaultApplicationService {
       this.avatarBlobCache.set(hash, cached);
       return cached;
     }
-    const blob = await this.readMetadataQuick((db) => readCreatorAvatarBlobBytes(db, hash));
+    const pool = this.readPool!;
+    const blob = await pool.readCreatorAvatarBlobBytes(hash);
+    if (pool !== this.readPool) return null;
     if (!blob) return null;
     if (this.avatarBlobCache.size >= VaultApplicationService.AVATAR_BLOB_CACHE_MAX) {
       const oldest = this.avatarBlobCache.keys().next().value;
@@ -1203,6 +1215,35 @@ export class VaultApplicationService {
   creatorAvatarTarget(creatorId: string) {
     this.assertRunning();
     return this.readMetadata((db) => creatorAvatarTarget(db, creatorId));
+  }
+
+  publicationCandidates(after: number, through?: number) {
+    return this.readMetadata(db => {
+      const end = through ?? Number(db.prepare("SELECT max(rowid_pk) FROM assets").pluck().get());
+      const rows = db.prepare(`SELECT a.rowid_pk AS id, a.uid, a.source_url AS url,
+        (SELECT group_concat(s.source_key) FROM creator_sync_items s WHERE s.asset_id=a.rowid_pk) AS keys,
+        (SELECT cs.tag FROM asset_creators ac JOIN creator_sources cs ON cs.creator_id=ac.creator_id
+          WHERE ac.asset_id=a.rowid_pk AND cs.provider='pixiv' LIMIT 1) AS artist,
+        (SELECT cs.tag FROM asset_creators ac JOIN creator_extra_sources cs ON cs.creator_id=ac.creator_id
+          WHERE ac.asset_id=a.rowid_pk AND cs.provider='pixiv' LIMIT 1) AS extraArtist
+        FROM assets a WHERE a.is_deleted=0 AND a.published_at IS NULL
+          AND a.rowid_pk>? AND a.rowid_pk<=? ORDER BY a.rowid_pk LIMIT 512`).all(after, end) as {
+          id: number; uid: string; url: string; keys: string | null; artist: string | null; extraArtist: string | null;
+        }[];
+      return { rows, end };
+    });
+  }
+
+  savePublicationDates(updates: { uid: string; url: string; time: number }[]) {
+    this.assertRunning();
+    return this.writer!.execute(db => {
+      const write = db.prepare(`UPDATE assets SET published_at=@time
+        WHERE uid=@uid AND source_url=@url AND published_at IS NULL AND is_deleted=0`);
+      let changed = 0;
+      for (const update of updates) changed += write.run(update).changes;
+      if (changed) this.bumpMetaCounter(db, "content_revision");
+      return changed;
+    }, { priority: "P2", label: "publication-backfill" });
   }
 
   creatorIdsForAvatarBackfill(force: boolean) {
@@ -1322,14 +1363,16 @@ export class VaultApplicationService {
       (db) => {
         const id = action.action === "reviewWorks" || action.action === "reviewSource" ? decideReview(db, action)
           : action.action === "selectAvatar" ? selectCreatorAvatar(db, String(action.id ?? ""), action)
+          : action.action === "addHomepage" ? addHomepage(db, action)
+          : action.action === "saveSync" ? saveCreatorSync(db, action)
           : action.action === "subscription" ? saveSubscription(db, action.id, action.policy)
           : action.action === "candidate" ? decideCandidate(db, action) : mutateCreator(db, action);
-        if ((action.action==="schedule" && action.hours===0) || (action.action==="update" && action.subscribed===false)) {
+        if (((action.action==="schedule" || action.action==="saveSync") && action.hours===0) || (action.action==="update" && action.subscribed===false)) {
           const task = db.prepare(`SELECT id FROM creator_tasks WHERE kind='sync' AND target=? AND state IN ('queued','running','paused')
             AND json_extract(options,'$.scheduled')=1`).pluck().get(id);
           if (typeof task==="number") changeTask(db,task,"cancel");
         }
-        if (action.action === "setSource" || action.action === "subscription" || action.action === "reviewSource") {
+        if (action.action === "saveSync" || action.action === "setSource" || action.action === "subscription" || action.action === "reviewSource") {
           invalidateQueuedSyncProviders(db, typeof id === "string" ? id : undefined);
         }
         this.bumpMetaCounter(db, "content_revision");
@@ -1441,8 +1484,7 @@ export class VaultApplicationService {
 
   creatorActivity(since: number, live?: LiveSync) {
     this.assertRunning();
-    return this.readMetadata(
-      (db) => taskActivity(db, since, live));
+    return this.readPool!.creatorActivity(since, live);
   }
 
   creatorDiagnostics() {
@@ -1630,7 +1672,7 @@ export class VaultApplicationService {
         if (!rows.length) return 0;
         const batch = randomUUID();
         const insert = db.prepare("INSERT INTO creator_tasks(kind,target,title,options,updated) VALUES ('sync',?,?,?,?)");
-        const retry = db.prepare("UPDATE creator_tasks SET state='queued',detail='',updated=?,options=json_patch(json_remove(options,'$.added','$.scope'),?) WHERE id=?");
+        const retry = db.prepare("UPDATE creator_tasks SET state='queued',detail='',updated=?,options=json_patch(json_remove(options,'$.added','$.scope','$.provider'),?) WHERE id=?");
         const bind = db.prepare("UPDATE creator_sync_jobs SET plan=json_set(plan,'$.taskId',?) WHERE creator_id=?");
         const advance = db.prepare("UPDATE creator_schedule SET due=?+hours*3600000 WHERE creator_id=?");
         for (const [i,row] of rows.entries()) {
@@ -1809,11 +1851,9 @@ export class VaultApplicationService {
 
   async indexCreatorOriginals(id: string, signal: AbortSignal) {
     this.assertRunning();
-    const pending = await this.readMetadata(db => db.prepare(`SELECT a.uid,a.rowid_pk id,a.blob_id blob,b.content_hash hash
-      FROM asset_creators ac JOIN assets a ON ac.asset_id=a.rowid_pk JOIN blobs b ON b.id=a.blob_id
-      LEFT JOIN creator_image_signatures s ON s.asset_id=a.rowid_pk AND s.blob_id=a.blob_id
-      WHERE ac.creator_id=? AND a.is_deleted=0 AND a.media_type='image' AND s.asset_id IS NULL
-        AND a.size<=268435456`).all(id) as {uid:string;id:number;blob:number;hash:string}[]);
+    signal.throwIfAborted();
+    const pending = await this.readPool!.pendingCreatorOriginals(id);
+    signal.throwIfAborted();
     if (pending.length === 0) return;
 
     const FLUSH_SIZE = 50;
@@ -1825,6 +1865,7 @@ export class VaultApplicationService {
       if (buffer.length === 0) return;
       const batch = buffer.splice(0, buffer.length);
       flushChain = flushChain.then(async () => {
+        if (workerError) return;
         this.assertRunning();
         await this.writer!.execute((db) => {
           const check = db.prepare("SELECT 1 FROM assets WHERE rowid_pk=? AND blob_id=? AND is_deleted=0");
@@ -1834,7 +1875,7 @@ export class VaultApplicationService {
             }
           }
         }, { priority: "P2", estimatedItems: batch.length, label: "creator-index-original-batch" });
-      });
+      }).catch((error: unknown) => { workerError ??= error; });
     };
 
     let cursor = 0;
@@ -1849,6 +1890,8 @@ export class VaultApplicationService {
             break;
           }
           const row = pending[cursor++];
+          await this.yieldToCreatorBrowsing(signal);
+          if (workerError || signal.aborted) { workerError ??= signal.reason; break; }
           const source = await this.openMediaStream({ assetUid: row.uid, role: "admin", kind: "original" }).catch(() => null);
           if (!source) continue;
           try {
@@ -1871,8 +1914,7 @@ export class VaultApplicationService {
 
   findKnownCreatorSyncItems(creatorId: string, keys: readonly string[], md5s: readonly string[], full = false) {
     this.assertRunning();
-    return this.readMetadata(
-      (db) => findKnownSyncItems(db, creatorId, keys, md5s, full));
+    return this.readPool!.findKnownSyncItems(creatorId, keys, md5s, full);
   }
 
   async findCreatorPerceptualMatch(
@@ -1972,6 +2014,19 @@ export class VaultApplicationService {
     });
   }
 
+  private browseUntil = 0;
+
+  // Let a burst of creator navigation finish before launching more disk-heavy work.
+  prioritizeCreatorBrowsing() {
+    this.browseUntil = performance.now() + 3000;
+  }
+
+  async yieldToCreatorBrowsing(signal?: AbortSignal) {
+    while (this.lifecycleState === "RUNNING" && !signal?.aborted && performance.now() < this.browseUntil) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(250, this.browseUntil - performance.now())));
+    }
+  }
+
   async searchAssets(query: VaultSearchQuery): Promise<VaultPage<VaultAssetSummary>> {
     this.assertRunning();
     const revision = this.contentRevision;
@@ -2050,29 +2105,39 @@ export class VaultApplicationService {
     return this.readPool!.refreshIndex();
   }
 
-  private folderRead?: { revision: string; result: Promise<Array<Record<string, unknown>>> };
+  private readonly folderReads = new Map<"full" | "structure", {
+    revision: string;
+    result: Promise<Array<Record<string, unknown>>>;
+  }>();
 
   getTreeRevision() {
     return `${this.writer!.getFolderRevision()}:${this.contentRevision}`;
   }
 
-  async getFolderTree(): Promise<Array<Record<string, unknown>>> {
+  async getFolderTree(mode: "full" | "structure" = "full"): Promise<Array<Record<string, unknown>>> {
     this.assertRunning();
     const revision = this.getTreeRevision();
-    if (this.folderRead?.revision === revision) return this.folderRead.result;
-    const result = this.readPool!.getFolderTree();
-    this.folderRead = { revision, result };
+    const cached = this.folderReads.get(mode);
+    if (cached?.revision === revision) return cached.result;
+    const result = this.readPool!.getFolderTree(mode);
+    this.folderReads.set(mode, { revision, result });
     try {
       return await result;
     } catch (error) {
-      if (this.folderRead?.result === result) this.folderRead = undefined;
+      if (this.folderReads.get(mode)?.result === result) this.folderReads.delete(mode);
       throw error;
     }
   }
 
+  getFolderCovers(ids: string[], root: string | null) {
+    this.assertRunning();
+    return this.readPool!.getFolderCovers(ids, root);
+  }
+
   private resetReadCaches(): void {
+    this.indexedNotesRevision = undefined;
     this.designWorker.close();
-    this.folderRead = undefined;
+    this.folderReads.clear();
     this.statsLoadingPromise = null;
     this.tagsCache = null;
     this.tagsLoadingPromise = null;
@@ -2154,6 +2219,11 @@ export class VaultApplicationService {
     }
   }
 
+  countTaggedItems() {
+    this.assertRunning();
+    return this.readPool!.countTaggedItems();
+  }
+
   async listTags(): Promise<Array<{ id: number; name: string; count: number }>> {
     this.assertRunning();
     const rev = this.contentRevision;
@@ -2199,7 +2269,10 @@ export class VaultApplicationService {
   }
 
   checkMediaAccess(req: Parameters<typeof resolveMediaAccess>[1]) {
-    return this.readMetadataQuick(db => resolveMediaAccess(db, req));
+    this.assertRunning();
+    // Unscoped lookups use the indexed metadata connection. Recursive scope checks stay off the main thread.
+    if (!req.rootFolderUid && !req.shareTokenHash) return this.readMetadataQuick(db => resolveMediaAccess(db, req));
+    return this.readPool!.resolveMediaAccess(req);
   }
 
   async listShares(): Promise<Array<Record<string, unknown>>> {
@@ -2489,7 +2562,7 @@ export class VaultApplicationService {
           destinationPath,
           thumbnailPath: null,
           temporaryPath: `${destinationPath}.${randomUUID()}.tmp`,
-          maxSize: renderer === "video-frame" ? 480 : 1600,
+          maxSize: 1600,
           ...previewLimits(renderer),
         });
       })
@@ -2620,7 +2693,7 @@ export class VaultApplicationService {
   ): Promise<LeasedMediaStream | { notModified: true; etag: string }> {
     this.assertRunning();
     const cached =
-      req.kind === "thumb" && req.role === "admin" && !req.shareTokenHash && !req.rootFolderUid
+      (req.kind === "thumb" || req.kind === "preview") && req.role === "admin" && !req.shareTokenHash && !req.rootFolderUid
         ? this.thumbnailAssets.get(req.assetUid)
         : undefined;
     if (cached) {
@@ -2696,10 +2769,7 @@ export class VaultApplicationService {
         let ready = Boolean(file);
         let imageSource = origPath;
         if (!ready && renderer) {
-          imageSource =
-            renderer === "video-frame"
-              ? derivedPath
-              : join(this.canonicalVaultRoot!, "derived", "cache", b1, b2, `${contentHash}_v1_1600.webp`);
+          imageSource = join(this.canonicalVaultRoot!, "derived", "cache", b1, b2, `${contentHash}_v1_1600.webp`);
           try {
             await this.ensureDesignPreview(renderer, assetExt, origPath, imageSource);
             ready = imageSource === derivedPath;
@@ -2998,9 +3068,9 @@ export class VaultApplicationService {
         (db) => {
           const insGroup = db.prepare(
             `INSERT INTO tag_groups (id, name, color, order_index)
-             VALUES (?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, color = excluded.color, order_index = excluded.order_index`,
+             VALUES (?, ?, ?, ?)`,
           );
+          const groupExists = db.prepare("SELECT 1 FROM tag_groups WHERE id = ?");
           const findGroupByName = db.prepare("SELECT id FROM tag_groups WHERE name = ?");
           const findTag = db.prepare("SELECT id FROM tags WHERE name_norm = ?");
           const insTag = db.prepare("INSERT INTO tags (name, name_norm, created_at) VALUES (?, ?, ?)");
@@ -3012,7 +3082,7 @@ export class VaultApplicationService {
             const cleanName = (g.name || "").trim();
             if (!cleanName) continue;
             const byName = findGroupByName.get(cleanName) as { id: string } | undefined;
-            const groupId = byName ? byName.id : g.id || randomUUID();
+            const groupId = byName?.id ?? (g.id && !groupExists.get(g.id) ? g.id : randomUUID());
             if (!byName) {
               insGroup.run(groupId, cleanName, g.color ?? null, g.orderIndex ?? offset + i);
               created += 1;
@@ -3388,7 +3458,8 @@ export class VaultApplicationService {
     const uniqueIds = [...new Set(input.itemIds)];
     if (uniqueIds.length === 0) return { updated: 0, skipped: 0, failed: 0, items: [] };
     const now = Date.now();
-    const removeSet = new Set((input.removeTags ?? []).map((t) => t.toLowerCase()));
+    const tagKey = (tag: string) => truncateCodePoints(normalizeSearchText(tag.trim()), 100);
+    const removeSet = new Set((input.removeTags ?? []).map(tagKey));
     const allItems: Array<{
       id: string;
       tags: string[];
@@ -3458,9 +3529,9 @@ export class VaultApplicationService {
             if (Array.isArray(input.setTags)) {
               nextTags = input.setTags;
             } else if (Array.isArray(input.addTags) || Array.isArray(input.removeTags)) {
-              const merged = curTags.filter((t) => !removeSet.has(t.toLowerCase()));
+              const merged = curTags.filter((t) => !removeSet.has(tagKey(t)));
               for (const t of input.addTags ?? []) {
-                if (!merged.some((m) => m.toLowerCase() === t.toLowerCase())) merged.push(t);
+                if (!merged.some((m) => tagKey(m) === tagKey(t))) merged.push(t);
               }
               nextTags = merged;
             }
@@ -3814,6 +3885,9 @@ export class VaultApplicationService {
             db.prepare(
               "INSERT OR IGNORE INTO asset_tags (asset_id, tag_id) SELECT asset_id, ? FROM asset_tags WHERE tag_id = ?",
             ).run(conflict.id, oldRow.id);
+            db.prepare(
+              "INSERT OR IGNORE INTO tag_group_members (group_id, tag_id) SELECT group_id, ? FROM tag_group_members WHERE tag_id = ?",
+            ).run(conflict.id, oldRow.id);
             db.prepare("DELETE FROM tags WHERE id = ?").run(oldRow.id);
           } else {
             db.prepare("UPDATE tags SET name = ?, name_norm = ? WHERE id = ?").run(newTrim, newNorm, oldRow.id);
@@ -3889,7 +3963,8 @@ export class VaultApplicationService {
               `INSERT INTO item_timeline_bookmarks (id, asset_uid, time_sec, frame_index, note, color, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET time_sec=excluded.time_sec, frame_index=excluded.frame_index,
-                 note=excluded.note, color=excluded.color, updated_at=excluded.updated_at`,
+                 note=excluded.note, color=excluded.color, updated_at=excluded.updated_at
+               WHERE item_timeline_bookmarks.asset_uid = excluded.asset_uid`,
             ).run(
               cmd.id,
               cmd.assetUid,

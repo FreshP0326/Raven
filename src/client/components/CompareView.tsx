@@ -10,6 +10,7 @@ import { isRenderedPreview } from "../../server/media-types";
 import type { GalleryItem, ItemDetails, MediaAccess } from "../types";
 import { getUiZoomFactor } from "../ui-preferences";
 import { isImageVisualItem } from "../visual-item";
+import { useOpenPresence, useSlidingIndicator } from "../motion";
 import { normalizeWheelDelta } from "../zoom";
 
 interface CompareViewProps {
@@ -120,6 +121,23 @@ export function CompareView({ origin, items, availableItems, originalsAllowed, t
   const [details, setDetails] = useState(() => window.innerWidth > 820);
   const [tray, setTray] = useState(false);
   const [picker, setPicker] = useState(false);
+  const trayPresence = useOpenPresence(tray, 110);
+  const pickerPresence = useOpenPresence(picker, 150);
+  const [cameraAnimating, setCameraAnimating] = useState(false);
+  const cameraTimerRef = useRef<number | null>(null);
+  const modesRef = useRef<HTMLDivElement>(null);
+  useSlidingIndicator(modesRef, 'button[aria-pressed="true"]', layout);
+  useEffect(() => () => {
+    if (cameraTimerRef.current !== null) window.clearTimeout(cameraTimerRef.current);
+  }, []);
+  function triggerCameraAnim() {
+    setCameraAnimating(true);
+    if (cameraTimerRef.current !== null) window.clearTimeout(cameraTimerRef.current);
+    cameraTimerRef.current = window.setTimeout(() => {
+      cameraTimerRef.current = null;
+      setCameraAnimating(false);
+    }, 220);
+  }
   const [query, setQuery] = useState("");
   const [focus, setFocus] = useState<Slot>(1);
   const [shared, setShared] = useState(fit);
@@ -234,6 +252,16 @@ export function CompareView({ origin, items, availableItems, originalsAllowed, t
     setSync(!sync);
   }
   function zoom(slot: Slot, factor?: number, event?: MouseEvent | WheelEvent) {
+    const isWheel = Boolean(event && "deltaY" in event);
+    if (isWheel) {
+      if (cameraTimerRef.current !== null) {
+        window.clearTimeout(cameraTimerRef.current);
+        cameraTimerRef.current = null;
+      }
+      setCameraAnimating(false);
+    } else {
+      triggerCameraAnim();
+    }
     const g = views[slot];
     const rect = stage.current!.querySelectorAll(".compare-pane")[slot].getBoundingClientRect();
     const x = event ? (event.clientX - rect.left - rect.width / 2) / getUiZoomFactor() : 0;
@@ -297,7 +325,7 @@ export function CompareView({ origin, items, availableItems, originalsAllowed, t
   const g = views[active];
   return <div className="compare-overlay" ref={dialog} role="dialog" aria-modal="true" aria-label="图片对比" tabIndex={-1}>
     <nav className="compare-island" inert={picker} aria-label="对比工具">
-      <div className="compare-modes">{modes.map(([key, label, Icon]) =>
+      <div className="compare-modes" ref={modesRef}>{modes.map(([key, label, Icon]) =>
         <button key={key} aria-pressed={layout === key} onClick={() => setLayout(key)}><Icon />{label}</button>)}</div>
       <i />
       <button aria-pressed={sync} title="同步缩放与平移 (S / 空格)" onClick={toggleSync}>{sync ? <Link2 /> : <Link2Off />}同步</button>
@@ -316,7 +344,7 @@ export function CompareView({ origin, items, availableItems, originalsAllowed, t
     </nav>
     <div className="compare-work" inert={picker} data-details={details}>
       <div className="compare-frame">
-        <div className="compare-stage" data-mode={single ? "single" : layout} ref={stage}>
+        <div className={`compare-stage${cameraAnimating ? " is-camera-animating" : ""}`} data-mode={single ? "single" : layout} ref={stage}>
           {pair.map((item, i) => {
             const slot = slots[i];
             const v = views[i];
@@ -325,6 +353,11 @@ export function CompareView({ origin, items, availableItems, originalsAllowed, t
               onDoubleClick={event => zoom(slot, undefined, event)}
               onPointerDown={event => {
                 if (event.button !== 0 || !event.isPrimary) return;
+                if (cameraTimerRef.current !== null) {
+                  window.clearTimeout(cameraTimerRef.current);
+                  cameraTimerRef.current = null;
+                }
+                setCameraAnimating(false);
                 setFocus(slot);
                 event.currentTarget.setPointerCapture(event.pointerId);
                 drag.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, g: v, slot };
@@ -369,7 +402,7 @@ export function CompareView({ origin, items, availableItems, originalsAllowed, t
           {curtain && <Curtain />}
         </div>
         <div className="compare-queue">
-          {tray && <div className="compare-tray">
+          {trayPresence.mounted && <div className="compare-tray" data-presence={trayPresence.state}>
             {items.map((item, i) => <div key={item.id}>
               <button disabled={busy} title={i < 2 ? item.name : `换入图 ${active+1} · ${item.name}`} aria-pressed={i === active}
                 onClick={() => {
@@ -404,7 +437,7 @@ export function CompareView({ origin, items, availableItems, originalsAllowed, t
         </footer>
       </aside>
     </div>
-    {picker && <div className="compare-mask" onMouseDown={event => { if (event.target === event.currentTarget) setPicker(false); }}>
+    {pickerPresence.mounted && <div className="compare-mask" data-presence={pickerPresence.state} onMouseDown={event => { if (event.target === event.currentTarget) setPicker(false); }}>
       <div className="compare-picker">
         <header>添加对比图<button aria-label="关闭添加" onClick={() => { setPicker(false); dialog.current?.focus(); }}><X /></button></header>
         <input autoFocus placeholder="搜索当前列表中的图片或格式" value={query} onChange={e => setQuery(e.target.value)} />

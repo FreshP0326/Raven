@@ -1,5 +1,5 @@
 import { Star, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface StarRatingInputProps {
   value: number;
@@ -19,6 +19,11 @@ export function StarRatingInput({
   ariaLabel = "星级评分",
 }: StarRatingInputProps) {
   const [hovered, setHovered] = useState<number | null>(null);
+  const [popping, setPopping] = useState<number | null>(null);
+  const popTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (popTimerRef.current !== null) window.clearTimeout(popTimerRef.current);
+  }, []);
   const clamped = Math.max(0, Math.min(5, Math.round(value)));
   const display = hovered ?? clamped;
 
@@ -52,7 +57,8 @@ export function StarRatingInput({
             <button
               key={index}
               type="button"
-              className={`star-rating-button${active ? " is-filled" : ""}`}
+              className={`star-rating-button${active ? " is-filled" : ""}${popping === index ? " is-popping" : ""}${hovered !== null && index <= hovered ? " is-wave" : ""}`}
+              style={hovered !== null && index <= hovered ? { transitionDelay: `${(index - 1) * 18}ms` } : undefined}
               disabled={disabled}
               aria-label={clamped === index ? `取消 ${index} 星评分` : `评为 ${index} 星`}
               aria-pressed={clamped === index}
@@ -60,7 +66,12 @@ export function StarRatingInput({
               onPointerEnter={() => setHovered(index)}
               onFocus={() => setHovered(index)}
               onBlur={() => setHovered(null)}
-              onClick={() => onChange?.(clamped === index ? 0 : index)}
+              onClick={() => {
+                setPopping(index);
+                if (popTimerRef.current !== null) window.clearTimeout(popTimerRef.current);
+                popTimerRef.current = window.setTimeout(() => setPopping(null), 260);
+                onChange?.(clamped === index ? 0 : index);
+              }}
             >
               <Star size={16} fill={active ? "currentColor" : "none"} />
             </button>

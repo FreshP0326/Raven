@@ -188,7 +188,7 @@ export function registerVaultRoutes(
     try {
       const result = await engineManager.withLibraryOperation(async () => {
         await vault.createSnapshot("manual");
-        return vault.runExternalBackup(targetDir, { deepVerify: true });
+        return vault.runExternalBackup(targetDir, { deepVerify: request.body.deepVerify !== false });
       });
       return { result, message: `异盘增量备份完成（新增 ${result.copiedObjects} / 复用 ${result.reusedObjects}）` };
     } catch (error) {
@@ -365,12 +365,13 @@ export function registerVaultRoutes(
   });
 
   let portRestartScheduled = false;
+  let changingPort = false;
   app.post<{ Body: { port?: unknown; restartNow?: unknown } }>(
     "/api/admin/server/port",
     { config: { rateLimit: { max: 6, timeWindow: "1 minute" } } },
     async (request, reply) => {
       if (!(await requireAdmin(request, reply))) return;
-      if (portRestartScheduled) {
+      if (portRestartScheduled || changingPort) {
         return reply.code(409).send({ error: "服务重启已经安排，请稍候" });
       }
       if (migrationManager.isRunning()) {
@@ -380,71 +381,76 @@ export function registerVaultRoutes(
       if (nextPort === null) {
         return reply.code(400).send({ error: `端口必须是 ${MIN_SERVER_PORT} 到 ${MAX_SERVER_PORT} 之间的整数` });
       }
-      if (nextPort !== activePort) {
-        const available = await probePortAvailable(nextPort, "127.0.0.1");
-        if (!available) {
-          return reply.code(409).send({ error: `端口 ${nextPort} 已被本机其他程序占用，请换一个端口` });
-        }
-      }
+      changingPort = true;
       try {
-        await writeConfiguredPort(nextPort, envPath);
-      } catch (error) {
-        return reply.code(500).send({ error: error instanceof Error ? error.message : "写入 .env 端口配置失败" });
-      }
-
-      const restartNow = request.body?.restartNow === true;
-      const localUrl = `http://127.0.0.1:${nextPort}/`;
-      const restartRequired = nextPort !== activePort;
-
-      if (restartNow && restartRequired && serverOptions?.onScheduleRestart) {
-        if (engineManager.getVaultService()) {
-          try {
-            await serverOptions?.onBeforeSafeEject?.();
-            await engineManager.safeEjectIfVault();
-          } catch (error) {
-            return reply.code(503).send({
-              error: `端口已写入 .env（${nextPort}），但安全弹出 Vault 失败，已取消自动重启：${error instanceof Error ? error.message : String(error)}`,
-            });
+        if (nextPort !== activePort) {
+          const available = await probePortAvailable(nextPort, "127.0.0.1");
+          if (!available) {
+            return reply.code(409).send({ error: `端口 ${nextPort} 已被本机其他程序占用，请换一个端口` });
           }
         }
-        const intentPayload = JSON.stringify({ kind: "port-change", port: nextPort, at: Date.now() }, null, 2);
-        const intentTargets = new Set<string>([
-          join(resolve(dirname(envPath), "data"), "restart-intent.json"),
-          join(resolve(process.env.DATA_DIR ?? "data"), "restart-intent.json"),
-        ]);
-        for (const target of intentTargets) {
-          try {
-            mkdirSync(dirname(target), { recursive: true });
-            await writeFile(target, intentPayload, "utf8");
-          } catch {
-            // Non-fatal: tray still picks up new PORT from .env on exit 75
-          }
+        try {
+          await writeConfiguredPort(nextPort, envPath);
+        } catch (error) {
+          return reply.code(500).send({ error: error instanceof Error ? error.message : "写入 .env 端口配置失败" });
         }
-        portRestartScheduled = true;
-        await reply.code(202).send({
+
+        const restartNow = request.body?.restartNow === true;
+        const localUrl = `http://127.0.0.1:${nextPort}/`;
+        const restartRequired = nextPort !== activePort;
+
+        if (restartNow && restartRequired && serverOptions?.onScheduleRestart) {
+          if (engineManager.getVaultService()) {
+            try {
+              await serverOptions?.onBeforeSafeEject?.();
+              await engineManager.safeEjectIfVault();
+            } catch (error) {
+              return reply.code(503).send({
+                error: `端口已写入 .env（${nextPort}），但安全弹出 Vault 失败，已取消自动重启：${error instanceof Error ? error.message : String(error)}`,
+              });
+            }
+          }
+          const intentPayload = JSON.stringify({ kind: "port-change", port: nextPort, at: Date.now() }, null, 2);
+          const intentTargets = new Set<string>([
+            join(resolve(dirname(envPath), "data"), "restart-intent.json"),
+            join(resolve(process.env.DATA_DIR ?? "data"), "restart-intent.json"),
+          ]);
+          for (const target of intentTargets) {
+            try {
+              mkdirSync(dirname(target), { recursive: true });
+              await writeFile(target, intentPayload, "utf8");
+            } catch {
+              // Non-fatal: tray still picks up new PORT from .env on exit 75
+            }
+          }
+          portRestartScheduled = true;
+          await reply.code(202).send({
+            ok: true,
+            activePort,
+            configuredPort: nextPort,
+            restartRequired: true,
+            scheduled: true,
+            localUrl,
+            message: `端口已更新为 ${nextPort}，服务正在自动重启，请稍候通过 ${localUrl} 访问`,
+          });
+          serverOptions.onScheduleRestart();
+          return;
+        }
+
+        return {
           ok: true,
           activePort,
           configuredPort: nextPort,
-          restartRequired: true,
-          scheduled: true,
+          restartRequired,
+          scheduled: false,
           localUrl,
-          message: `端口已更新为 ${nextPort}，服务正在自动重启，请稍候通过 ${localUrl} 访问`,
-        });
-        serverOptions.onScheduleRestart();
-        return;
+          message: restartRequired
+            ? `已保存端口 ${nextPort} 到 .env，重启服务后将生效`
+            : `当前服务已运行在端口 ${nextPort}`,
+        };
+      } finally {
+        changingPort = false;
       }
-
-      return {
-        ok: true,
-        activePort,
-        configuredPort: nextPort,
-        restartRequired,
-        scheduled: false,
-        localUrl,
-        message: restartRequired
-          ? `已保存端口 ${nextPort} 到 .env，重启服务后将生效`
-          : `当前服务已运行在端口 ${nextPort}`,
-      };
     },
   );
 }

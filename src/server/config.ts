@@ -33,7 +33,6 @@ function booleanEnv(name: string, fallback: boolean): boolean {
 
 function defaultWarmConcurrency(): number {
   const cores = cpus().length;
-  // 小于4核使用1，否则使用核心数的1/4（最少2，最多4）
   return cores < 4 ? 1 : Math.min(4, Math.max(2, Math.floor(cores / 4)));
 }
 

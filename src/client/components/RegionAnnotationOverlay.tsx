@@ -186,6 +186,14 @@ export const RegionAnnotationOverlay = memo(function RegionAnnotationOverlay({
     });
   };
 
+  function clearOverride(id: string) {
+    setLiveOverrides(prev => {
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+  }
+
   const handlePointerCancel = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
@@ -199,11 +207,7 @@ export const RegionAnnotationOverlay = memo(function RegionAnnotationOverlay({
     dragRef.current = null;
     setDraftRect(null);
     if (drag.kind === "move" || drag.kind === "resize") {
-      setLiveOverrides((prev) => {
-        const copy = { ...prev };
-        delete copy[drag.id];
-        return copy;
-      });
+      clearOverride(drag.id);
     }
   };
 
@@ -213,6 +217,11 @@ export const RegionAnnotationOverlay = memo(function RegionAnnotationOverlay({
     event.stopPropagation();
     dragRef.current = null;
     const end = toNormalizedPoint(event.clientX, event.clientY);
+    if (moveRafRef.current) cancelAnimationFrame(moveRafRef.current);
+    moveRafRef.current = 0;
+    pendingPointerRef.current = null;
+    overlayRectRef.current = null;
+    if (drag.kind !== "draw" && Math.hypot(end.x - drag.start.x, end.y - drag.start.y) > 0.004) drag.moved = true;
 
     if (drag.kind === "draw") {
       const finalRect = normalizeDraftRect(drag.start, end);
@@ -230,18 +239,10 @@ export const RegionAnnotationOverlay = memo(function RegionAnnotationOverlay({
         } catch (error) {
           setErrorMessage(error instanceof Error ? error.message : "移动区域批注失败");
         } finally {
-          setLiveOverrides((prev) => {
-            const copy = { ...prev };
-            delete copy[drag.id];
-            return copy;
-          });
+          clearOverride(drag.id);
         }
       } else {
-        setLiveOverrides((prev) => {
-          const copy = { ...prev };
-          delete copy[drag.id];
-          return copy;
-        });
+        clearOverride(drag.id);
       }
     } else if (drag.kind === "resize") {
       const finalRect = clampResizedRegion(
@@ -257,18 +258,10 @@ export const RegionAnnotationOverlay = memo(function RegionAnnotationOverlay({
         } catch (error) {
           setErrorMessage(error instanceof Error ? error.message : "调整区域大小失败");
         } finally {
-          setLiveOverrides((prev) => {
-            const copy = { ...prev };
-            delete copy[drag.id];
-            return copy;
-          });
+          clearOverride(drag.id);
         }
       } else {
-        setLiveOverrides((prev) => {
-          const copy = { ...prev };
-          delete copy[drag.id];
-          return copy;
-        });
+        clearOverride(drag.id);
       }
     }
   };

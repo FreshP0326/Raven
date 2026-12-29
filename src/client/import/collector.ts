@@ -60,7 +60,6 @@ export function dragHasExternalFiles(dataTransfer: DataTransfer): boolean {
   return Array.from(dataTransfer.types).includes("Files");
 }
 
-// ── FileSystemEntry helpers ──────────────────────────────────────────────
 
 function readAllEntries(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
   return new Promise<FileSystemEntry[]>((resolve, reject) => {

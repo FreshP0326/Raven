@@ -133,8 +133,8 @@ export async function saveEagleNote(root: string, id: string, version: string, d
         committed++;
         await writeJsonAtomic(metadataPath, { ...result.value, size: data.length, modificationTime: stamp, mtime: stamp, lastModified: stamp });
         committed++;
-        mtime[id] = stamp;
-        await writeJsonAtomic(mtimePath, mtime);
+        mtimeCaches.delete(canonical);
+        await writeJsonAtomic(mtimePath, { ...mtime, [id]: stamp });
         return stamp;
       } catch (error) {
         while (committed > 0) {
@@ -261,10 +261,6 @@ export async function writeItemsOffline(paramsList: OfflineImportParams[]): Prom
       throw error;
     }
   });
-}
-
-export async function writeItemOffline(params: OfflineImportParams): Promise<void> {
-  await writeItemsOffline([params]);
 }
 
 /** Remove a folder subtree and its memberships, preserving every original and other memberships. */
@@ -1226,7 +1222,6 @@ export async function mutateTagGroupsOffline(
     }
   });
 }
-
 
 /** Copy originals into new .info directories. Never move or rewrite the source. */
 export async function copyIntoEagle(

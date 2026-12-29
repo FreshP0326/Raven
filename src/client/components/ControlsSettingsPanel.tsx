@@ -16,6 +16,11 @@ export function ControlsSettingsPanel({ controls: c, onChange, sidebar, onSideba
     </section>
     <section className="settings-card">
       <h2><PanelLeft size={17}/>键盘与侧边栏</h2>
+      {typeof window !== "undefined" && window.ravenDesktop?.copyOriginals && (
+        <Row label="复制图片时转为 JPG" hint="适用于 Ctrl+C 和「复制图片」。透明区域填白，动图取首帧，原文件不变。">
+          <Toggle label="复制图片时转为 JPG" value={c.copyAsJpg} onChange={copyAsJpg => onChange({...c,copyAsJpg})}/>
+        </Row>
+      )}
       <Row label="空格键"><Segment label="空格键" options={[["quick-preview","快速预览"],["scroll","滚动页面"]]} value={c.spacebarAction} onChange={spacebarAction => onChange({...c,spacebarAction})}/></Row>
       <Row label="双击左侧栏项目"><Segment label="双击左侧栏项目" options={[["toggle","展开 / 收起"],["rename","重命名"]]} value={sidebar} onChange={onSidebar}/></Row>
     </section>

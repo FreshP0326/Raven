@@ -1,7 +1,6 @@
 import { clientDocuments } from "./needs-build.mjs";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { collectFiles, fingerprint, runNodeTool } from "./tool-runner.mjs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,22 +19,6 @@ const viteBin = join(root, "node_modules", "vite", "bin", "vite.js");
 const tscBin = join(root, "node_modules", "typescript", "bin", "tsc");
 const tsVersion = JSON.parse(readFileSync(require.resolve("typescript/package.json"), "utf8")).version;
 const force = process.argv.includes("--force") || Boolean(process.env.CI);
-
-function collectFiles(relDir) {
-  const absDir = join(root, relDir);
-  if (!existsSync(absDir)) return [];
-  const files = [];
-  const stack = [absDir];
-  while (stack.length > 0) {
-    const dir = stack.pop();
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = join(dir, entry.name);
-      if (entry.isDirectory()) stack.push(fullPath);
-      else if (entry.isFile()) files.push(fullPath);
-    }
-  }
-  return files;
-}
 
 function resolveLocalModule(fromFile, specifier) {
   const raw = resolve(dirname(fromFile), specifier);
@@ -125,39 +108,6 @@ function collectSharedServerInputs(clientFiles) {
   return [...visited];
 }
 
-function fingerprint(files) {
-  const hash = createHash("sha256");
-  hash.update(`node:${process.version}\nts:${tsVersion}\n`);
-  const unique = [...new Set(files.map((file) => resolve(root, file)))].sort();
-  for (const file of unique) {
-    const st = statSync(file, { throwIfNoEntry: false });
-    if (!st) {
-      hash.update(`MISSING:${file}\n`);
-      continue;
-    }
-    hash.update(`${file}\0${st.size}\0${st.mtimeMs}\n`);
-  }
-  return hash.digest("hex");
-}
-
-function runNodeTool(name, bin, args) {
-  return new Promise((resolvePromise) => {
-    const child = spawn(process.execPath, [bin, ...args], {
-      cwd: root,
-      stdio: "inherit",
-      windowsHide: true,
-    });
-    child.once("error", (error) => {
-      console.error(`[build:${name}] failed to spawn:`, error);
-      resolvePromise(1);
-    });
-    child.once("exit", (code, signal) => {
-      if (signal) resolvePromise(1);
-      else resolvePromise(code ?? 1);
-    });
-  });
-}
-
 mkdirSync(cacheDir, { recursive: true });
 
 const sharedInputs = ["package.json", "pnpm-lock.yaml"];
@@ -165,8 +115,8 @@ const clientFiles = collectFiles("src/client");
 const serverFiles = collectFiles("src/server");
 const sharedServerInputs = collectSharedServerInputs(clientFiles);
 
-const clientHash = fingerprint([...sharedInputs, ...clientDocuments, "vite.config.ts", "tsconfig.json", ...clientFiles, ...sharedServerInputs]);
-const serverHash = fingerprint([...sharedInputs, "tsconfig.server.json", ...serverFiles]);
+const clientHash = fingerprint(`ts:${tsVersion}`, [...sharedInputs, ...clientDocuments, "vite.config.ts", "tsconfig.json", ...clientFiles, ...sharedServerInputs]);
+const serverHash = fingerprint(`ts:${tsVersion}`, [...sharedInputs, "tsconfig.server.json", ...serverFiles]);
 
 const prevClientHash = existsSync(clientStampFile) ? readFileSync(clientStampFile, "utf8").trim() : "";
 const prevServerHash = existsSync(serverStampFile) ? readFileSync(serverStampFile, "utf8").trim() : "";

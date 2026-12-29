@@ -1,0 +1,166 @@
+{
+  "commit": "26bd4ce",
+  "node": "24.18.0",
+  "platform": "win32-x64",
+  "entryBytes": 546486,
+  "indexWriter": {
+    "items": 10000,
+    "totalMs": 1750,
+    "maxEventLoopLagMs": 29,
+    "maxListReadMs": 13,
+    "searchRebuildMs": 45,
+    "folderScopeRebuildMs": 66,
+    "randomKeyRebuildMs": 170,
+    "recursiveQueryMs": 4,
+    "recursiveItems": 60,
+    "randomQueryMs": 2,
+    "randomItems": 60,
+    "timerTicks": 92
+  },
+  "vaultStartup": [
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 0,
+      "mountMs": 346.49,
+      "firstPageMs": 350.63,
+      "withStatsMs": 352.41
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 1,
+      "mountMs": 378.6,
+      "firstPageMs": 380.94,
+      "withStatsMs": 381.07
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 2,
+      "mountMs": 389.1,
+      "firstPageMs": 392.37,
+      "withStatsMs": 393.04
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 3,
+      "mountMs": 416.54,
+      "firstPageMs": 419.01,
+      "withStatsMs": 419.16
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 4,
+      "mountMs": 443.88,
+      "firstPageMs": 446.39,
+      "withStatsMs": 446.86
+    },
+    {
+      "assets": 10000,
+      "blobs": 2000,
+      "trial": 5,
+      "mountMs": 434.72,
+      "firstPageMs": 437.61,
+      "withStatsMs": 437.81
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 0,
+      "mountMs": 397.84,
+      "firstPageMs": 400.93,
+      "withStatsMs": 402.32
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 1,
+      "mountMs": 486.57,
+      "firstPageMs": 491.58,
+      "withStatsMs": 491.85
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 2,
+      "mountMs": 403.41,
+      "firstPageMs": 407.82,
+      "withStatsMs": 408.01
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 3,
+      "mountMs": 335.15,
+      "firstPageMs": 338.12,
+      "withStatsMs": 338.4
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 4,
+      "mountMs": 402.29,
+      "firstPageMs": 406.81,
+      "withStatsMs": 407.06
+    },
+    {
+      "assets": 100000,
+      "blobs": 20000,
+      "trial": 5,
+      "mountMs": 338.21,
+      "firstPageMs": 340.6,
+      "withStatsMs": 340.81
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 0,
+      "mountMs": 437.47,
+      "firstPageMs": 440.16,
+      "withStatsMs": 441.19
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 1,
+      "mountMs": 429.62,
+      "firstPageMs": 433.39,
+      "withStatsMs": 433.63
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 2,
+      "mountMs": 583.05,
+      "firstPageMs": 586.76,
+      "withStatsMs": 586.95
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 3,
+      "mountMs": 554.62,
+      "firstPageMs": 556.93,
+      "withStatsMs": 557.1
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 4,
+      "mountMs": 458.84,
+      "firstPageMs": 463.27,
+      "withStatsMs": 463.55
+    },
+    {
+      "assets": 300000,
+      "blobs": 60000,
+      "trial": 5,
+      "mountMs": 441.72,
+      "firstPageMs": 444.8,
+      "withStatsMs": 445.03
+    }
+  ]
+}

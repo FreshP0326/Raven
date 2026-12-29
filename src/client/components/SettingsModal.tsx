@@ -30,15 +30,16 @@ import {
 } from "lucide-react";
 import {
   SETTINGS_GROUP_LABELS,
-  filterSettingsSections,
   getVisibleSettingsSections,
   resolveActiveSettingsSection,
 } from "../settings-sections";
+import { searchSettings, type SettingsHit } from "../settings-search";
+import { revealSetting } from "./reveal-setting";
 import type { ChromeHideMode } from "../chrome-layout";
 import type { NotificationPreferences } from "../notifications";
 import type { SettingsSectionGroup, SettingsSectionId, SettingsSectionMeta } from "../settings-sections";
 import type { ShortcutBinding } from "../shortcuts";
-import type { ColorMode, Theme, ThemePresetId } from "../theme";
+import type { ColorMode, Theme, ThemePresetId, ThemeTransitionOrigin } from "../theme";
 import type { ControlPreferences, PreviewPreferences, SidebarDoubleClickAction, UiScale } from "../ui-preferences";
 import { ControlsSettingsPanel } from "./ControlsSettingsPanel";
 import { GeneralSettingsPanel } from "./GeneralSettingsPanel";
@@ -60,6 +61,7 @@ const SetupCenterPanel = lazy(() => import("./SetupCenterPanel").then((m) => ({ 
 const QrCode = lazy(() => import("./QrCode").then((m) => ({ default: m.QrCode })));
 
 interface SettingsModalProps {
+  onSubscribe?: () => void;
   thumbnailWidth: ThumbnailWidth | null;
   thumbnailBackground: ThumbnailBackground;
   onThumbnailWidthChange: (width: ThumbnailWidth) => void;
@@ -67,13 +69,14 @@ interface SettingsModalProps {
   thumbnailSamples: GalleryItem[];
   mediaAccess: MediaAccess | null;
   syncProfileId?: string;
+  syncProfileName?: string;
   toolTask?: ToolTask;
   isAdmin: boolean;
   theme: Theme;
   colorMode: ColorMode;
-  onColorModeChange: (mode: ColorMode) => void;
+  onColorModeChange: (mode: ColorMode, origin?: ThemeTransitionOrigin) => void;
   themePreset: ThemePresetId;
-  onThemePresetChange: (preset: ThemePresetId) => void;
+  onThemePresetChange: (preset: ThemePresetId, origin?: ThemeTransitionOrigin) => void;
   uiScale: UiScale;
   onUiScaleChange: (scale: UiScale) => void;
   showSidebarCounts: boolean;
@@ -121,9 +124,10 @@ const SECTION_ICONS: Record<SettingsSectionId, ComponentType<{ size?: number; st
 const GROUP_ORDER: readonly SettingsSectionGroup[] = ["basic", "interaction", "system"];
 
 export function SettingsModal({
+  onSubscribe,
   thumbnailWidth, thumbnailBackground, onThumbnailWidthChange, onThumbnailBackgroundChange, thumbnailSamples, mediaAccess,
   isAdmin,
-  syncProfileId, toolTask,
+  syncProfileId, syncProfileName, toolTask,
   theme,
   colorMode,
   onColorModeChange,
@@ -148,14 +152,26 @@ export function SettingsModal({
   shareFilter,
   initialSection = "general",
   onOpenWizard,
-  onClose,
+  onClose: closeModal,
   onLibraryChanged,
   onSignedOut,
 }: SettingsModalProps) {
   const visibleSections = useMemo(() => getVisibleSettingsSections(isAdmin), [isAdmin]);
-  const [selectedId, setSelectedId] = useState<SettingsSectionId>(initialSection);
+  const [selectedId, selectSection] = useState<SettingsSectionId>(initialSection);
+  const [networkState, setNetworkState] = useState<"clean" | "dirty" | "saving">("clean");
+  const mayLeave = useCallback(() => networkState === "clean" ||
+    (networkState === "dirty" && window.confirm("网络设置尚未保存，放弃更改？")), [networkState]);
+  const onClose = useCallback(() => { if (mayLeave()) closeModal(); }, [mayLeave, closeModal]);
+  function setSelectedId(id: SettingsSectionId) {
+    if (id === selectedId) return true;
+    if (!mayLeave()) return false;
+    setNetworkState("clean");
+    selectSection(id);
+    return true;
+  }
   useEffect(() => {
-    setSelectedId(initialSection);
+    selectSection(initialSection);
+    setNetworkState("clean");
   }, [initialSection]);
   const [savedAt, setSavedAt] = useState(0);
   const markSaved = useCallback(() => setSavedAt(Date.now()), []);
@@ -174,8 +190,9 @@ export function SettingsModal({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
-  const filteredSections = useMemo(
-    () => filterSettingsSections(visibleSections, searchQuery),
+  const [selectedHit, setSelectedHit] = useState<SettingsHit>();
+  const results = useMemo(
+    () => searchSettings(visibleSections, searchQuery),
     [visibleSections, searchQuery],
   );
 
@@ -187,16 +204,30 @@ export function SettingsModal({
   const groupedSections = useMemo(() => {
     const groups: Array<{ group: SettingsSectionGroup; items: SettingsSectionMeta[] }> = [];
     for (const group of GROUP_ORDER) {
-      const items = filteredSections.filter((section) => section.group === group);
+      const items = visibleSections.filter((section) => section.group === group);
       if (items.length > 0) groups.push({ group, items });
     }
     return groups;
-  }, [filteredSections]);
+  }, [visibleSections]);
 
   useEffect(() => {
     if (contentRef.current) contentRef.current.scrollTop = 0;
-    modalRef.current?.querySelector(".settings-nav-item.is-active")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeSection.id]);
+
+  const searching = Boolean(searchQuery.trim());
+  useEffect(() => {
+    modalRef.current?.querySelector(".settings-nav-item.is-active")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeSection.id, searching]);
+
+  useEffect(() => {
+    const root = contentRef.current;
+    if (root && selectedHit?.section.id === activeSection.id) return revealSetting(root, selectedHit);
+  }, [selectedHit, activeSection.id]);
+
+  function openHit(hit: SettingsHit) {
+    if (!setSelectedId(hit.section.id)) return;
+    setSelectedHit({ ...hit });
+  }
 
   useEffect(() => {
     if (activeSection.id !== "index") setRestoreDialogOpen(false);
@@ -241,6 +272,7 @@ export function SettingsModal({
         const active = document.activeElement;
         if (active === searchInputRef.current && searchQuery) {
           event.preventDefault();
+          setSelectedHit(undefined);
           setSearchQuery("");
           return;
         }
@@ -288,7 +320,13 @@ export function SettingsModal({
               ref={searchInputRef}
               type="text"
               value={searchQuery}
-              onChange={(event) => setSearchQuery(event.target.value)}
+              onChange={(event) => {
+                setSelectedHit(undefined);
+                setSearchQuery(event.target.value);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing && results[0]) openHit(results[0]);
+              }}
               placeholder="搜索"
               aria-label="搜索设置"
             />
@@ -297,6 +335,7 @@ export function SettingsModal({
                 type="button"
                 className="settings-search-clear"
                 onClick={() => {
+                  setSelectedHit(undefined);
                   setSearchQuery("");
                   searchInputRef.current?.focus();
                 }}
@@ -309,8 +348,24 @@ export function SettingsModal({
             )}
           </div>
 
-          <nav className="settings-nav scrollbar-fade" aria-label="设置分类">
-            {groupedSections.length > 0 ? (
+          <nav className="settings-nav scrollbar-fade" aria-label={searching ? "设置搜索结果" : "设置分类"}>
+            {searching ? (
+              results.length ? results.map((hit) => {
+                const { section, label, tab } = hit;
+                const Icon = SECTION_ICONS[section.id];
+                const current = activeSection.id === section.id && selectedHit?.label === label;
+                const path = section.label === label ? SETTINGS_GROUP_LABELS[section.group]
+                  : tab && tab !== label ? `${section.label} › ${tab}` : section.label;
+                return (
+                  <button key={section.id + label} type="button"
+                    className={`settings-nav-item settings-search-result${current ? " is-active" : ""}`}
+                    aria-current={current ? "location" : undefined} onClick={() => openHit(hit)}>
+                    <Icon size={15} strokeWidth={1.85} />
+                    <span>{label}<small>{path}</small></span>
+                  </button>
+                );
+              }) : <div className="settings-nav-empty">未找到匹配的设置</div>
+            ) : (
               groupedSections.map(({ group, items }) => (
                 <div key={group} className="settings-nav-group">
                   <div className="settings-nav-group-label">{SETTINGS_GROUP_LABELS[group]}</div>
@@ -332,19 +387,23 @@ export function SettingsModal({
                   })}
                 </div>
               ))
-            ) : (
-              <div className="settings-nav-empty">未找到匹配的设置分类</div>
             )}
           </nav>
         </aside>
 
-        <section className={`settings-main${activeSection.id === "network" ? " network-settings-main" : ""}`}>
+        <section className="settings-main">
           <header className="settings-header">
             <div className="settings-breadcrumb" aria-label="当前设置位置">
               <span>设置</span>
               <span className="settings-breadcrumb-sep" aria-hidden="true">/</span>
               <strong>{activeSection.label}</strong>
-              {activeSection.id !== "about" && <span className="pref-pill" role="status">● {savedAt ? "已保存" : "自动保存"}</span>}
+              {activeSection.id === "network" ? (
+                <span className="sync-scope" role="status">
+                  {networkState === "saving" ? "保存中…" : networkState === "dirty" ? "未保存" : "手动保存"}
+                </span>
+              ) : activeSection.id !== "about" && (
+                <span className={`pref-pill${savedAt ? " is-saved" : ""}`} role="status">● {savedAt ? "已保存" : "自动保存"}</span>
+              )}
             </div>
             <div className="maintenance-actions">
             <OfflineHelp chapter={activeSection.id === "tools" ? "tools" : undefined}/>
@@ -360,7 +419,7 @@ export function SettingsModal({
           </header>
 
           <div ref={contentRef} className="settings-content scrollbar-fade">
-            <div className="settings-body">
+            <div className="settings-body" key={activeSection.id}>
               <SavedContext.Provider value={markSaved}>
                 <Suspense fallback={null}>
                 {activeSection.id === "about" ? (
@@ -403,6 +462,7 @@ export function SettingsModal({
                     bindings={shortcutBindings}
                     onChange={onShortcutBindingsChange}
                     onRecordingChange={setShortcutRecording}
+                    searchTarget={selectedHit}
                   />
                 ) : activeSection.id === "notifications" ? (
                   <NotificationsSettingsPanel
@@ -416,17 +476,17 @@ export function SettingsModal({
                     renderQr={(url, label) => <QrCode value={url} label={label} size={104} padding={8} />}
                   />
                 ) : activeSection.id === "network" && isAdmin ? (
-                  <NetworkSettingsPanel />
+                  <NetworkSettingsPanel onStateChange={setNetworkState} />
                 ) : activeSection.id === "tools" && isAdmin ? (
                   <ExternalTools task={toolTask} onCount={setToolCount}/>
                 ) : activeSection.id === "sites" && isAdmin ? (
-                  <SiteAccountsSettingsPanel onNavigateSection={(id) => setSelectedId(id)} />
+                  <SiteAccountsSettingsPanel onSubscribe={onSubscribe ? () => { onClose(); onSubscribe(); } : undefined} onNavigateSection={(id) => setSelectedId(id)} />
                 ) : activeSection.id === "remote" && isAdmin ? (
                   <RemoteAccessSettingsPanel onNavigateSection={(id) => setSelectedId(id)} />
                 ) : activeSection.id === "similarity" && isAdmin ? (
                   <SimilaritySettingsPanel />
                 ) : (activeSection.id === "sync" || activeSection.id === "conversion") && isAdmin ? (
-                  <SyncSettingsPanel onTools={() => setSelectedId("tools")} key={syncProfileId} profileId={syncProfileId} onImported={onLibraryChanged} conversion={activeSection.id === "conversion"} />
+                  <SyncSettingsPanel profileName={syncProfileName} onNavigate={setSelectedId} onTools={() => setSelectedId("tools")} key={syncProfileId} profileId={syncProfileId} onImported={onLibraryChanged} conversion={activeSection.id === "conversion"} />
                 ) : activeSection.id === "index" && isAdmin ? (
                   <IndexSettingsPanel onRestoreDialogChange={setRestoreDialogOpen} onLibraryChanged={onLibraryChanged} />
                 ) : (

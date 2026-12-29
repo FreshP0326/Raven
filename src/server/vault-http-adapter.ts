@@ -10,8 +10,9 @@ import {
 import { parseStoredPalettes } from "./lib/color.js";
 import { CreatorAvatarService, type AvatarTransport } from "./creator-avatars.js";
 import { isAvatarSite } from "./avatar-sites.js";
+import { PublicationBackfill } from "./publication-backfill.js";
 import { CreatorSync } from "./creator-sync.js";
-import { checkRemoteBatch, lookupArtists } from "./creator-lookup.js";
+import { checkRemoteBatch, lookupArtists, matchHomepage } from "./creator-lookup.js";
 import { galleryDiagnostics, pixivFollowing, type GalleryTransport } from "./creator-gallery.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -36,7 +37,7 @@ import { createMediaAccess, readMediaAccess } from "./lib/media-access.js";
 import type { LibraryEngineManager } from "./library-engine-manager.js";
 import { compareLibraryIdentity, type LibraryProfileStore } from "./library-profiles.js";
 import { classifyMediaType, isRenderedPreview, previewCapabilityFor } from "./media-types.js";
-import { parseTrashDeletion, TrashJobManager } from "./trash-job-manager.js";
+import { parseTrashDeletion, parseTrashItemIds, trashBatchJob, TrashJobManager, MAX_TRASH_JOB_ITEMS } from "./trash-job-manager.js";
 import { registerVaultRoutes } from "./vault-routes.js";
 import { SimilarityCleanupService } from "./similarity-cleanup.js";
 import { registerSimilarityRoutes } from "./similarity-routes.js";
@@ -75,7 +76,7 @@ export interface VaultServerConfig {
   onScheduleRestart?: () => void;
 }
 
-import type { ShareTargetKind } from "./vault/internal/media-access.js";
+import type { ShareTargetKind } from "./vault/index.js";
 
 function targetKindOf(row: Record<string, unknown>): ShareTargetKind {
   const kind = row.target_kind;
@@ -350,26 +351,6 @@ export function registerVaultHttpServer(
     await similarity.waitForRun().catch(() => {});
   });
 
-  const MAX_TRASH_JOB_ITEMS = 50_000;
-  const TRASH_SLICE_SIZE = 250;
-  const TRASH_SLICE_YIELD_MS = 15;
-  const yieldTrashSlice = (ms = TRASH_SLICE_YIELD_MS): Promise<void> =>
-    ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : new Promise((resolve) => setImmediate(resolve));
-
-  const parseVaultTrashItemIds = (raw: unknown): string[] | null => {
-    if (!Array.isArray(raw) || raw.length === 0) return null;
-    const unique: string[] = [];
-    const seen = new Set<string>();
-    for (const entry of raw) {
-      if (typeof entry !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(entry)) return null;
-      if (seen.has(entry)) continue;
-      seen.add(entry);
-      unique.push(entry);
-      if (unique.length > MAX_TRASH_JOB_ITEMS) return null;
-    }
-    return unique.length > 0 ? unique : null;
-  };
-
   const accessStore = new AccessSettingsStore(engineManager.dataDir);
   const accessFallback = (): AccessFallbackEnv => ({
     adminPassword: cfg.adminPassword,
@@ -381,7 +362,7 @@ export function registerVaultHttpServer(
     profileId: string,
   ): Promise<{ id: string; name: string; path: string } | null> => {
     const policy = accessStore.getGuestPolicy(profileId, accessFallback());
-    const rows = (await vault.getFolderTree().catch(() => [])) as unknown as FolderRow[];
+    const rows = (await vault.getFolderTree("structure").catch(() => [])) as unknown as FolderRow[];
     if (policy.configuredFolderId) {
       const hit = rows.find((r) => r.uid === policy.configuredFolderId);
       return hit ? { id: hit.uid, name: hit.name, path: hit.full_path } : null;
@@ -720,8 +701,8 @@ export function registerVaultHttpServer(
     const health = engineManager.getVaultHealth();
     const mountError = engineManager.getLastMountError();
     const isRunning = health?.lifecycleState === "RUNNING";
-    const stats = access && vault && isRunning ? vault.getCachedStats() : null;
-    const index = buildVaultIndexStatus(health, access?.kind === "share" ? null : stats, mountError);
+    const stats = access?.kind === "admin" && vault && isRunning ? vault.getCachedStats() : null;
+    const index = buildVaultIndexStatus(health, stats, mountError);
 
     if (!access) {
       return {
@@ -765,10 +746,11 @@ export function registerVaultHttpServer(
     vault: VaultApplicationService,
     access: VaultAccessContext,
     skipFolders = false,
+    deferCovers = false,
   ) => {
     const { targetKind } = access;
     const nonFolder = targetKind === "file" || targetKind === "creator";
-    const rawFolderRows = skipFolders || nonFolder ? [] : await vault.getFolderTree();
+    const rawFolderRows = skipFolders || nonFolder ? [] : await vault.getFolderTree(deferCovers ? "structure" : "full");
     const stats = vault.getCachedStats();
     const folderRows = rawFolderRows as unknown as FolderRow[];
     const active = engineManager.getActiveProfile();
@@ -792,7 +774,7 @@ export function registerVaultHttpServer(
         ? await vault.countSharedAssets(targetKind, access.rootFolderUid)
         : scoped?.totalCount ?? 0;
     }
-    const index = buildVaultIndexStatus(vault.getHealth(), access.kind === "share" && stats
+    const index = buildVaultIndexStatus(vault.getHealth(), access.kind !== "admin" && stats
       ? { ...stats, total: itemCount ?? 0, blobs: 0, trash: 0 }
       : stats, null);
     return {
@@ -805,6 +787,7 @@ export function registerVaultHttpServer(
       profileId: active.id,
       source: index.source,
       folders,
+      deferredCovers: deferCovers || undefined,
       index,
       role: access.role,
       access:
@@ -821,7 +804,6 @@ export function registerVaultHttpServer(
     };
   };
 
-  // ---- Share Session ----
   app.post<{ Body: { password?: unknown; shareToken?: unknown } }>("/api/auth/login", async (request, reply) => {
     const shareToken = typeof request.body?.shareToken === "string" ? request.body.shareToken.trim() : "";
     if (shareToken) {
@@ -909,19 +891,35 @@ export function registerVaultHttpServer(
     return { ok: true, role: "share" };
   });
 
-  // ---- Health, Library, Bootstrap, Media Access ----
   app.get("/api/health", async (request) => {
     const access = await resolveAccess(request);
     return buildHealthPayload(access);
   });
 
-  app.get("/api/library", async (request, reply) => {
+  app.get<{ Querystring: { covers?: string } }>("/api/library", async (request, reply) => {
     const access = await resolveAccess(request);
     if (!access) return reply.code(401).send({ error: "需要登录" });
     if (access.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
     const vault = await requireRunningVault(reply);
     if (!vault) return;
-    return buildLibraryPayload(vault, access, false);
+    return buildLibraryPayload(vault, access, false, request.query.covers === "defer");
+  });
+
+  app.get<{ Querystring: { id?: string | string[] } }>("/api/folder-covers", async (request, reply) => {
+    const access = await resolveAccess(request);
+    if (!access) return reply.code(401).send({ error: "需要登录" });
+    if (access.guestUnauthorized || (access.kind !== "admin" && !access.rootFolderUid) ||
+        (access.targetKind && access.targetKind !== "folder")) {
+      return reply.code(403).send({ error: "无权访问文件夹" });
+    }
+    const ids = [request.query.id].flat();
+    if (ids.length > 32 || !ids.every((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 128)) {
+      return reply.code(400).send({ error: "每次查询 1 至 32 个文件夹" });
+    }
+    const vault = await requireRunningVault(reply);
+    if (!vault) return;
+    reply.header("Cache-Control", "private, no-store");
+    return vault.getFolderCovers(ids, access.rootFolderUid);
   });
 
   app.get<{ Querystring: { limit?: string; skipFolders?: string } }>("/api/bootstrap", async (request, reply) => {
@@ -960,12 +958,6 @@ export function registerVaultHttpServer(
     const access = await resolveAccess(request);
     if (!access) return reply.code(401).send({ error: "需要登录" });
     return { mediaAccess: mediaAccessFor(access) };
-  });
-
-  app.post("/api/media/warm", async (request, reply) => {
-    const access = await resolveAccess(request);
-    if (!access) return reply.code(401).send({ error: "需要登录" });
-    return reply.code(202).send({ accepted: 0 });
   });
 
   function creatorQuery(q: Record<string, string | undefined>, admin: boolean): VaultSearchQuery {
@@ -1013,7 +1005,6 @@ export function registerVaultHttpServer(
     };
   }
 
-  // ---- Items Query, Shapes, Suggestions & Detail ----
   app.get<{ Querystring: Record<string, string | undefined> }>("/api/items", async (request, reply) => {
     const access = await resolveAccess(request);
     if (!access) return reply.code(401).send({ error: "需要登录" });
@@ -1022,6 +1013,10 @@ export function registerVaultHttpServer(
     if (!vault) return;
 
     const q = request.query;
+    const numericFilters = [q.minStar, q.maxStar, q.updatedAfter, q.updatedBefore, q.randomSeed ?? q.seed, q.limit, q.colorAccuracy];
+    if (numericFilters.some(value => value && !Number.isFinite(Number(value)))) {
+      return reply.code(400).send({ error: "无效的数值参数" });
+    }
     const rawQuery = (q.query ?? q.q ?? "").trim();
     const terms: string[] = [];
     const excludedTerms: string[] = [];
@@ -1031,10 +1026,10 @@ export function registerVaultHttpServer(
     let parsedMediaType = q.mediaType || undefined;
 
     if (rawQuery) {
-      for (const token of rawQuery.match(/(?:标签|tag):"[^"]+"|\S+/gi) ?? []) {
-        const quotedTag = /^(?:标签|tag):"([^"]+)"$/i.exec(token);
+      for (const token of rawQuery.match(/(?:标签|tag):"(?:[^"]|"")+"|\S+/gi) ?? []) {
+        const quotedTag = /^(?:标签|tag):"((?:[^"]|"")+)"$/i.exec(token);
         if (quotedTag) {
-          parsedTag = quotedTag[1];
+          parsedTag = quotedTag[1].replaceAll('""', '"');
           continue;
         }
         if (!token) continue;
@@ -1070,7 +1065,7 @@ export function registerVaultHttpServer(
       ? "updated"
       : q.sort === "oldest"
         ? "updated"
-        : q.sort === "btime" || q.sort === "name" || q.sort === "size" || q.sort === "rating" || q.sort === "ext" || q.sort === "random"
+        : q.sort === "published" || q.sort === "btime" || q.sort === "name" || q.sort === "size" || q.sort === "rating" || q.sort === "ext" || q.sort === "random"
           ? q.sort
           : "updated";
     const sortOrder: VaultSearchQuery["sortOrder"] = q.workId
@@ -1104,13 +1099,16 @@ export function registerVaultHttpServer(
       sortOrder,
       randomSeed: rawSeed ? Number(rawSeed) : undefined,
       cursor: q.cursor || null,
-      limit: q.limit ? Math.min(200, Math.max(1, Number(q.limit))) : 60,
+      limit: q.limit ? Math.min(200, Math.max(1, Math.trunc(Number(q.limit)))) : 60,
       color:
         rgb || grayscaleOnly
           ? { targetRgb: rgb, accuracy: q.colorAccuracy ? Number(q.colorAccuracy) : undefined, grayscaleOnly }
           : undefined,
     };
 
+    const creatorPage = request.headers["x-raven-browse"] === "creator" &&
+      searchQuery.creatorIds?.length === 1 && !searchQuery.cursor && access.kind === "admin";
+    if (creatorPage) vault.prioritizeCreatorBrowsing();
     const contentRevision = vault.getContentRevision();
     const mediaAccess = mediaAccessFor(access);
     if (sort !== "random") {
@@ -1127,6 +1125,7 @@ export function registerVaultHttpServer(
       }
     }
     const page = await vault.searchAssets(searchQuery);
+    if (creatorPage) vault.prioritizeCreatorBrowsing();
     return {
       contentRevision,
       items: page.items.map(row=>mapVaultSummaryToApiItem(row,access.role==="admin")),
@@ -1222,7 +1221,7 @@ export function registerVaultHttpServer(
       insertText: string;
       count: number | null;
     }> = [];
-    if (access.kind === "share") return { replace: { start: tokenStart, end: caret }, suggestions };
+    if (access.kind !== "admin") return { replace: { start: tokenStart, end: caret }, suggestions };
     if (lower.startsWith("tag:")) {
       const prefix = lower.slice(4);
       const tags = await vault.listTags();
@@ -1290,12 +1289,6 @@ export function registerVaultHttpServer(
     return { annotations };
   });
   registerAnnotationWrites(app, requireAdmin, requireRunningVault);
-
-  app.get<{ Params: { id: string } }>("/api/items/:id/bookmarks", async (request, reply) => {
-    const access = await resolveAccess(request);
-    if (!access) return reply.code(401).send({ error: "需要登录" });
-    return { bookmarks: [] };
-  });
 
   app.get<{ Params: { id: string } }>("/api/items/:id/thumbnail/status", async (request, reply) => {
     const access = await resolveAccess(request);
@@ -1372,7 +1365,6 @@ export function registerVaultHttpServer(
     const updated = await vault.getAssetDetail(request.params.id);
     return updated ? mapVaultDetailToApiItem(updated) : { ok: true, affected: res.affected };
   };
-  app.patch("/api/items/:id", handlePatchItem);
   app.patch("/api/admin/items/:id", handlePatchItem);
 
   app.post<{
@@ -1397,7 +1389,7 @@ export function registerVaultHttpServer(
       return reply.code(400).send({ error: "来源或授权信息无效" });
     const ids = Array.isArray(request.body?.itemIds) ? request.body.itemIds : [];
 
-    const { sourceUrl, provenance, strategy } = request.body;
+    const { sourceUrl, provenance, strategy } = request.body ?? {};
     const sourceEdit = sourceUrl !== undefined || provenance !== undefined ? {
       sourceUrl, provenance: provenance === undefined ? undefined : parseSourceProvenance(provenance),
       strategy: strategy ?? "fill" as const,
@@ -1419,7 +1411,7 @@ export function registerVaultHttpServer(
     return { ok: true, updated: result.updated, skipped: result.skipped, failed: result.failed, items: updatedItems };
   });
 
-  const handleTrash = async (
+  const handleTrash = (restore: boolean) => async (
     request: FastifyRequest<{ Body: { ids?: unknown; itemIds?: unknown; hard?: unknown; profileId?: unknown } }>,
     reply: FastifyReply,
   ) => {
@@ -1427,11 +1419,11 @@ export function registerVaultHttpServer(
     const vault = await requireRunningVault(reply);
     if (!vault) return;
     const rawIds = request.body?.itemIds !== undefined ? request.body.itemIds : request.body?.ids;
-    const uniqueIds = parseVaultTrashItemIds(rawIds);
+    const uniqueIds = parseTrashItemIds(rawIds, "vault");
     if (!uniqueIds) {
       return reply.code(400).send({ error: `素材选择无效（需 1 ~ ${MAX_TRASH_JOB_ITEMS} 项有效 ID）` });
     }
-    const hard = request.body?.hard === true;
+    const hard = !restore && request.body?.hard === true;
     const profileId = engineManager.getActiveProfile().id;
     if (request.body?.profileId !== undefined && request.body.profileId !== profileId) {
       return reply.code(409).send({ error: "活动库已切换，请刷新后重试" });
@@ -1439,130 +1431,19 @@ export function registerVaultHttpServer(
     if (request.headers["x-require-idle"] === "1" && trashJobs.isActive()) {
       return reply.code(409).send({ error: "回收站正在处理其他任务，请稍后重试" });
     }
-    const enqueued = trashJobs.enqueue({
-      kind: "trash",
-      profileId,
-      total: uniqueIds.length,
-      run: async (control) => {
-        let processed = 0;
-        let succeeded = 0;
-        let skipped = 0;
-        control.update({
-          phase: hard ? "deleting-records" : "moving",
-          total: uniqueIds.length,
-          processed: 0,
-          succeeded: 0,
-          skipped: 0,
-          message: hard ? `正在彻底删除 (0/${uniqueIds.length})` : `正在移入回收站 (0/${uniqueIds.length})`,
-        });
-
-        for (let offset = 0; offset < uniqueIds.length; offset += TRASH_SLICE_SIZE) {
-          if (control.isStopped()) return;
-          if (!(await control.waitIfPaused())) return;
-          const chunk = uniqueIds.slice(offset, offset + TRASH_SLICE_SIZE);
-          const res = await vault.mutateAssets({
-            op: hard ? "hardDelete" : "softDelete",
-            assetUids: chunk,
-            priority: "P2",
-          });
-          processed += chunk.length;
-          succeeded += res.affected;
-          skipped += Math.max(0, chunk.length - res.affected);
-          control.update({
-            processed,
-            succeeded,
-            skipped,
-            message: hard
-              ? `正在彻底删除 (${processed}/${uniqueIds.length})`
-              : `正在移入回收站 (${processed}/${uniqueIds.length})`,
-          });
-          if (offset + TRASH_SLICE_SIZE < uniqueIds.length && !control.isStopped()) {
-            await yieldTrashSlice();
-          }
-        }
-
-        if (!control.isStopped()) {
-          control.update({
-            message: hard ? `已彻底删除 ${succeeded} 项素材` : `已将 ${succeeded} 项素材移入回收站`,
-          });
-        }
-      },
-    });
+    const operation = restore ? "restore" : hard ? "hardDelete" : "trash";
+    const enqueued = trashJobs.enqueue(trashBatchJob(profileId, uniqueIds, operation, 250, async chunk => {
+      const result = await vault.mutateAssets({
+        op: restore ? "restoreSoftDeleted" : hard ? "hardDelete" : "softDelete",
+        assetUids: chunk,
+        priority: "P2",
+      });
+      return result.affected;
+    }));
     return reply.code(202).send({ ok: true, accepted: true, count: uniqueIds.length, job: enqueued.job });
   };
-  app.post("/api/items/trash", handleTrash);
-  app.post("/api/admin/items/trash", handleTrash);
-
-  const handleRestore = async (
-    request: FastifyRequest<{ Body: { ids?: unknown; itemIds?: unknown; profileId?: unknown } }>,
-    reply: FastifyReply,
-  ) => {
-    if (!(await requireAdmin(request, reply))) return;
-    const vault = await requireRunningVault(reply);
-    if (!vault) return;
-    const rawIds = request.body?.itemIds !== undefined ? request.body.itemIds : request.body?.ids;
-    const uniqueIds = parseVaultTrashItemIds(rawIds);
-    if (!uniqueIds) {
-      return reply.code(400).send({ error: `素材选择无效（需 1 ~ ${MAX_TRASH_JOB_ITEMS} 项有效 ID）` });
-    }
-    const profileId = engineManager.getActiveProfile().id;
-    if (request.body?.profileId !== undefined && request.body.profileId !== profileId) {
-      return reply.code(409).send({ error: "活动库已切换，请刷新后重试" });
-    }
-    if (request.headers["x-require-idle"] === "1" && trashJobs.isActive()) {
-      return reply.code(409).send({ error: "回收站正在处理其他任务，请稍后重试" });
-    }
-    const enqueued = trashJobs.enqueue({
-      kind: "restore",
-      profileId,
-      total: uniqueIds.length,
-      run: async (control) => {
-        let processed = 0;
-        let succeeded = 0;
-        let skipped = 0;
-        control.update({
-          phase: "restoring",
-          total: uniqueIds.length,
-          processed: 0,
-          succeeded: 0,
-          skipped: 0,
-          message: `正在还原素材 (0/${uniqueIds.length})`,
-        });
-
-        for (let offset = 0; offset < uniqueIds.length; offset += TRASH_SLICE_SIZE) {
-          if (control.isStopped()) return;
-          if (!(await control.waitIfPaused())) return;
-          const chunk = uniqueIds.slice(offset, offset + TRASH_SLICE_SIZE);
-          const res = await vault.mutateAssets({
-            op: "restoreSoftDeleted",
-            assetUids: chunk,
-            priority: "P2",
-          });
-          processed += chunk.length;
-          succeeded += res.affected;
-          skipped += Math.max(0, chunk.length - res.affected);
-          control.update({
-            processed,
-            succeeded,
-            skipped,
-            message: `正在还原素材 (${processed}/${uniqueIds.length})`,
-          });
-          if (offset + TRASH_SLICE_SIZE < uniqueIds.length && !control.isStopped()) {
-            await yieldTrashSlice();
-          }
-        }
-
-        if (!control.isStopped()) {
-          control.update({
-            message: `已还原 ${succeeded} 项素材`,
-          });
-        }
-      },
-    });
-    return reply.code(202).send({ ok: true, accepted: true, count: uniqueIds.length, job: enqueued.job });
-  };
-  app.post("/api/items/restore", handleRestore);
-  app.post("/api/admin/items/restore", handleRestore);
+  app.post("/api/admin/items/trash", handleTrash(false));
+  app.post("/api/admin/items/restore", handleTrash(true));
 
   app.post<{ Body: { confirmation?: unknown; profileId?: unknown; itemIds?: unknown } }>("/api/admin/trash/empty", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
@@ -1755,6 +1636,7 @@ export function registerVaultHttpServer(
     if (!vault) return;
     const current = (await vault.listShares()).find((s) => String(s.id) === request.params.id);
     if (!current) return reply.code(404).send({ error: "分享不存在" });
+    if (request.body?.name !== undefined && typeof request.body.name !== "string") return reply.code(400).send({ error: "分享名称无效" });
     const name = request.body?.name === undefined ? String(current.name ?? "") : request.body.name.trim();
     const rootFolderUid = request.body?.rootFolderId ?? String(current.root_folder_uid ?? "");
     const expiresAt = request.body?.expiresAt === undefined
@@ -1845,7 +1727,7 @@ export function registerVaultHttpServer(
     listFolderOptions: async () => {
       const vault = engineManager.getVaultService();
       if (!vault || vault.getHealth().lifecycleState !== "RUNNING") return [];
-      const rows = (await vault.getFolderTree().catch(() => [])) as unknown as FolderRow[];
+      const rows = (await vault.getFolderTree("structure").catch(() => [])) as unknown as FolderRow[];
       return flattenVaultFolders(buildFolderHierarchy(rows));
     },
     resolveGuestFolder: async (profileId) => {
@@ -1856,7 +1738,7 @@ export function registerVaultHttpServer(
     folderExists: async (folderId) => {
       const vault = engineManager.getVaultService();
       if (!vault || vault.getHealth().lifecycleState !== "RUNNING") return false;
-      const rows = (await vault.getFolderTree().catch(() => [])) as unknown as FolderRow[];
+      const rows = (await vault.getFolderTree("structure").catch(() => [])) as unknown as FolderRow[];
       return rows.some((r) => r.uid === folderId);
     },
     buildPreview: async (shareId) => {
@@ -2001,7 +1883,7 @@ export function registerVaultHttpServer(
   registerLinkQueue(app, requireAdmin, {
     root: libraryProfiles.storagePaths(startupProfile).previewCacheDir,
     active: () => engineManager.getActiveProfile().id,
-    folderExists: async (id) => !!(await getStartupVault()?.getFolderTree())?.some((row) => row.uid === id),
+    folderExists: async (id) => !!(await getStartupVault()?.getFolderTree("structure"))?.some((row) => row.uid === id),
     async save(batch, path, name, url) {
       const vault = getStartupVault();
       if (!vault || batch.profileId !== startupProfile.id) throw new ConfirmedFailure("活动图库已切换");
@@ -2053,7 +1935,7 @@ export function registerVaultHttpServer(
           if (segments.length > 2) throw new Error("仅支持一级创作者目录");
           const error = validateImportPath(name, relative);
           if (error || !Buffer.isBuffer(request.body) || !request.body.length) throw new Error(error || "文件为空");
-          if (folderId && !(await vault.getFolderTree()).some((row) => row.uid === folderId))
+          if (folderId && !(await vault.getFolderTree("structure")).some((row) => row.uid === folderId))
             throw new Error("目标文件夹不存在");
           const sourceUrl = readSourceUrl(request);
           await writeFile(temp, request.body, { flag: "wx" });
@@ -2159,7 +2041,6 @@ export function registerVaultHttpServer(
     return reply.code(503).send({ error: "Vault-V1 模式下旧 Eagle 导入器已停用，请使用 /api/vault/import 或迁移 CLI" });
   });
 
-
   const creatorAvatars = new CreatorAvatarService(getStartupVault, cfg.avatarTransport);
   const enqueueAutoAvatars = async (vault: VaultApplicationService, creatorIds: readonly string[]) => {
     if (!creatorIds.length) return;
@@ -2172,6 +2053,7 @@ export function registerVaultHttpServer(
       // Never block creator mutations/imports on background avatar scheduling.
     }
   };
+  const publications = new PublicationBackfill(() => engineManager.getVaultService());
   const creatorSync = new CreatorSync(getStartupVault, cfg.galleryTransport);
   const syncTimer = setInterval(() => {
     void creatorSync
@@ -2181,6 +2063,7 @@ export function registerVaultHttpServer(
   syncTimer.unref();
   app.addHook("preClose", async () => {
     clearInterval(syncTimer);
+    publications.stop();
     creatorAvatars.close();
     creatorSync.close();
   });
@@ -2192,6 +2075,10 @@ export function registerVaultHttpServer(
     const vault = await requireRunningVault(reply, body.profileId);
     if (!vault) return;
     try {
+      if (body.action === "matchHomepage") {
+        const { subscription } = await vault.creatorSettings();
+        return await matchHomepage(body.homepage, subscription.order);
+      }
       if (body.action === "inbox") return await vault.creatorReviews();
       if (body.action === "sourceDiagnostics") return await vault.creatorDiagnostics();
       if (body.action === "recheckSource") return await creatorSync.recheckSource(vault,body);
@@ -2239,6 +2126,7 @@ export function registerVaultHttpServer(
       const vault = await requireRunningVault(reply, request.query.profileId);
       if (!vault) return;
       const { creatorId, view } = request.query;
+      if (creatorId === undefined && view === "sortStats") return vault.creatorSortStats();
       if (creatorId === undefined) return view === "sidebar" ? vault.listCreatorsSummary() : vault.listCreators();
       if (typeof creatorId !== "string" || !creatorId) return reply.code(400).send({ error: "缺少创作者 ID" });
       return vault.creatorDetail(creatorId);
@@ -2260,6 +2148,9 @@ export function registerVaultHttpServer(
         return { previews: await vault.creatorPreviews(input.ids) };
       }
       if (input.action === "syncSettings") return await vault.creatorSettings(input.patch);
+      if (input.action === "publicationStart") return publications.start(vault);
+      if (input.action === "publicationStop") publications.stop(vault);
+      if (input.action === "publicationStatus" || input.action === "publicationStop") return publications.status(vault);
       if (input.action === "avatarStatus") {
         return creatorAvatars.status(vault, typeof input.cursor === "number" ? input.cursor : undefined);
       }
@@ -2344,13 +2235,14 @@ export function registerVaultHttpServer(
       const id = await vault.changeCreator(input);
       if (input.action === "reviewWorks") creatorSync.kick();
       if (
+        (input.action === "addHomepage" && input.intent !== "archive") ||
         (input.action === "candidate" && !input.dismiss && !input.restore && id) ||
         (input.action === "setSource" && !input.remove && (input.provider === "pixiv" || input.provider === "x" || input.provider === "misskey" || input.provider === "mastodon" || input.provider === "bluesky" || input.provider === "gallery" || input.provider === "danbooru"))
       ) {
         await enqueueAutoAvatars(vault, [id]);
       }
       if (
-        (input.action === "schedule" && input.hours === 0) ||
+        ((input.action === "schedule" || input.action === "saveSync") && input.hours === 0) ||
         (input.action === "update" && input.subscribed === false)
       )
         creatorSync.disable(id);

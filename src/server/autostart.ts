@@ -1,3 +1,4 @@
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { execFile } from "node:child_process";
 import { access, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -291,4 +292,29 @@ export async function setAutostartEnabled(projectRoot: string, enabled: boolean)
     }
   }
   return { supported: true, enabled: false };
+}
+
+export function registerAutostartRoutes(
+  app: FastifyInstance,
+  requireAdmin: (request: FastifyRequest, reply: FastifyReply) => Promise<boolean>,
+) {
+  app.get("/api/admin/autostart", async (request, reply) => {
+    if (!await requireAdmin(request, reply)) return;
+    return getAutostartStatus(resolveProjectRoot());
+  });
+
+  app.put<{ Body: { enabled?: unknown } }>("/api/admin/autostart", async (request, reply) => {
+    if (!await requireAdmin(request, reply)) return;
+    if (!isLocalAutostartRequest(request)) {
+      return reply.code(403).send({ error: "开机自动启动仅允许在本机访问时修改" });
+    }
+    if (typeof request.body?.enabled !== "boolean") {
+      return reply.code(400).send({ error: "enabled 必须是布尔值" });
+    }
+    try {
+      return await setAutostartEnabled(resolveProjectRoot(), request.body.enabled);
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : "无法更新开机自动启动设置" });
+    }
+  });
 }

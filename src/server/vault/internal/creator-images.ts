@@ -79,8 +79,10 @@ export async function verifyVersion(original: ReadStream, incoming: string) {
 export function findVersion(db: Db, creator: string, image: ImageVersion, key: string) {
   const rows = db.prepare(`SELECT a.uid, a.rowid_pk id, a.size, b.content_hash version, s.width,s.height,s.pixels,s.lossless,
       EXISTS(SELECT 1 FROM import_requests i WHERE i.asset_id=a.rowid_pk AND i.request_key LIKE 'creator-sync:%') managed
-    FROM creator_image_signatures s JOIN assets a ON a.rowid_pk=s.asset_id AND a.blob_id=s.blob_id
-    JOIN asset_creators ac ON ac.asset_id=a.rowid_pk JOIN blobs b ON b.id=a.blob_id
+    FROM asset_creators ac INDEXED BY creator_assets
+    CROSS JOIN creator_image_signatures s ON s.asset_id=ac.asset_id
+    CROSS JOIN assets a ON a.rowid_pk=s.asset_id AND a.blob_id=s.blob_id
+    CROSS JOIN blobs b ON b.id=a.blob_id
     WHERE ac.creator_id=? AND a.is_deleted=0 AND s.light BETWEEN ? AND ?
       AND abs(s.width*? - s.height*?) <= max(s.width, s.height, ?, ?)
       AND NOT EXISTS(SELECT 1 FROM creator_sync_items i WHERE i.asset_id=a.rowid_pk AND i.source_key LIKE ?)

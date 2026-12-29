@@ -197,10 +197,8 @@ export class ViewerDatabase {
   constructor(readonly path: string) {
     this.db = new Database(path);
 
-    // 应用性能优化配置
     optimizeDatabaseConnection(this.db);
 
-    // 初始化缓存和预编译语句池
     this.queryCache = new QueryCacheManager();
 
     this.db.function("eagle_color_match", { deterministic: true }, (
@@ -901,7 +899,15 @@ export class ViewerDatabase {
       this.db.prepare("DELETE FROM items_fts").run();
       this.db.prepare(`
         INSERT INTO items_fts(id, name, tags, annotation)
-        SELECT id, name, tags_json, annotation FROM items WHERE is_deleted = 0
+        SELECT id, name, COALESCE((SELECT group_concat(value, ' ') FROM json_each(tags_json)), ''), annotation
+        FROM items WHERE is_deleted = 0
+      `).run();
+      this.db.prepare("DELETE FROM item_tags").run();
+      this.db.prepare(`
+        INSERT OR IGNORE INTO item_tags(item_id, tag, tag_normalized)
+        SELECT i.id, CAST(j.value AS TEXT), viewer_normalize_tag(CAST(j.value AS TEXT))
+        FROM items i, json_each(i.tags_json) j
+        WHERE i.is_deleted = 0 AND viewer_normalize_tag(CAST(j.value AS TEXT)) <> ''
       `).run();
     });
     transaction();
@@ -2436,7 +2442,6 @@ export class ViewerDatabase {
    */
   async warmupCache(): Promise<void> {
     try {
-      // 预加载最近的项目（首页数据）
       this.queryItems({
         limit: 100,
         sort: "newest",

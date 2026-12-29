@@ -11,9 +11,10 @@ interface DesktopBridge {
   arch: string;
   maintenance?: (action: "verify" | "reset" | "inspect" | "choose", value?: string, token?: string) =>
     Promise<{ error?: string; ok?: boolean; token?: string; tools?: ToolStatus[]; cancelled?: boolean }>;
-  copyOriginals?: (ids: string[], image: boolean) => Promise<{ count: number; pixels: boolean } | { error: string }>;
+  copyOriginals?: (ids: string[], image: boolean, asJpg?: boolean) => Promise<{ count: number; pixels: boolean; jpgCount?: number } | { error: string }>;
   openOriginal?: (id: string, deleted?: boolean) => Promise<{ ok: true } | { error: string }>;
   chooseLibrary?: () => Promise<string | null>;
+  loginSite?: (site: "pixiv" | "x" | "instagram" | "pinterest" | "behance") => Promise<{ saved: boolean; error?: string; unverified?: boolean }>;
   minimize: () => void;
   toggleMaximize: () => void;
   close: () => void;

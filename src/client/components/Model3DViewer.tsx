@@ -1,6 +1,7 @@
 import { Box, Grid3x3, LoaderCircle, Pause, Play, RefreshCw, RotateCcw, SunMedium } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import type * as THREE from "three";
+import { prefersReducedMotion } from "../motion";
 
 interface Model3DViewerProps {
   itemId: string;
@@ -117,7 +118,7 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
   const [autoRotate, setAutoRotate] = useState(false);
   const [bgPreset, setBgPreset] = useState<BackgroundPreset>("studio");
   const [stats, setStats] = useState<ModelStats | null>(null);
-  const [animPlaying, setAnimPlaying] = useState(true);
+  const [animPlaying, setAnimPlaying] = useState(() => !prefersReducedMotion());
   const [activeClipIndex, setActiveClipIndex] = useState(0);
 
   // Latest toolbar options ref so newly loaded models inherit current UI state without drift
@@ -144,8 +145,8 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
     let controls: {
       dispose: () => void;
       update: () => boolean | void;
-      addEventListener?: (type: "change", listener: () => void) => void;
-      removeEventListener?: (type: "change", listener: () => void) => void;
+      addEventListener?: (type: "change" | "start", listener: () => void) => void;
+      removeEventListener?: (type: "change" | "start", listener: () => void) => void;
       autoRotate: boolean;
       autoRotateSpeed: number;
       enableDamping: boolean;
@@ -154,8 +155,6 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
       minDistance: number;
       maxDistance: number;
     } | null = null;
-    let roomEnv: { dispose?: () => void } | null = null;
-    let pmremGenerator: THREE.PMREMGenerator | null = null;
     let envRenderTarget: THREE.WebGLRenderTarget | null = null;
     let gridHelper: THREE.GridHelper | null = null;
     let mixer: THREE.AnimationMixer | null = null;
@@ -167,7 +166,7 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
     setError("");
     setStats(null);
     setActiveClipIndex(0);
-    setAnimPlaying(true);
+    setAnimPlaying(!prefersReducedMotion());
 
     if (sizeBytes > MAX_MODEL_BYTES) {
       setLoading(false);
@@ -294,8 +293,6 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
         scene.environment = envRenderTarget.texture;
         envScene.dispose();
         localPmrem.dispose();
-        roomEnv = null;
-        pmremGenerator = null;
 
         const hemiLight = new THREE_MOD.HemisphereLight(0xffffff, 0x333844, 0.65);
         scene.add(hemiLight);
@@ -345,23 +342,34 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
         scene.add(root);
         loadedRoot = root;
 
-        const resetView = () => {
+        let resetAnim: { start: number; fromPos: THREE.Vector3; fromTarget: THREE.Vector3 } | null = null;
+        const resetView = (smooth = true) => {
           if (!controls) return;
-          camera.position.copy(defaultCamPos);
-          controls.target.copy(fittedCenter);
           controls.minDistance = radius * 0.25;
           controls.maxDistance = radius * 12;
-          controls.update();
+          if (!smooth || prefersReducedMotion()) {
+            resetAnim = null;
+            camera.position.copy(defaultCamPos);
+            controls.target.copy(fittedCenter);
+            controls.update();
+            return;
+          }
+          resetAnim = {
+            start: performance.now(),
+            fromPos: camera.position.clone(),
+            fromTarget: controls.target.clone(),
+          };
         };
-        resetView();
+        resetView(false);
 
         // Animation mixer
         let currentAction: THREE.AnimationAction | null = null;
-        let isPlayingAnim = clips.length > 0;
+        let isPlayingAnim = clips.length > 0 && !prefersReducedMotion();
         if (clips.length > 0) {
           mixer = new THREE_MOD.AnimationMixer(root);
           currentAction = mixer.clipAction(clips[0]);
           currentAction.play();
+          currentAction.paused = !isPlayingAnim;
         }
 
         const applyWireframe = (enabled: boolean) => {
@@ -407,9 +415,14 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
             const safeIdx = Math.max(0, Math.min(clips.length - 1, index));
             const nextAction = mixer.clipAction(clips[safeIdx]);
             if (currentAction !== nextAction) {
-              currentAction?.stop();
+              if (currentAction && !prefersReducedMotion()) {
+                nextAction.reset().play();
+                currentAction.crossFadeTo(nextAction, 0.25, false);
+              } else {
+                currentAction?.stop();
+                nextAction.reset().play();
+              }
               currentAction = nextAction;
-              currentAction.reset().play();
             }
             if (currentAction) {
               currentAction.paused = !playing;
@@ -438,7 +451,9 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
           if (disposed || contextLost || document.hidden || rafId) return;
           rafId = window.requestAnimationFrame(animate);
         };
+        const cancelResetAnim = () => { resetAnim = null; };
         controls?.addEventListener?.("change", scheduleRender);
+        controls?.addEventListener?.("start", cancelResetAnim);
 
         const animate = () => {
           rafId = 0;
@@ -446,6 +461,16 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
           const delta = Math.min(0.1, clock.getDelta());
           const animatingClip = Boolean(mixer && isPlayingAnim);
           const rotating = Boolean(controls?.autoRotate);
+          let resetting = false;
+          if (resetAnim && controls) {
+            const t = Math.min(1, (performance.now() - resetAnim.start) / 300);
+            const eased = 1 - Math.pow(1 - t, 3);
+            camera.position.lerpVectors(resetAnim.fromPos, defaultCamPos, eased);
+            controls.target.lerpVectors(resetAnim.fromTarget, fittedCenter, eased);
+            needsRender = true;
+            if (t >= 1) resetAnim = null;
+            else resetting = true;
+          }
           if (animatingClip && mixer) {
             mixer.update(delta);
             needsRender = true;
@@ -456,7 +481,7 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
             needsRender = false;
             renderer?.render(scene, camera);
           }
-          if (animatingClip || rotating || damped) {
+          if (animatingClip || rotating || damped || resetting) {
             rafId = window.requestAnimationFrame(animate);
           }
         };
@@ -492,6 +517,7 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
           document.removeEventListener("visibilitychange", onVisibilityChange);
           canvasEl.removeEventListener("webglcontextlost", onContextLost);
           activeControls?.removeEventListener?.("change", scheduleRender);
+          activeControls?.removeEventListener?.("start", cancelResetAnim);
         };
         scheduleRender();
 
@@ -535,9 +561,7 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
       if (loadedRoot) {
         disposeObject3D(loadedRoot);
       }
-      roomEnv?.dispose?.();
       envRenderTarget?.dispose();
-      pmremGenerator?.dispose();
       if (renderer) {
         renderer.dispose();
         renderer.forceContextLoss();
@@ -572,7 +596,7 @@ export const Model3DViewer = memo(function Model3DViewer({ itemId, ext, sizeByte
 
   return (
     <div
-      className={`model3d-stage is-bg-${bgPreset}`}
+      className={`model3d-stage is-bg-${bgPreset}${!loading && !error ? " is-ready" : ""}`}
       style={{ background: BG_PRESETS[bgPreset].css }}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}

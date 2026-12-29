@@ -105,7 +105,7 @@ export interface GalleryTileProps {
   onMouseDown: (event: React.MouseEvent<HTMLButtonElement>) => void;
   onAuxClick: (item: GalleryItem, event: React.MouseEvent<HTMLButtonElement>) => void;
   onClick: (item: GalleryItem, index: number, event: React.MouseEvent<HTMLButtonElement>) => void;
-  onDoubleClick: (item: GalleryItem, index: number) => void;
+  onDoubleClick: (item: GalleryItem, index: number, event: React.MouseEvent<HTMLButtonElement>) => void;
   onKeyDown: (item: GalleryItem, index: number, event: React.KeyboardEvent<HTMLButtonElement>) => void;
   onContextMenu: (item: GalleryItem, event: React.MouseEvent<HTMLButtonElement>) => void;
   onDragStart: (item: GalleryItem, event: React.DragEvent<HTMLButtonElement>) => void;
@@ -291,7 +291,7 @@ export const GalleryTile = memo(function GalleryTile({
       onMouseDown={onMouseDown}
       onAuxClick={(event) => onAuxClick(item, event)}
       onClick={(event) => onClick(item, index, event)}
-      onDoubleClick={() => onDoubleClick(item, index)}
+      onDoubleClick={(event) => onDoubleClick(item, index, event)}
       onKeyDown={(event) => onKeyDown(item, index, event)}
       onContextMenu={hasContextMenu ? (event) => onContextMenu(item, event) : undefined}
       draggable={draggable || undefined}

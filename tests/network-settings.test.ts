@@ -1,10 +1,10 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeTempDir } from "./temp-directory.js";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearNetworkSettingsCache,
-  clearWindowsProxyCache,
+  clearSystemProxyCache,
   networkFetch,
   parseGnomeProxySettings,
   parseKdeProxyConfig,
@@ -17,24 +17,16 @@ import {
 import Fastify from "fastify";
 import { registerOnlineGalleryRoutes } from "../src/server/online-gallery.js";
 
-const directories: string[] = [];
-async function directory() {
-  const path = await mkdtemp(join(tmpdir(), "network-settings-"));
-  directories.push(path);
-  return path;
-}
-
-afterEach(async () => {
+afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   clearNetworkSettingsCache();
-  clearWindowsProxyCache();
-  await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
+  clearSystemProxyCache();
 });
 
 describe("network settings", () => {
   it("uses safe defaults and persists validated limits without credentials", async () => {
-    const dataDir = await directory();
+    const dataDir = makeTempDir("network-settings-");
     expect(await readNetworkSettings(dataDir)).toEqual({
       proxyMode: "system", proxyUrl: "", maxFileSizeBytes: 1024 * 1024 * 1024, downloads: 3, requestsPerSecond: 2,
     });
@@ -46,7 +38,7 @@ describe("network settings", () => {
   });
 
   it("resolves effective proxy across direct, manual, and system modes", async () => {
-    const dataDir = await directory();
+    const dataDir = makeTempDir("network-settings-");
     for (const key of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
       vi.stubEnv(key, "");
     }
@@ -76,7 +68,7 @@ describe("network settings", () => {
   });
 
   it("uses stubbed global fetch in system proxy mode even when HTTPS_PROXY is set", async () => {
-    const dataDir = await directory();
+    const dataDir = makeTempDir("network-settings-");
     vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7890");
     await saveNetworkSettings(dataDir, {
       proxyMode: "system", proxyUrl: "", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 10,
@@ -93,11 +85,11 @@ describe("network settings", () => {
     { proxyUrl: "ftp://127.0.0.1:1080", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2 },
     { proxyUrl: "", maxFileSizeBytes: 1024, downloads: 3, requestsPerSecond: 2 },
   ])("rejects unsafe or invalid settings", async value => {
-    await expect(saveNetworkSettings(await directory(), value)).rejects.toThrow();
+    await expect(saveNetworkSettings(makeTempDir("network-settings-"), value)).rejects.toThrow();
   });
 
   it("accepts HTTP, HTTPS and SOCKS5 proxy endpoints", async () => {
-    const dataDir = await directory();
+    const dataDir = makeTempDir("network-settings-");
     for (const proxyUrl of ["http://127.0.0.1:7890", "https://proxy.example:8443", "socks5://127.0.0.1:1080", "socks5h://127.0.0.1:1080"]) {
       await expect(saveNetworkSettings(dataDir, {
         proxyMode: "manual", proxyUrl, maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2,
@@ -106,7 +98,7 @@ describe("network settings", () => {
   });
 
   it("exposes network settings only to admins and validates updates", async () => {
-    const dataDir = await directory();
+    const dataDir = makeTempDir("network-settings-");
     const app = Fastify();
     registerOnlineGalleryRoutes(app, async (_request, reply) => { reply.code(401).send({ error: "unauthorized" }); return false; }, dataDir);
     try {
@@ -138,7 +130,7 @@ describe("network settings", () => {
 
   it("checks only the selected domains with HEAD and reports independent failures", async () => {
     const app = Fastify();
-    const dir = await directory();
+    const dir = makeTempDir("network-settings-");
     registerOnlineGalleryRoutes(app, async () => true, dir);
     const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
       expect(init.method).toBe("HEAD");
@@ -154,7 +146,7 @@ describe("network settings", () => {
   });
 
   it("holds a download slot until the response body is consumed", async () => {
-    const dataDir = await directory();
+    const dataDir = makeTempDir("network-settings-");
     await saveNetworkSettings(dataDir, {
       proxyUrl: "", maxFileSizeBytes: 50 * 1024 * 1024, downloads: 1, requestsPerSecond: 10,
     });
@@ -174,7 +166,7 @@ describe("network settings", () => {
   });
 
   it("removes aborted requests from the concurrency queue", async () => {
-    const dataDir = await directory();
+    const dataDir = makeTempDir("network-settings-");
     await saveNetworkSettings(dataDir, {
       proxyUrl: "", maxFileSizeBytes: 50 * 1024 * 1024, downloads: 1, requestsPerSecond: 10,
     });

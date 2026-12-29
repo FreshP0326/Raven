@@ -24,6 +24,7 @@
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   box-shadow: var(--shadow-dialog), var(--glass-highlight);
+  animation: panel-in 420ms var(--ease-out) both;
 }
 
 .share-landing-head {

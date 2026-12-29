@@ -56,6 +56,22 @@ afterEach(() => {
 });
 
 describe("creator sync performance & durability", () => {
+  it("keeps an oversized original during automatic AVIF conversion and reports the limit on manual conversion", async () => {
+    await withVault(galleryTransport, async (vault, _sync, root) => {
+      const sourcePath = join(root, "long.png");
+      await sharp({ create: { width: 16385, height: 2, channels: 3, background: "#3377aa" } }).png().toFile(sourcePath);
+      const asset = await vault.importFile({ sourcePath, name: "long", ext: "png" });
+      const options = { ...(await vault.creatorSettings()).conversion, format: "avif", minBytes: 0, replace: true };
+      await vault.enqueueCreatorTasks({ kind: "convert", targets: [asset.assetUid], options });
+      const task = await vault.takeCreatorTask(true);
+      if (!task) throw new Error("Missing conversion task");
+      const auto = { ...task, options: { ...task.options, planId: "sync" } };
+      await expect(convertAsset(vault, auto, AbortSignal.timeout(5000))).resolves.toContain("跳过转码并保留原图");
+      await expect(convertAsset(vault, task, AbortSignal.timeout(5000))).rejects.toThrow("AVIF 的 16384 像素上限");
+      expect(await vault.getAssetDetail(asset.assetUid)).toMatchObject({ ext: "png", content_hash: asset.contentHash });
+    });
+  });
+
   it("runs distinct providers concurrently while keeping same-provider tasks serialized", async () => {
     const activeByProvider = new Map<string, number>();
     let maxSameProvider = 0;
@@ -248,6 +264,7 @@ describe("creator sync performance & durability", () => {
       const id = await vault.changeCreator({action:"create",name:"Backfill"});
       await vault.changeCreator({action:"setSource",id,provider:"danbooru",tag:"backfill"});
       await vault.changeCreator({action:"subscription",id,policy:{mode:"priority",order:["danbooru"],review:true}});
+      await vault.creatorSettings({maxItems:500});
       const preview = () => sync.handle(vault,{action:"preview",creatorId:id});
       await expect(preview()).rejects.toThrow("400");
       for (let i=0; i<10; i++) {
@@ -262,6 +279,32 @@ describe("creator sync performance & durability", () => {
       expect(requests.at(-1)?.searchParams.get("tags")).toBe("backfill id:>5000");
     });
   }, 20000);
+
+  it("defaults creator syncs to unlimited and honors the configured batch cap", async () => {
+    const count = 501;
+    await withVault({
+      async enumerate({provider}) {
+        return Array.from({length: count}, (_, i): Post => ({
+          provider, id: String(i + 1), md5: "", rating: "g", tags: [],
+        }));
+      },
+      async download() { throw new Error("unused"); },
+    }, async (vault, sync) => {
+      const id = await vault.changeCreator({action:"create",name:"Unlimited"});
+      await vault.changeCreator({action:"setSource",id,provider:"gelbooru",tag:"unlimited"});
+      await vault.changeCreator({action:"subscription",id,policy:{mode:"priority",order:["gelbooru"],review:true}});
+      const preview = async () => {
+        const {plan} = await sync.handle(vault,{action:"preview",creatorId:id});
+        await sync.handle(vault,{action:"discard",creatorId:id,planId:plan!.id});
+        return plan!;
+      };
+      expect(await preview()).toMatchObject({total: count, limited: false});
+      await vault.creatorSettings({maxItems: 500});
+      expect(await preview()).toMatchObject({total: 500, limited: true});
+      await vault.changeCreator({action:"preferences",id,ratings:[],includeTags:[],excludeTags:[],maxItems:0,initialAfter:"",convert:""});
+      expect(await preview()).toMatchObject({total: count, limited: false});
+    });
+  }, 15_000);
 
   it("persists lastPostId cursor and passes source.afterId on the next incremental sync", async () => {
     const seenSources: Source[] = [];

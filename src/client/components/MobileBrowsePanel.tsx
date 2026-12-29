@@ -1,6 +1,6 @@
 import { Range } from "./SettingControls";
 import { ArrowDown, ArrowUp, Check, ChevronRight, Grid2X2, Image as ImageIcon, LayoutGrid, List, PanelsTopLeft, RotateCcw, Shuffle, SlidersHorizontal, X } from "lucide-react";
-import { SORT_FIELD_OPTIONS, SUBTITLE_FIELD_OPTIONS, type GalleryDisplayPreferences, type SortFieldOptionValue } from "../gallery-display";
+import { EAGLE_SORT_FIELD_OPTIONS, SORT_FIELD_OPTIONS, SUBTITLE_FIELD_OPTIONS, type GalleryDisplayPreferences, type SortFieldOptionValue } from "../gallery-display";
 import type { GallerySort, GallerySortOrder, ShapeFilterKey, ViewMode } from "../types";
 
 interface QuickFilter {
@@ -64,6 +64,7 @@ interface MobileBrowsePanelProps {
   shapes: ShapeFilterKey[];
   customShapeWidth: string;
   customShapeHeight: string;
+  supportsPublication?: boolean;
   sort: GallerySort;
   sortOrder: GallerySortOrder;
   viewMode: ViewMode;
@@ -96,6 +97,7 @@ export function MobileBrowsePanel({
   shapes,
   customShapeWidth,
   customShapeHeight,
+  supportsPublication,
   sort,
   sortOrder,
   viewMode,
@@ -221,7 +223,7 @@ export function MobileBrowsePanel({
             </button>
           </div>
           <div className="mobile-sort-list">
-            {SORT_FIELD_OPTIONS.map((option) => <button type="button" className={normalizedSort === option.value ? "is-active" : ""} key={option.value} onClick={() => onSortChange(option.value)}><span>{option.label}</span>{normalizedSort === option.value ? <Check size={15} /> : <ChevronRight size={15} />}</button>)}
+            {(supportsPublication ? SORT_FIELD_OPTIONS : EAGLE_SORT_FIELD_OPTIONS).map((option) => <button type="button" className={normalizedSort === option.value ? "is-active" : ""} key={option.value} onClick={() => onSortChange(option.value)}><span>{option.label}</span>{normalizedSort === option.value ? <Check size={15} /> : <ChevronRight size={15} />}</button>)}
           </div>
           {normalizedSort === "random" && <button type="button" className="mobile-reshuffle" onClick={onReshuffle}><Shuffle size={14} />重新随机</button>}
         </section>

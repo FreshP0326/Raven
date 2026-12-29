@@ -9,9 +9,6 @@ import {
   CreatorInputError,
   avatarPolicyFromDb,
   collectCreatorAvatarAccountsFromDb,
-  readCreatorAvatarBlobFromDb,
-  readCreatorAvatarBlobBytesFromDb,
-  resolveAllCreatorAvatarsFromDb,
   resolveCreatorAvatarFromDb,
   type AvatarItem,
   type AvatarSelection,
@@ -20,12 +17,6 @@ import {
 type Db = Database.Database;
 
 export type { AvatarItem, AvatarSelection };
-export const avatarPolicy = avatarPolicyFromDb;
-export const resolveCreatorAvatar = resolveCreatorAvatarFromDb;
-export const resolveAllCreatorAvatars = resolveAllCreatorAvatarsFromDb;
-export const readCreatorAvatarBlob = readCreatorAvatarBlobFromDb;
-export const readCreatorAvatarBlobBytes = readCreatorAvatarBlobBytesFromDb;
-
 export function collectCreatorAvatarAccounts(
   db: Db,
   creatorId: string,
@@ -301,5 +292,3 @@ export function selectCreatorAvatar(db: Db, creatorId: string, input: Record<str
   }
   throw new CreatorInputError("无效的头像选择方式");
 }
-
-export const ALL_AVATAR_SITES = DEFAULT_AVATAR_ORDER;

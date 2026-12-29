@@ -4,7 +4,8 @@ import { isRenderedPreview } from "../../server/media-types";
 import type { ThumbnailWidth } from "../../server/thumbnail-size";
 import { type ThumbnailBackground } from "../thumbnail-preferences";
 import { cardFooterHeight, type GalleryDisplayPreferences } from "../gallery-display";
-import { buildIncrementalLayout, getVisibleTiles, type IncrementalLayoutState } from "../layouts";
+import { adjacentTile, buildIncrementalLayout, getVisibleTiles, type IncrementalLayoutState, type NavigationKey } from "../layouts";
+import { navigationKey } from "../navigation-key";
 import { api } from "../api";
 import { detectClientMediaTier, mediaUrl } from "../media";
 import { resolveItemDragIds } from "../drag-move";
@@ -338,7 +339,7 @@ export const Gallery = memo(function Gallery({
     if (wheelZoomRafRef.current) cancelAnimationFrame(wheelZoomRafRef.current);
   }, []);
 
-  const changeZoom = useCallback((next: number, pointer?: WheelEvent) => {
+  const changeZoom = useCallback((next: number, pointer?: WheelEvent, broadcast = true) => {
     const element = scrollRef.current;
     const value = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, next));
     if (!element || value === zoom) return;
@@ -349,7 +350,7 @@ export const Gallery = memo(function Gallery({
       zoomSaveTimerRef.current = null;
       try { localStorage.setItem(ZOOM_KEY, String(value)); } catch { /* ignore */ }
     }, 150);
-    window.dispatchEvent(new CustomEvent("gallery-zoom-change", { detail: value }));
+    if (broadcast) window.dispatchEvent(new CustomEvent("gallery-zoom-change", { detail: value }));
     if (!pointer && element.scrollTop === 0) {
       zoomAnchor.current = null;
       return;
@@ -384,7 +385,7 @@ export const Gallery = memo(function Gallery({
 
   const onSyncZoomEvent = useEffectEvent((event: Event) => {
     const value = (event as CustomEvent<number>).detail;
-    if (typeof value === "number") changeZoom(value);
+    if (typeof value === "number") changeZoom(value, undefined, false);
   });
   useEffect(() => {
     const syncZoom = (event: Event): void => onSyncZoomEvent(event);
@@ -483,12 +484,12 @@ export const Gallery = memo(function Gallery({
     }, 320);
   }, []);
 
-  const activateFile = useCallback((index: number, item: GalleryItem) => {
+  const activateFile = useCallback((index: number, item: GalleryItem, originRect?: DOMRect) => {
     triggerTilePulse(item.id);
     if (!item.work && controls.doubleClickFile === "default-app") {
       onOpenDefaultApp(item);
     } else {
-      onSelect(index);
+      onSelect(index, originRect ? { originRect } : undefined);
     }
   }, [controls.doubleClickFile, onOpenDefaultApp, onSelect, triggerTilePulse]);
 
@@ -512,7 +513,10 @@ export const Gallery = memo(function Gallery({
       const candidate = focusedIndex ?? hoveredIndexRef.current ?? visibleTiles[0]?.index ?? 0;
       const clamped = Math.max(0, Math.min(items.length - 1, candidate));
       setFocusedIndex(clamped);
-      onSelect(clamped, { quickPreview: true });
+      const targetItem = items[clamped];
+      const tileEl = targetItem ? scrollRef.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(targetItem.id)}"]`) : null;
+      const originRect = (tileEl?.querySelector<HTMLElement>(".tile-media") ?? tileEl)?.getBoundingClientRect();
+      onSelect(clamped, { quickPreview: true, originRect });
     } else {
       const element = scrollRef.current;
       if (!element) return;
@@ -601,8 +605,33 @@ export const Gallery = memo(function Gallery({
     ? (thumbnailWidth && thumbnailWidth >= 640 ? thumbnailWidth : 640)
     : thumbnailWidth;
 
+  const pendingFocus = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const id = pendingFocus.current;
+    if (!id) return;
+    pendingFocus.current = null;
+    canvasRef.current?.querySelector<HTMLButtonElement>(`[data-item-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+  }, [focusedIndex, visibleTiles]);
+
+  function moveFocus(index: number, key: NavigationKey) {
+    const next = adjacentTile(layout, viewMode, index, key);
+    const element = scrollRef.current;
+    if (!next || !element) return;
+    const top = headerHeight + next.y;
+    const bottom = top + next.height;
+    if (top < element.scrollTop || bottom > element.scrollTop + element.clientHeight) {
+      element.scrollTop = top < element.scrollTop ? top : Math.min(top, bottom - element.clientHeight);
+    }
+    // Render the destination even when it lies outside the virtual window.
+    setScrollTop(element.scrollTop);
+    pendingFocus.current = items[next.index].id;
+    setFocusedIndex(next.index);
+    onFocusItem?.(items[next.index].id);
+  }
+
   // Refs keep tile event handlers stable across parent renders so GalleryTile memoization holds.
   const latestRef = useRef({
+    moveFocus,
     controls,
     selectionMode,
     selectedIds,
@@ -629,6 +658,7 @@ export const Gallery = memo(function Gallery({
     beginThumbnailPolling,
   });
   latestRef.current = {
+    moveFocus,
     controls,
     selectionMode,
     selectedIds,
@@ -758,21 +788,29 @@ export const Gallery = memo(function Gallery({
     }
   }, []);
 
-  const handleTileDoubleClick = useCallback((item: GalleryItem, index: number) => {
+  const handleTileDoubleClick = useCallback((item: GalleryItem, index: number, event: React.MouseEvent<HTMLButtonElement>) => {
     const latest = latestRef.current;
     if (latest.selectionMode || latest.compareAnchorId) return;
     setFocusedIndex(index);
     latest.onFocusItem?.(item.id);
-    latest.activateFile(index, item);
+    const originRect = (event.currentTarget.querySelector<HTMLElement>(".tile-media") ?? event.currentTarget).getBoundingClientRect();
+    latest.activateFile(index, item, originRect);
   }, []);
 
   const handleTileKeyDown = useCallback((item: GalleryItem, index: number, event: React.KeyboardEvent<HTMLButtonElement>) => {
     const latest = latestRef.current;
     if (latest.selectionMode || latest.keyboardShortcutsBlocked) return;
+    const key = navigationKey(event);
+    if (key) {
+      event.preventDefault();
+      latest.moveFocus(index, key);
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       latest.onFocusItem?.(item.id);
-      latest.activateFile(index, item);
+      const originRect = (event.currentTarget.querySelector<HTMLElement>(".tile-media") ?? event.currentTarget).getBoundingClientRect();
+      latest.activateFile(index, item, originRect);
     }
   }, []);
 
@@ -804,7 +842,7 @@ export const Gallery = memo(function Gallery({
 
   const gallery = (
     <div
-      className={`gallery-scroll${controls.hoverZoom ? " has-hover-zoom" : ""}`}
+      className={`gallery-scroll${header ? " has-header" : ""}${controls.hoverZoom ? " has-hover-zoom" : ""}`}
       ref={scrollRef}
       onContextMenu={(e) => {
         if (!onCanvasMenu || (e.target instanceof Element && e.target.closest("button,a,input,textarea,select,[contenteditable],.image-tile"))) return;

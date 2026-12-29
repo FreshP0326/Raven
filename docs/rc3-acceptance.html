@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eagle Web 1.0 RC3 验收记录</title>
+<style>
+:root{color-scheme:dark;background:#000;color:#fff;font:15px/1.75 system-ui,"Microsoft YaHei",sans-serif}body{margin:auto;padding:3vw 5vw 10vh;max-width:960px}td,th{padding:9px 10px;border-bottom:1px solid #393939;text-align:left;vertical-align:top}table{width:100%;border-collapse:collapse;table-layout:fixed}td:first-child,th:first-child{width:24%}a,code{color:#9bd4ff}h2{margin:1.6em 0 .35em}li{margin:.45em 0}code{overflow-wrap:anywhere}
+</style>
+<main><h1>Eagle Web 1.0 RC3 验收记录</h1>
+<p>2026 年 12 月 23 日 · Windows x64 · Node.js 24.18.0 · pnpm 10.32.1 · 分支 <code>feat/release-p02-p06</code></p>
+<p><b>本地候选，尚未正式发布。</b> 本轮在 RC2 与 P01（<code>1ccdb0d</code>）基础上完成了 P02–P06：统一加密站点账号与代理链路、统一访客权限与口令/分享闭环、局域网与公网访问引导、动态配置中心与首次启动向导，以及隔离环境下的安装包静音安装与端到端验收。未接触个人图库或日常用户数据，验收脚本对 <code>%LOCALAPPDATA%\Eagle Web</code> 做了存在即中止的保护。</p>
+
+<h2>提交与构建产物</h2>
+<ul>
+<li><code>1ccdb0d</code> — P01：集中配置代理、站点诊断与下载限制（合入基线）</li>
+<li><code>caab97c</code> — P02：统一 AES-256-GCM 站点账号加密存储（Windows DPAPI / <code>0o600</code> 本地密钥回退）、代理全链路统一、<code>gallery-dl</code> 临时配置注入、错误分类与部分批次失败恢复</li>
+<li><code>f215142</code> — P03：Fail-closed 访客目录授权与原图拦截、管理员口令轮换、Vault 与 Eagle 分享链接完整能力对齐、<code>/share/:token</code> 落地页与「以访客身份预览」</li>
+<li><code>31b6caa</code> — P04：局域网 IP 发现与自研 ISO/IEC 18004 二维码组件、Tailscale / Cloudflare Tunnel HTTPS 公网配置引导、多键原子 <code>.env</code> 更新、双栈端口占用探测（<code>127.0.0.1</code> 与 <code>0.0.0.0</code>）及 <code>exit(75)</code> 重启重载 <code>.env</code></li>
+<li><code>845b008</code> — P05：动态 11 项 4 状态配置中心（<code>ready</code> / <code>needs-setup</code> / <code>attention</code> / <code>disabled</code>）、新用户与升级用户识别、5 步条件式首次启动向导及非阻塞升级提示条</li>
+<li><code>c40afdb</code> — P06：清理 <code>online-gallery.ts</code> 遗留未使用参数，新增隔离环境验收脚本与 RC3 验收记录</li>
+<li>安装包：<code>Eagle-Web-1.0.0-rc.3-win-x64-Setup.exe</code>（未签名），共 <b>222,267,221</b> 字节，SHA-256 <code>37ceb7ae278eb62353e3a8d92b67e51a7c5dbc7f6a78cbdf4bd35a2e698c4326</code></li>
+<li>生产依赖：<code>pnpm package:win</code> 核对 <b>170</b> 项生产依赖与 <code>docs/windows-dependencies.json</code> 完全一致（零新增生产 npm 依赖）</li>
+</ul>
+
+<h2>自动化质量门禁</h2>
+<table><thead><tr><th>门禁</th><th>结果</th><th>实测说明</th></tr></thead><tbody>
+<tr><td>类型检查</td><td>通过</td><td><code>pnpm typecheck</code>（前端、服务端与 <code>scripts/</code> 严格 <code>--checkJs</code> 全部 0 错误）</td></tr>
+<tr><td>代码规范</td><td>通过</td><td><code>pnpm lint</code>（0 错误，11 条历史/导出警告；已清理 <code>online-gallery.ts</code> 遗留未使用参数）</td></tr>
+<tr><td>单元测试</td><td>通过</td><td><code>pnpm test --maxWorkers=2 --minWorkers=1</code>：<b>72 / 72</b> 个测试文件，<b>279 / 279</b> 项测试全部通过</td></tr>
+<tr><td>生产构建</td><td>通过</td><td><code>pnpm build</code>（<code>index-B054orKa.js</code> 572.71 kB、<code>SettingsModal-CnP1oKFt.js</code> 155.71 kB、<code>FirstRunWizard-DMPbnDf6.js</code> 7.99 kB、<code>SetupCenterPanel-i6RuZtUO.js</code> 4.64 kB）</td></tr>
+<tr><td>入口归属</td><td>通过</td><td><code>pnpm verify:entries</code>（CLI 与桌面端启动、复用、归属边界与按归属停止均通过）</td></tr>
+</tbody></table>
+
+<h2>全新 Windows 环境端到端验收</h2>
+<p>由 <code>scripts/windows/verify-release-acceptance.mjs</code> 在隔离临时目录与剥离开发工具的 <code>PATH=C:\Windows\System32;C:\Windows</code> 下执行，<b>12 / 12</b> 项全部通过：</p>
+<table><thead><tr><th>检查项</th><th>状态</th><th>实测详情</th></tr></thead><tbody>
+<tr><td>安装包哈希校验</td><td>通过</td><td>核对 <code>Eagle-Web-1.0.0-rc.3-win-x64-Setup.exe</code> 与 <code>.sha256</code> 文件一致</td></tr>
+<tr><td>中文空格路径静默安装</td><td>通过</td><td>安装至 <code>&lt;TEMP&gt;\安装 验收\Eagle Web</code>，校验 <code>Eagle Web.exe</code>、<code>unins000.exe</code>、随包 <code>node.exe</code> 与前后端产物齐全</td></tr>
+<tr><td>同版本覆盖安装</td><td>通过</td><td>重复静默安装后预置的 <code>.env</code> 与 <code>data/upgrade-marker.txt</code> 字节级完整保留</td></tr>
+<tr><td>无开发工具路径启动</td><td>通过</td><td>使用随包 <code>resources/node.exe</code> 在无 Node/pnpm/Python/gallery-dl/Git 的 <code>PATH</code> 下正常响应 <code>/api/health</code></td></tr>
+<tr><td>首次启动向导识别</td><td>通过</td><td>空数据目录识别为 <code>isFirstRun=true</code>、<code>shouldShowWizard=true</code></td></tr>
+<tr><td>Vault 创建与切换</td><td>通过</td><td>调用 <code>create-vault</code> 与 <code>activate</code> 后重启进入 <code>vault-v1</code> 运行态</td></tr>
+<tr><td>双目录导入与媒体读取</td><td>通过</td><td>创建「公开画集A」「私密目录B」并导入合成 PNG，缩略图、预览图、原图均返回 200 且非空</td></tr>
+<tr><td>网络、工具缺失与加密账号</td><td>通过</td><td>保存网络配置；缺失 <code>gallery-dl</code> 时优雅返回 <code>available=false</code> 与建议文案；直连探测 8,077ms 返回 <code>network-timeout</code>（不提及 <code>gallery-dl</code>）并检测到 Windows 系统代理 <code>http://127.0.0.1:7890</code> 提示切换；切换为 <code>system</code> 后在无 <code>HTTP_PROXY</code>/<code>HTTPS_PROXY</code> 的极简 <code>PATH</code> 下成功经 <code>windows-system</code> 代理下载 Danbooru 实图（<code>jpeg</code> 180×168，8,737 字节，1,198ms）；保存 X 凭据并校验密文不含明文；极简 <code>PATH</code> 下自动回退至 <code>local-keyfile</code></td></tr>
+<tr><td>访客隔离与口令分享</td><td>通过</td><td>管理员口令轮换后旧口令 401、新口令 200；访客仅可见目录 A（目录 B 403、原图与下载 403、缩略图 200、访客预览正常）；口令分享错口令 401、正确解锁 200、撤销后 410</td></tr>
+<tr><td>远程访问配置写入</td><td>通过</td><td>切换局域网模式原子写入 <code>HOST=0.0.0.0</code> 与 <code>ALLOW_LAN_HTTP=true</code>，原 <code>VIEWER_PASSWORD</code> 完整保留</td></tr>
+<tr><td>重启持久化</td><td>通过</td><td>完成向导并重启随包服务后，轮换口令、向导完成状态、加密凭据与 2 项素材全部保留</td></tr>
+<tr><td>静默卸载与数据保留</td><td>通过</td><td>执行 <code>unins000.exe /VERYSILENT</code> 后 <code>Eagle Web.exe</code> 已移除，<code>.env</code> 与 <code>data/</code> 完整保留</td></tr>
+</tbody></table>
+
+<h2>如实记录的限制与正式发布前待办</h2>
+<ul>
+<li><b>直连与系统代理实测：</b>已修复 <code>classifyDownloadError</code> 展开 <code>cause</code> / <code>AggregateError.errors</code> 并按 <code>direct</code> / <code>gallery-dl</code> 区分文案，同时将 <code>verify-download</code> 超时收紧至 8s（API）/ 10s（图片）。在无代理变量且存在本机系统代理（<code>http://127.0.0.1:7890</code>）的隔离环境中，直连模式 8,077ms 返回 <code>network-timeout</code> 并提示切换至系统代理；切换为「系统代理」后通过 <code>windows-system</code> 成功下载 Danbooru 缩略图（<code>jpeg</code>，8,737 字节，1,198ms）。</li>
+<li><b>外站真实账号联调：</b>自动化仅覆盖了本地加密、模拟站点与错误恢复；Pixiv、Danbooru、Gelbooru、X 的真实授权浏览、收藏、原图下载与画师同步仍需在目标网络环境下使用真实凭据实测。</li>
+<li><b>极简 PATH 与 DPAPI：</b>本次验收脚本为验证无开发工具环境，仅传入 <code>C:\Windows\System32;C:\Windows</code>（未含 <code>WindowsPowerShell\v1.0</code>），因此加密存储自动回退至 <code>0o600</code> 的 <code>local-keyfile</code>；在完整标准 Windows 桌面上会优先使用 DPAPI（<code>site-accounts.key.dpapi</code>）。</li>
+<li><b>交互与实机网络验收：</b>仍需在无开发工具的标准 Windows 账户下完成 GUI 首次向导走查（含 125%/150%/200% 缩放）、可信局域网手机扫码登录/断开、以及 Tailscale / Cloudflare Tunnel HTTPS 公网实测。</li>
+<li><b>安装包签名：</b>当前产物为未签名安装包，正式公开发布前需配置代码签名证书并复核 <code>docs/redistribution.html</code> 与第三方许可证义务。</li>
+</ul>
+<p><a href="rc2-acceptance.html">RC2 验收记录</a> · <a href="windows-dependencies.json">170 项生产依赖声明</a> · <a href="redistribution.html">再分发说明</a></p>
+</main></html>

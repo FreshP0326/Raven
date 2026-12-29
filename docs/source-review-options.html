@@ -1,0 +1,21 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>来源审核方案</title>
+<style>
+body{margin:0;background:#000;color:white;font:14px/1.65 system-ui,sans-serif}main{max-width:920px;margin:auto}section{background:#000;color:white;padding:16px;border-radius:var(--radius,6px)}h2{font-size:16px;margin:12px 0 6px}header,article,footer,nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:9px 0;border-bottom:1px solid #28282c}strong{font-size:15px}small,footer,aside{color:#aaa;font-size:13px}b,em{color:#66e4bb;font-style:normal}em{border-bottom:2px solid;padding-bottom:5px}span{flex:1 1 190px}i{font-style:normal;color:#ffc382}button{font:inherit;color:#69e4bb;background:#10231e;border:0;border-radius:5px;padding:5px 10px}button:last-child{background:#202023;color:white}aside{padding:8px 0}summary{cursor:pointer;color:#72debd}.split{display:grid;grid-template-columns:34% 1fr;gap:16px}.active{background:#11231e;padding-left:8px}p{margin:4px 0} @media(max-width:540px){.split{grid-template-columns:1fr}section{padding:12px}article{gap:6px}}
+</style><main>
+<small>静态示例 · 画师、故障、时间和数量均为模拟数据</small>
+<h2>A　待审核只显示已确认失效的来源</h2>
+<section><nav>作品 0　社交账号 12　<em>已确认失效 1</em></nav>
+<article><span><strong>青岚</strong>　<small>Pixiv · 10001</small><br>用户接口明确返回「账号已注销」<br><small>今天 14:32 复核一致 · 上次成功 12 月 18 日</small></span><button>查看原页 ↗</button><button>停用此来源</button></article>
+<footer><span>同步记录中有 1 个站点故障及 48 条原因未知的旧记录</span><b>查看同步记录 →</b></footer></section>
+<h2>B　按站点合并故障，展开查看受影响的来源</h2>
+<section><header><strong>同步记录</strong>　<em>来源诊断</em><span></span><small>今天 14:35 更新</small></header>
+<article><span><strong>Gelbooru</strong>　<i>请求超时 · 86 个来源</i><br><small>14:02 至 14:07　同站请求 86 次，成功 0 次</small></span><button>重新检查站点</button></article>
+<details open><summary>受影响的来源</summary><article><span>月见　<small>tsukimi_demo</small></span><small>14:07　连接超时 30 秒</small><b>查看原页 ↗</b></article><article><span>白砂　<small>shiro_demo</small></span><small>14:06　连接超时 30 秒</small><b>查看原页 ↗</b></article></details>
+<footer><span>历史记录 · 48 条只有失败次数，保留订阅</span><b>分批复查</b></footer>
+<article><span>Pixiv　青岚 · 已确认注销</span><b>前往待审核 1 →</b></article></section>
+<h2>C　左侧选来源，右侧核对检查历史</h2>
+<section><header><strong>来源诊断</strong>　<em>全部</em> 已确认 1　暂时异常 86　未知 48</header>
+<div class="split"><div><article class="active"><span>月见<br><i>连接超时</i></span></article><article>青岚　<small>已注销</small></article><article>白砂　<small>原因未知</small></article></div>
+<div><article><span><strong>Gelbooru · tsukimi_demo</strong></span><b>原页 ↗</b></article>
+<p>无法判断来源状态，保持订阅。</p><aside>今天 14:07　连接超时 · ETIMEDOUT<br>今天 14:02　同站 86 个来源均未连通<br>昨天 21:10　成功获取 12 张作品</aside><button>重新检查</button></div></div></section>
+</main></html>

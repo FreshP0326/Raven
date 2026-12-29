@@ -1,5 +1,29 @@
 import { expect, it } from "vitest";
-import { buildAdaptiveLayout, buildGridLayout, buildIncrementalLayout, buildListLayout, buildWaterfallLayout, getVisibleTiles, type IncrementalLayoutState, type LayoutMode } from "../src/client/layouts";
+import { adjacentTile, buildAdaptiveLayout, buildGridLayout, buildIncrementalLayout, buildListLayout, buildWaterfallLayout, getVisibleTiles, type IncrementalLayoutState, type LayoutMode } from "../src/client/layouts";
+
+it("moves within grid rows and lands on the nearest available tile in a short last row", () => {
+  const items = Array.from({ length: 8 }, () => ({ aspectRatio: 1 }));
+  const grid = buildGridLayout(items, 650);
+  expect(adjacentTile(grid, "grid", 1, "ArrowRight")?.index).toBe(2);
+  expect(adjacentTile(grid, "grid", 2, "ArrowRight")).toBeUndefined();
+  expect(adjacentTile(grid, "grid", 5, "ArrowDown")?.index).toBe(7);
+  expect(adjacentTile(grid, "grid", 7, "ArrowUp")?.index).toBe(4);
+  expect(adjacentTile(grid, "grid", 7, "ArrowDown")).toBeUndefined();
+  const list = buildListLayout(items, 650);
+  expect(adjacentTile(list, "list", 3, "ArrowLeft")?.index).toBe(2);
+  expect(adjacentTile(list, "list", 0, "ArrowUp")).toBeUndefined();
+});
+
+it("navigates uneven rows and waterfall columns by geometry", () => {
+  const options = { targetSize: 100, padding: 0, gap: 5 };
+  const adaptive = buildAdaptiveLayout([1.5, 1.5, 1, 1, 1].map(aspectRatio => ({ aspectRatio })), 310, options);
+  expect(adjacentTile(adaptive, "adaptive", 1, "ArrowDown")?.index).toBe(4);
+  const waterfall = buildWaterfallLayout([0.33, 1, 1, 1, 1].map(aspectRatio => ({ aspectRatio })), 205, options);
+  expect(adjacentTile(waterfall, "waterfall", 0, "ArrowRight")?.index).toBe(2);
+  expect(adjacentTile(waterfall, "waterfall", 3, "ArrowLeft")?.index).toBe(0);
+  expect(adjacentTile(waterfall, "waterfall", 0, "ArrowDown")?.index).toBe(4);
+  expect(adjacentTile(waterfall, "waterfall", 4, "ArrowUp")?.index).toBe(0);
+});
 
 it("keeps intersecting tiles in display order, including tall images above the viewport", () => {
   const items = Array.from({ length: 120 }, (_, i) => ({ aspectRatio: [0.2, 5, 1, 2][i % 4] }));

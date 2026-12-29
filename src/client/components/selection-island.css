@@ -102,6 +102,8 @@
   max-height: min(60dvh, 360px);
   overflow-y: auto;
   border-radius: var(--radius-lg);
+  transform-origin: bottom right;
+  animation: popover-in var(--duration-fast) var(--ease-out) both;
 }
 .selection-menu button { justify-content: flex-start; border-radius: var(--radius-md); }
 .selection-menu [class], .selection-all svg, .selection-more.overflow-only { display: none; }

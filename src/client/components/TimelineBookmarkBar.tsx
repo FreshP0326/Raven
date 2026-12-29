@@ -3,6 +3,51 @@ import { useEffect, useState } from "react";
 import { formatTimecode, sortTimelineBookmarks, TIMELINE_BOOKMARK_COLORS } from "../timeline-bookmarks";
 import type { TimelineBookmark } from "../types";
 
+type MarkerProps = {
+  bookmarks: TimelineBookmark[];
+  duration: number;
+  onSeek: (bookmark: TimelineBookmark) => void;
+} & ({ kind: "gif"; frames: number } | { kind: "audio" | "video" });
+
+export function TimelineMarkers(props: MarkerProps) {
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const { bookmarks, duration, onSeek, kind } = props;
+  const hovered = hoverId ? bookmarks.find(b => b.id === hoverId) : undefined;
+  if (props.kind === "gif" ? props.frames <= 1 : duration <= 0) return null;
+
+  function position(b: TimelineBookmark) {
+    if (props.kind === "gif" && b.frameIndex !== null) return b.frameIndex / (props.frames - 1) * 100;
+    return duration > 0 ? b.timeSec / duration * 100 : 0;
+  }
+
+  return <>
+    {bookmarks.map(b => (
+      <button
+        key={b.id}
+        type="button"
+        className="timeline-marker-pin"
+        style={{ left: `${Math.max(0, Math.min(100, position(b)))}%`, ["--pin-color" as string]: b.color || "#6ee7b7" }}
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => { event.stopPropagation(); onSeek(b); }}
+        onMouseEnter={() => setHoverId(b.id)}
+        onMouseLeave={() => setHoverId(id => id === b.id ? null : id)}
+        aria-label={kind === "gif" ? `跳转到书签 第 ${(b.frameIndex ?? 0) + 1} 帧`
+          : `跳转到书签 ${formatTimecode(b.timeSec, true)}${kind === "audio" ? " " + b.note : ""}`}
+      />
+    ))}
+    {hovered && (
+      <div className="timeline-marker-popover" style={{ left: `${Math.max(8, Math.min(92, position(hovered)))}%` }}>
+        <strong>
+          {kind === "gif" && hovered.frameIndex !== null && `第 ${hovered.frameIndex + 1} 帧 · `}
+          {formatTimecode(hovered.timeSec, true)}
+          {kind === "video" && hovered.frameIndex !== null && ` · F${hovered.frameIndex + 1}`}
+        </strong>
+        <span>{hovered.note || "（无批注）"}</span>
+      </div>
+    )}
+  </>;
+}
+
 export interface TimelineBookmarkEditorProps {
   timeSec: number;
   frameIndex: number | null;
@@ -180,6 +225,7 @@ export function TimelineBookmarkStrip({
       )}
       {editingBookmark && isAdmin && (
         <TimelineBookmarkEditor
+          key={editingBookmark.id}
           timeSec={editingBookmark.timeSec}
           frameIndex={editingBookmark.frameIndex}
           initialNote={editingBookmark.note}

@@ -11,6 +11,7 @@
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow-dialog);
+  animation: dialog-in var(--duration-base) var(--ease-out) both;
 }
 .tag-manager-header {
   display: flex;
@@ -156,8 +157,10 @@
   border: 2px solid transparent;
   border-radius: 50%;
   cursor: pointer;
+  transition: transform var(--duration-fast) var(--ease-spring), border-color var(--duration-fast) var(--ease-out);
 }
-.tag-color-swatch.is-selected { border-color: var(--text-primary); transform: scale(1.12); }
+.tag-color-swatch:hover { transform: scale(1.08); }
+.tag-color-swatch.is-selected { border-color: var(--text-primary); transform: scale(1.14); }
 .tag-group-editor-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .tag-group-editor-actions button {
   height: 26px;

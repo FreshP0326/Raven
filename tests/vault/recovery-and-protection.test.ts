@@ -1,10 +1,10 @@
+import { makeTempDir } from "../temp-directory.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, rename } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   RecoveryCoordinator,
   VaultApplicationService,
@@ -14,13 +14,6 @@ import {
 import { canonicalJsonStringify, signEnvelope } from "../../src/server/vault/internal/canonical-json.js";
 import { objectAbsolutePath } from "../../src/server/vault/internal/object-store.js";
 import type { ExternalBackupMarkerEnvelope } from "../../src/server/vault/internal/protection-catalog.js";
-
-const tempDirs: string[] = [];
-function makeTempDir(prefix: string): string {
-  const d = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(d);
-  return d;
-}
 
 function makeMemoryEpochStore(): EpochStorePort & { map: Map<string, number> } {
   const map = new Map<string, number>();
@@ -32,13 +25,6 @@ function makeMemoryEpochStore(): EpochStorePort & { map: Map<string, number> } {
     },
   };
 }
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const d = tempDirs.pop()!;
-    rmSync(d, { recursive: true, force: true });
-  }
-});
 
 describe("S2 Recovery, ProtectionCatalog Self-Heal, Crash Matrix & External Backup", () => {
   it("runs restoreSnapshot + pre_restore with ZERO protectionWriteMutex deadlock and enforces maxKnownEpoch rollback gate", async () => {

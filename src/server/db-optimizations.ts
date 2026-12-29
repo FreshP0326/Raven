@@ -2,10 +2,6 @@ import type Database from "better-sqlite3";
 import type { ItemQuery, ItemPage, ShapeCounts } from "./db.js";
 import { PerformanceConfig } from "./performance-config.js";
 
-/**
- * 数据库性能优化扩展
- * 提供缓存、批量操作和查询优化
- */
 
 interface CachedQuery {
   result: ItemPage;
@@ -24,9 +20,6 @@ type ShapeCountOptions = Pick<
   "color" | "colorAccuracy" | "folder" | "grayscale" | "imagesOnly" | "includeSubfolders" | "query" | "search" | "trash"
 >;
 
-/**
- * LRU 缓存实现
- */
 export class LRUCache<K, V> {
   private cache = new Map<K, V>();
 
@@ -50,7 +43,6 @@ export class LRUCache<K, V> {
 
     this.cache.set(key, value);
 
-    // 超过大小限制，删除最旧的项（第一个）
     if (this.cache.size > this.maxSize) {
       const oldestKey = this.cache.keys().next().value as K | undefined;
       if (oldestKey !== undefined) {
@@ -72,9 +64,6 @@ export class LRUCache<K, V> {
   }
 }
 
-/**
- * 查询缓存管理器
- */
 export class QueryCacheManager {
   private readonly queryCache: LRUCache<string, CachedQuery>;
   private readonly shapeCountCache: LRUCache<string, CachedShapeCounts>;
@@ -84,9 +73,6 @@ export class QueryCacheManager {
     this.shapeCountCache = new LRUCache(PerformanceConfig.shapeCountCache.maxSize);
   }
 
-  /**
-   * 获取缓存的查询结果
-   */
   getQuery(options: ItemQuery, revision: string): ItemPage | null {
     if (!PerformanceConfig.queryCache.enabled) return null;
 
@@ -116,9 +102,6 @@ export class QueryCacheManager {
     return cached.result;
   }
 
-  /**
-   * 缓存查询结果
-   */
   setQuery(options: ItemQuery, result: ItemPage, revision: string): void {
     if (!PerformanceConfig.queryCache.enabled) return;
     if (options.cursor) return;
@@ -132,9 +115,6 @@ export class QueryCacheManager {
     });
   }
 
-  /**
-   * 获取缓存的形状计数
-   */
   getShapeCounts(options: ShapeCountOptions, revision: string): ShapeCounts | null {
     const key = this.makeShapeCountKey(options);
     const cached = this.shapeCountCache.get(key);
@@ -158,9 +138,6 @@ export class QueryCacheManager {
     return cached.counts;
   }
 
-  /**
-   * 缓存形状计数
-   */
   setShapeCounts(options: ShapeCountOptions, counts: ShapeCounts, revision: string): void {
     const key = this.makeShapeCountKey(options);
     this.shapeCountCache.set(key, {
@@ -170,18 +147,12 @@ export class QueryCacheManager {
     });
   }
 
-  /**
-   * 清除所有缓存
-   */
   invalidateAll(): void {
     this.queryCache.clear();
     this.shapeCountCache.clear();
     this.invalidationCount++;
   }
 
-  /**
-   * 获取缓存统计
-   */
   getStats() {
     return {
       queryCache: {
@@ -245,9 +216,6 @@ export class QueryCacheManager {
   }
 }
 
-/**
- * 数据库性能优化配置
- */
 export function optimizeDatabaseConnection(db: Database.Database): void {
   // 忙碌超时必须在任何可能获取锁的操作之前设置。
   db.pragma(`busy_timeout = ${PerformanceConfig.database.busyTimeout}`);
@@ -256,21 +224,16 @@ export function optimizeDatabaseConnection(db: Database.Database): void {
   const journalMode = String(db.pragma("journal_mode", { simple: true })).toLowerCase();
   if (journalMode !== "wal") db.pragma("journal_mode = WAL");
 
-  // 基础优化
   db.pragma("synchronous = NORMAL");
   db.pragma("foreign_keys = ON");
 
-  // WAL 优化
   db.pragma(`wal_autocheckpoint = ${PerformanceConfig.database.walCheckpoint}`);
 
-  // 缓存优化
   db.pragma(`cache_size = ${PerformanceConfig.database.cacheSize}`);
   db.pragma("temp_store = MEMORY");
 
-  // 内存映射
   db.pragma(`mmap_size = ${PerformanceConfig.database.mmapSize}`);
 
-  // 查询优化
   try {
     db.pragma("optimize");
   } catch {
@@ -278,13 +241,7 @@ export function optimizeDatabaseConnection(db: Database.Database): void {
   }
 }
 
-/**
- * 索引提示助手
- */
 export class IndexHintBuilder {
-  /**
-   * 为查询选择最佳索引
-   */
   static selectIndexForQuery(options: {
     hasFolder: boolean;
     includeSubfolders: boolean;
@@ -299,12 +256,10 @@ export class IndexHintBuilder {
       return "items i";
     }
 
-    // 随机排序且无文件夹过滤
     if (sort === "random" && !hasFolder) {
       return "items i INDEXED BY idx_items_random";
     }
 
-    // 有文件夹且包含子文件夹
     if (hasFolder && includeSubfolders) {
       const scopeIndex = sort === "random"
         ? "idx_scope_folder_random"
@@ -312,19 +267,16 @@ export class IndexHintBuilder {
       return `item_folder_scope scope INDEXED BY ${scopeIndex}`;
     }
 
-    // 直接文件夹成员
     if (hasFolder && !includeSubfolders && sort === "random") {
       return "item_folders direct_folder INDEXED BY idx_item_folders_folder_random";
     }
 
-    // 无文件夹且无搜索过滤
     if (!hasFolder && !hasSearchFilters) {
       if (sort === "name") return "items i INDEXED BY idx_items_name";
       if (sort === "newest" || sort === "oldest") return "items i INDEXED BY idx_items_modified";
       return "items i";
     }
 
-    // 默认：让查询优化器选择
     return "items i";
   }
 }

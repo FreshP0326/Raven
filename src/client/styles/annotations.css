@@ -91,6 +91,7 @@
   box-shadow: var(--shadow-pop);
   transform-origin: center center;
   pointer-events: auto;
+  animation: popover-in var(--duration-fast) var(--ease-out) both;
 }
 
 .region-hover-tooltip.is-v-top {
@@ -213,6 +214,7 @@
   cursor: default;
   container-type: inline-size;
   --scrollbar-thumb-color: var(--scrollbar-thumb);
+  animation: popover-in var(--duration-fast) var(--ease-out) both;
 }
 .region-editor-head, .region-editor-footer, .region-color-swatches, .region-editor-save {
   display: flex;
@@ -283,11 +285,15 @@
   border-radius: 50%;
   border: 0;
   background: var(--swatch);
-  transition: none;
+  transition: transform var(--duration-fast) var(--ease-spring), box-shadow var(--duration-fast) var(--ease-out);
   cursor: pointer;
+}
+.region-color-swatch:hover {
+  transform: scale(1.18);
 }
 .region-color-swatch:last-child { border: 1px solid #cfd1d5; }
 .region-color-swatch[aria-checked=true] {
+  transform: scale(1.12);
   box-shadow: 0 0 0 2px var(--surface-raised), 0 0 0 4px var(--swatch);
 }
 .region-color-swatch:last-child[aria-checked=true] {
@@ -353,6 +359,11 @@ html[data-theme="light"][data-theme-preset="ocean"] .region-editor-save {
   color: var(--text-primary);
   font-size: 12px;
   box-shadow: var(--shadow-toast);
+  animation: banner-center-down var(--duration-base) var(--ease-out) both;
+}
+@keyframes banner-center-down {
+  from { opacity: 0; transform: translate(-50%, -8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
 }
 
 .region-mode-banner button {

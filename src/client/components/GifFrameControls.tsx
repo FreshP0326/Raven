@@ -2,9 +2,10 @@ import { BookmarkPlus, LoaderCircle, Pause, Play, SkipBack, SkipForward } from "
 import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { decodeGifFrames, type DecodedGif } from "../gif-decoder";
 import { isEditableElement } from "../shortcuts";
+import { prefersReducedMotion } from "../motion";
 import { findAdjacentBookmark, formatTimecode, sortTimelineBookmarks, stepFrameIndex } from "../timeline-bookmarks";
 import type { TimelineBookmark } from "../types";
-import { TimelineBookmarkStrip } from "./TimelineBookmarkBar";
+import { TimelineBookmarkStrip, TimelineMarkers } from "./TimelineBookmarkBar";
 
 interface GifFramePlayerProps {
   itemId: string;
@@ -85,18 +86,27 @@ export const GifFramePlayer = memo(function GifFramePlayer({
   const [loading, setLoading] = useState(true);
   const [decodeError, setDecodeError] = useState("");
   const [frameIndex, setFrameIndex] = useState(0);
-  const [playing, setPlaying] = useState(true);
+  const [playing, setPlaying] = useState(() => !prefersReducedMotion());
   const [speed, setSpeed] = useState<number>(1);
   const [scrubbing, setScrubbing] = useState(false);
   const [creatingBookmark, setCreatingBookmark] = useState(false);
-  const [hoveredBookmark, setHoveredBookmark] = useState<TimelineBookmark | null>(null);
+  const [hud, setHud] = useState<{ label: string; icon: "play" | "pause" | "step"; nonce: number } | null>(null);
+  const hudTimerRef = useRef<number | null>(null);
+  const showHud = useCallback((label: string, icon: "play" | "pause" | "step") => {
+    setHud((prev) => ({ label, icon, nonce: (prev?.nonce ?? 0) + 1 }));
+    if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = window.setTimeout(() => {
+      hudTimerRef.current = null;
+      setHud(null);
+    }, 540);
+  }, []);
 
   useEffect(() => {
     setDecoded(null);
     setLoading(true);
     setDecodeError("");
     setFrameIndex(0);
-    setPlaying(true);
+    setPlaying(!prefersReducedMotion());
     setCreatingBookmark(false);
 
     const cacheKey = `${itemId}:${src}`;
@@ -210,7 +220,8 @@ export const GifFramePlayer = memo(function GifFramePlayer({
     if (totalFrames <= 0) return;
     setPlaying(false);
     setFrameIndex((prev) => stepFrameIndex(prev, totalFrames, delta, true));
-  }, [totalFrames]);
+    showHud(delta < 0 ? "-1 帧" : "+1 帧", "step");
+  }, [showHud, totalFrames]);
 
   const jumpToBookmark = useCallback((bm: Pick<TimelineBookmark, "timeSec" | "frameIndex">) => {
     if (!decoded || decoded.frames.length === 0) return;
@@ -239,7 +250,11 @@ export const GifFramePlayer = memo(function GifFramePlayer({
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.code === "Space") {
       event.preventDefault();
-      setPlaying((v) => !v);
+      setPlaying((v) => {
+        const next = !v;
+        showHud(next ? "播放" : "暂停", next ? "play" : "pause");
+        return next;
+      });
     } else if (event.key === ",") {
       event.preventDefault();
       stepFrame(-1);
@@ -276,6 +291,7 @@ export const GifFramePlayer = memo(function GifFramePlayer({
   const pendingFrameRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (scrubRafRef.current) cancelAnimationFrame(scrubRafRef.current);
+    if (hudTimerRef.current !== null) window.clearTimeout(hudTimerRef.current);
   }, []);
   const frameFromPointer = (clientX: number): number => {
     const rect = scrubRectRef.current ?? trackRef.current?.getBoundingClientRect();
@@ -298,6 +314,13 @@ export const GifFramePlayer = memo(function GifFramePlayer({
         />
       )}
 
+      {hud && (
+        <div key={hud.nonce} className="media-feedback-hud" aria-hidden="true">
+          {hud.icon === "play" ? <Play size={16} /> : hud.icon === "pause" ? <Pause size={16} /> : null}
+          <span>{hud.label}</span>
+        </div>
+      )}
+
       <div
         className="gif-frame-dock"
         onPointerDown={(event) => event.stopPropagation()}
@@ -316,7 +339,7 @@ export const GifFramePlayer = memo(function GifFramePlayer({
           <>
             <div
               ref={trackRef}
-              className="timeline-scrubber"
+              className={`timeline-scrubber${scrubbing ? " is-scrubbing" : ""}`}
               role="slider"
               aria-label="GIF 帧时间轴"
               aria-valuemin={1}
@@ -359,51 +382,10 @@ export const GifFramePlayer = memo(function GifFramePlayer({
             >
               <div className="timeline-track-bg">
                 <div className="timeline-track-fill" style={{ width: "100%", transformOrigin: "left", transform: `scaleX(${progressPct / 100})` }} />
-                <div className="timeline-track-thumb" style={{ left: `${progressPct}%` }} />
               </div>
+              <div className="timeline-track-thumb" style={{ left: `${progressPct}%` }} />
 
-              {totalFrames > 1 && sortedBookmarks.map((bm) => {
-                const pct = bm.frameIndex !== null
-                  ? Math.max(0, Math.min(100, (bm.frameIndex / (totalFrames - 1)) * 100))
-                  : totalDurationSec > 0
-                    ? Math.max(0, Math.min(100, (bm.timeSec / totalDurationSec) * 100))
-                    : 0;
-                return (
-                  <button
-                    key={bm.id}
-                    type="button"
-                    className="timeline-marker-pin"
-                    style={{ left: `${pct}%`, ["--pin-color" as string]: bm.color || "#6ee7b7" }}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      jumpToBookmark(bm);
-                    }}
-                    onMouseEnter={() => setHoveredBookmark(bm)}
-                    onMouseLeave={() => setHoveredBookmark((prev) => (prev?.id === bm.id ? null : prev))}
-                    aria-label={`跳转到书签 第 ${(bm.frameIndex ?? 0) + 1} 帧`}
-                  />
-                );
-              })}
-
-              {hoveredBookmark && (
-                <div
-                  className="timeline-marker-popover"
-                  style={{
-                    left: `${Math.max(8, Math.min(92, totalFrames > 1 && hoveredBookmark.frameIndex !== null
-                      ? (hoveredBookmark.frameIndex / (totalFrames - 1)) * 100
-                      : totalDurationSec > 0
-                        ? (hoveredBookmark.timeSec / totalDurationSec) * 100
-                        : 50))}%`,
-                  }}
-                >
-                  <strong>
-                    {hoveredBookmark.frameIndex !== null ? `第 ${hoveredBookmark.frameIndex + 1} 帧 · ` : ""}
-                    {formatTimecode(hoveredBookmark.timeSec, true)}
-                  </strong>
-                  <span>{hoveredBookmark.note || "（无批注）"}</span>
-                </div>
-              )}
+              <TimelineMarkers key={itemId} kind="gif" bookmarks={sortedBookmarks} duration={totalDurationSec} frames={totalFrames} onSeek={jumpToBookmark} />
             </div>
 
             <div className="gif-controls-row">
@@ -411,7 +393,11 @@ export const GifFramePlayer = memo(function GifFramePlayer({
                 <button
                   type="button"
                   className="media-ctrl-btn is-primary"
-                  onClick={() => setPlaying((v) => !v)}
+                  onClick={() => setPlaying((v) => {
+                    const next = !v;
+                    showHud(next ? "播放" : "暂停", next ? "play" : "pause");
+                    return next;
+                  })}
                   title={playing ? "暂停 (Space)" : "播放 (Space)"}
                   aria-label={playing ? "暂停" : "播放"}
                 >
