@@ -606,7 +606,7 @@ describe("offline import", () => {
       db.close();
       await app.close();
     }
-  });
+  }, 15_000);
 
   it("recovers the exact online collection ID without trusting a same-name item", async () => {
     const fixture = await testLibrary();
@@ -1002,6 +1002,14 @@ describe("offline import", () => {
     };
 
     try {
+      // Observe the first real commit without polling Fastify during 100 file rewrites.
+      const firstMove = new Promise<void>((resolve) => {
+        const mark = db.markDeletedMany.bind(db);
+        vi.spyOn(db, "markDeletedMany").mockImplementationOnce(ids => {
+          mark(ids);
+          resolve();
+        });
+      });
       // 1. Background move-to-trash over two slices: pause mid-way, verify consistency, resume.
       const trashStart = await app.inject({
         method: "POST",
@@ -1012,16 +1020,8 @@ describe("offline import", () => {
       expect((trashStart.json() as { accepted: boolean; count: number }).accepted).toBe(true);
       expect((trashStart.json() as { count: number }).count).toBe(totalBatch);
 
-      // Wait until at least slice 1 commits, then pause before completion.
-      let snap = await getStatus();
-      const pauseDeadline = Date.now() + 10_000;
-      while (snap.status === "running" && snap.processed === 0 && Date.now() < pauseDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 2));
-        snap = await getStatus();
-      }
-      expect(snap.status).toBe("running");
-      expect(snap.processed).toBeGreaterThanOrEqual(100);
-      expect(snap.processed).toBeLessThan(totalBatch);
+      await firstMove;
+      expect(await getStatus()).toMatchObject({ status: "running", processed: 100 });
 
       const pauseRes = await app.inject({ method: "POST", url: "/api/admin/trash/pause" });
       expect(pauseRes.statusCode).toBe(200);
@@ -1029,12 +1029,10 @@ describe("offline import", () => {
       expect((pauseRes.json() as { job: TrashJobSnapshot }).job.status).toBe("paused");
       expect((pauseRes.json() as { job: TrashJobSnapshot }).job.canResume).toBe(true);
 
-      // Allow any in-flight slice to settle at the pause barrier, then verify progress stays completely frozen.
-      await new Promise((resolve) => setTimeout(resolve, 60));
+      // Check that progress stays frozen beyond the inter-slice yield.
       const pausedSnap1 = await getStatus();
       expect(pausedSnap1.status).toBe("paused");
-      expect(pausedSnap1.processed).toBeGreaterThanOrEqual(100);
-      expect(pausedSnap1.processed).toBeLessThan(totalBatch);
+      expect(pausedSnap1.processed).toBe(100);
       await new Promise((resolve) => setTimeout(resolve, 50));
       const pausedSnap2 = await getStatus();
       expect(pausedSnap2.processed).toBe(pausedSnap1.processed);

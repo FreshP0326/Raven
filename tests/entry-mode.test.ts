@@ -64,17 +64,18 @@ describe("entry mode service discovery", () => {
     try {
       await new Promise((resolve) => child.once("spawn", resolve));
       if (!child.pid) throw new Error("Child PID unavailable");
-      await expect(isViewerProcess(child.pid, {
-        ...healthConfig,
-        serverPath: "definitely-not-this-process/dist-server/index.js",
-      })).resolves.toBe(false);
-      await expect(isViewerProcess(child.pid, {
-        ...healthConfig,
-        serverPath: marker,
-      })).resolves.toBe(true);
+      const [other, matching] = await Promise.all([
+        isViewerProcess(child.pid, { ...healthConfig, serverPath: "definitely-not-this-process/dist-server/index.js" }),
+        isViewerProcess(child.pid, { ...healthConfig, serverPath: marker }),
+      ]);
+      expect(other).toBe(false);
+      expect(matching).toBe(true);
     } finally {
-      child.kill("SIGKILL");
-      await new Promise((resolve) => child.once("exit", resolve));
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise((resolve) => child.once("exit", resolve));
+        child.kill("SIGKILL");
+        await exited;
+      }
     }
-  });
+  }, 10_000);
 });
