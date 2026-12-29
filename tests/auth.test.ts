@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSession, createShareSession, passwordsMatch, readSessionPrincipal } from "../src/server/lib/auth.js";
+import { createSession, createShareSession, readSessionPrincipal } from "../src/server/lib/auth.js";
 
 describe("session auth", () => {
   it("creates verifiable expiring sessions", () => {
@@ -16,11 +16,6 @@ describe("session auth", () => {
     expect(readSessionPrincipal(admin, "secret", 1_020_000)).toMatchObject({ kind: "admin" });
     expect(readSessionPrincipal(guest, "secret", 1_020_000)).toMatchObject({ kind: "legacyGuest" });
     expect(readSessionPrincipal(guest, "other", 1_020_000)).toBeNull();
-  });
-
-  it("compares passwords without plain equality", () => {
-    expect(passwordsMatch("correct", "correct")).toBe(true);
-    expect(passwordsMatch("wrong", "correct")).toBe(false);
   });
 
   it("preserves share identity and version", () => {

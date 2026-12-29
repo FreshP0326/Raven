@@ -264,6 +264,11 @@ describe("CreatorAvatarService & HTTP integration", () => {
 
     registerVaultHttpServer(app, profiles, manager, {
       avatarTransport: transport,
+      // Candidate approval also starts a gallery sync. Keep it off the live network.
+      galleryTransport: {
+        async enumerate() { return []; },
+        async download() { throw new Error("Unexpected gallery download"); },
+      },
       adminPassword: "admin-password",
       guestPassword: "guest-password",
       sessionSecret: "s".repeat(32),

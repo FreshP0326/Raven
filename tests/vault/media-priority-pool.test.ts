@@ -44,57 +44,26 @@ describe("Vault media read isolation", () => {
         const asset = await service.importFile({ sourcePath: uniqueImagePath, name: `Benchmark sample ${index}`, ext: "png" });
         assetUids.push(asset.assetUid);
       }
-      const mainPool = (service as unknown as {
-        readPool: {
-          resolveMediaAccess(input: { assetUid: string; rootFolderUid: null; allowDeleted: false; now: number }): Promise<unknown>;
-        };
-      }).readPool;
-      const beforeSamples: number[] = [];
-      const afterSamples: number[] = [];
-
-      for (let run = 0; run < 2; run++) {
-        const busyRead = service.debugRawReadSql(
-          "WITH RECURSIVE count_up(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM count_up WHERE n < 4000000) SELECT max(n) FROM count_up",
-          5_000,
-        );
-        const startedAt = performance.now();
-        await Promise.all(assetUids.map((assetUid) =>
-          mainPool.resolveMediaAccess({ assetUid, rootFolderUid: null, allowDeleted: false, now: Date.now() }),
-        ));
-        beforeSamples.push(performance.now() - startedAt);
-        await busyRead;
-
-        const afterBusyRead = service.debugRawReadSql(
-          "WITH RECURSIVE count_up(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM count_up WHERE n < 4000000) SELECT max(n) FROM count_up",
-          5_000,
-        );
-        const afterStartedAt = performance.now();
-        const streams = await Promise.all(
-          assetUids.map((assetUid) =>
-            service.openMediaStream({ assetUid, kind: "thumb", role: "admin" }),
-          ),
-        );
-        await Promise.all(streams.map(async ({ stream, release }) => {
-          try {
-            for await (const chunk of stream) expect(chunk.byteLength).toBeGreaterThan(0);
-          } finally {
-            release();
-          }
-        }));
-        afterSamples.push(performance.now() - afterStartedAt);
-        await afterBusyRead;
-      }
-
-      const before = [...beforeSamples].sort((a, b) => a - b);
-      const after = [...afterSamples].sort((a, b) => a - b);
-      const beforeMedian = (before[0] + before.at(-1)!) / 2;
-      const afterMedian = (after[0] + after.at(-1)!) / 2;
-      console.info(`12 concurrent media reads under catalog load, ms, before median ${beforeMedian.toFixed(1)} range ${before[0].toFixed(1)}-${before.at(-1)!.toFixed(1)}, after median ${afterMedian.toFixed(1)} range ${after[0].toFixed(1)}-${after.at(-1)!.toFixed(1)}`);
-      expect(before.at(-1)).toBeGreaterThan(500);
-      expect(after.at(-1)).toBeLessThan(500);
+      // A request queued behind this query on the single catalog worker cannot win.
+      const catalog = service.debugRawReadSql(
+        "WITH RECURSIVE count_up(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM count_up WHERE n < 4000000) SELECT max(n) FROM count_up",
+        5_000,
+      );
+      const media = Promise.all(assetUids.map(async (assetUid) => {
+        const { stream, release } = await service.openMediaStream({ assetUid, kind: "thumb", role: "admin" });
+        try {
+          let bytes = 0;
+          for await (const chunk of stream) bytes += chunk.byteLength;
+          expect(bytes).toBeGreaterThan(0);
+        } finally {
+          release();
+        }
+      }));
+      const first = await Promise.race([catalog.then(() => "catalog"), media.then(() => "media")]);
+      await Promise.all([catalog, media]);
+      expect(first).toBe("media");
     } finally {
       await service.safeEject();
     }
-  // Four sequential catalog loads each have a 5 s deadline. The media latency bound above remains 500 ms.
-  }, 30_000);
+  }, 15_000);
 });

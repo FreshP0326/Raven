@@ -235,7 +235,7 @@ it("finds exact and one-bit band neighbors across the word boundary without dupl
 
 it("reuses folder matches across restarts and re-ranks after hash, membership and rating changes", async () => {
   const path = join(await makeLibrary(), "settings.json");
-  const entries = sampleHashes(2200);
+  const entries = sampleHashes(2048); // Minimum size for the on-disk pair cache.
   const copy = (i: number, j: number) => {
     entries[i].hi = entries[j].hi;
     entries[i].lo = entries[j].lo;
@@ -267,9 +267,10 @@ it("reuses folder matches across restarts and re-ranks after hash, membership an
   entries.splice(2, 1);
   entries.push({ item: item("added"), hi: entries[0].hi, lo: entries[0].lo ^ 511 });
   entries.reverse();
-  expect(await scan(path, 85, true)).toEqual(await scan(path + "-full"));
+  const fresh = await scan(path + "-full");
+  expect(await scan(path, 85, true)).toEqual(fresh);
   expect(removed.sort()).toEqual(["0", "3", "added"]);
   expect(await scan(path, 87)).toEqual(await scan(path + "-other", 87));
   await writeFile(file, "truncated");
-  expect(await scan(path)).toEqual(await scan(path + "-fresh"));
+  expect(await scan(path)).toEqual(fresh);
 });

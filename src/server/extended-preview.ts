@@ -15,7 +15,7 @@ async function textPage(text: string): Promise<Buffer> {
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = "#fff";
-  ctx.font = '28px Consolas, "Microsoft YaHei", sans-serif';
+  ctx.font = '28px Consolas, "Microsoft YaHei", "DejaVu Sans", sans-serif';
   let y = 58;
   for (const line of text.replace(/\t/g, "    ").split(/\r?\n/)) {
     const chars = Array.from(line.slice(0, 2400));

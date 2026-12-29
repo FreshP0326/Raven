@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SyncRateLimiter, bucketForUrl, parseRetryAfterMs } from "../src/server/sync-rate-limiter.js";
 
 describe("SyncRateLimiter", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("separates API and CDN buckets across sites", () => {
     expect(bucketForUrl(new URL("https://danbooru.donmai.us/posts.json"), "api")).toBe("danbooru-api");
     expect(bucketForUrl(new URL("https://cdn.donmai.us/original/ab/cd.png"), "cdn")).toBe("danbooru-cdn");
@@ -67,12 +71,13 @@ describe("SyncRateLimiter", () => {
   });
 
   it("releases only a single probe token immediately after a 429 cooldown instead of a full burst", async () => {
+    vi.useFakeTimers();
     const limiter = new SyncRateLimiter({
       "danbooru-cdn": { baseRps: 2, minRps: 1, burst: 8, maxConcurrent: 8 },
     });
     const waitMs = limiter.reportRateLimit("danbooru-cdn", 429, "2");
     expect(waitMs).toBe(2_000);
-    await new Promise((r) => setTimeout(r, 2_050));
+    await vi.advanceTimersByTimeAsync(2_000);
 
     const rel1 = await limiter.acquire("danbooru-cdn");
     let secondImmediate = false;
@@ -80,8 +85,9 @@ describe("SyncRateLimiter", () => {
       secondImmediate = true;
       rel();
     });
-    await new Promise((r) => setTimeout(r, 40));
+    await vi.advanceTimersByTimeAsync(999);
     expect(secondImmediate).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
     rel1();
     await secondWait;
     expect(secondImmediate).toBe(true);

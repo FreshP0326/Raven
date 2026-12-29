@@ -501,7 +501,12 @@ describe("creator subscriptions",()=>{
       },
       async download(_post,directory) {
         parallel.push(++active);
-        await new Promise(resolve=>setTimeout(resolve,15));
+        // After five successful downloads a second slot must open, even on slow disks.
+        if (parallel.length === 6) {
+          await vi.waitFor(() => expect(parallel.length).toBeGreaterThan(6), { timeout: 3000 });
+        } else {
+          await new Promise(resolve=>setTimeout(resolve,15));
+        }
         writeFileSync(join(directory,"original"),image);
         active--;
       },

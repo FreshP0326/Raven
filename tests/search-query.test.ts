@@ -35,14 +35,9 @@ describe("search query parser", () => {
 
   it("reports the location of invalid syntax", () => {
     expect(() => parseSearchQuery('标签:"未闭合')).toThrowError(SearchSyntaxError);
-    expect.assertions(4);
-    try {
-      parseSearchQuery("未知字段:值");
-    } catch (error) {
-      expect(error).toBeInstanceOf(SearchSyntaxError);
-      expect((error as SearchSyntaxError).start).toBe(0);
-      expect((error as SearchSyntaxError).end).toBeGreaterThan(0);
-    }
+    expect(() => parseSearchQuery("未知字段:值")).toThrowError(
+      expect.objectContaining({ start: 0, end: "未知字段".length }),
+    );
   });
 });
 

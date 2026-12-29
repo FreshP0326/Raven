@@ -1,9 +1,11 @@
+import { offlineEagle } from "./offline-eagle";
+import { listenForFetch } from "./listen-for-fetch";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ViewerDatabase } from "../src/server/db";
 import { registerImportRoutes } from "../src/server/import-routes";
 import { ImportService } from "../src/server/import-service";
@@ -13,15 +15,6 @@ import type { EagleItem, EagleTagGroup } from "../src/server/types";
 
 const tempDirs: string[] = [];
 const openDbs: ViewerDatabase[] = [];
-
-async function refusedUrl(): Promise<string> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : 0;
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return `http://127.0.0.1:${port}`;
-}
 
 async function createTestWorkspace(items: EagleItem[], tagsGroups: EagleTagGroup[] = [], eagleApiUrl?: string) {
   const root = await mkdtemp(join(tmpdir(), "raven-meta-edit-"));
@@ -53,7 +46,7 @@ async function createTestWorkspace(items: EagleItem[], tagsGroups: EagleTagGroup
   db.replaceFolders([{ id: "F1", name: "设计稿", children: [] }]);
   db.upsertItems(items);
 
-  const service = new ImportService(eagleApiUrl ?? await refusedUrl(), () => libraryDir, dataDir, () => "profile-1");
+  const service = new ImportService(eagleApiUrl ?? offlineEagle(), () => libraryDir, dataDir, () => "profile-1");
   const app = Fastify();
   registerImportRoutes(app, async () => true, service, () => "profile-1", db);
   await app.ready();
@@ -62,6 +55,7 @@ async function createTestWorkspace(items: EagleItem[], tagsGroups: EagleTagGroup
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (openDbs.length > 0) {
     openDbs.pop()?.close();
   }
@@ -343,7 +337,7 @@ describe("metadata online editing & tag groups", () => {
       }
       res.writeHead(404).end();
     });
-    await new Promise<void>((resolve) => eagleMock.listen(0, "127.0.0.1", resolve));
+    await listenForFetch(eagleMock);
     const address = eagleMock.address();
     const port = typeof address === "object" && address ? address.port : 0;
 
@@ -521,7 +515,7 @@ describe("metadata online editing & tag groups", () => {
 
     // Non-admin route guard -> 403
     const deniedApp = Fastify();
-    const deniedService = new ImportService(await refusedUrl(), () => libraryDir, join(libraryDir, "..", "data"), () => "profile-1");
+    const deniedService = new ImportService("http://denied.invalid", () => libraryDir, join(libraryDir, "..", "data"), () => "profile-1");
     registerImportRoutes(deniedApp, async (_req, reply) => {
       await reply.code(403).send({ error: "仅管理员可操作" });
       return false;
@@ -582,7 +576,7 @@ describe("metadata online editing & tag groups", () => {
       }
       res.writeHead(404).end();
     });
-    await new Promise<void>((resolve) => eagleMock.listen(0, "127.0.0.1", resolve));
+    await listenForFetch(eagleMock);
     const address = eagleMock.address();
     const port = typeof address === "object" && address ? address.port : 0;
 

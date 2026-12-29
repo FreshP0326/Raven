@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { listenForFetch } from "./listen-for-fetch";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -153,17 +154,14 @@ describe("P04 Remote Access (env-config, endpoint discovery, URL validation, QR 
         return { ok: true };
       });
 
-      const probe = createServer();
-      await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", () => resolve()));
-      const activePort = (probe.address() as { port: number }).port;
-      await new Promise<void>((resolve) => probe.close(() => resolve()));
+      let activePort = 0;
       let restartCount = 0;
 
       registerRemoteAccessRoutes(app, {
         envPath,
         dataDir,
         activeHost: "127.0.0.1",
-        activePort,
+        get activePort() { return activePort; },
         activeAllowLanHttp: false,
         activeSecureCookies: false,
         activePublicUrl: "",
@@ -187,7 +185,9 @@ describe("P04 Remote Access (env-config, endpoint discovery, URL validation, QR 
         }),
         onScheduleRestart: () => { restartCount += 1; },
       });
-      await app.listen({ host: "127.0.0.1", port: activePort });
+      await app.ready();
+      await listenForFetch(app.server);
+      activePort = (app.server.address() as { port: number }).port;
 
       try {
         expect((await app.inject({ method: "GET", url: "/api/admin/remote-access" })).statusCode).toBe(401);

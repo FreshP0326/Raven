@@ -7,40 +7,24 @@ import {
 const LOCAL_URL = "http://127.0.0.1:4177";
 
 describe("classifyDesktopWindowOpen", () => {
-  it("routes same-origin original media URLs to an authenticated media window", () => {
-    expect(classifyDesktopWindowOpen(`${LOCAL_URL}/media/ITEM100/original?v=123`, LOCAL_URL)).toEqual({
-      action: "media-window",
-      url: `${LOCAL_URL}/media/ITEM100/original?v=123`,
-    });
-    expect(classifyDesktopWindowOpen(`${LOCAL_URL}/media/ITEM100/original?v=123&deleted=1`, LOCAL_URL)).toEqual({
-      action: "media-window",
-      url: `${LOCAL_URL}/media/ITEM100/original?v=123&deleted=1`,
-    });
+  it("preserves query parameters and opens only recognized media routes in the authenticated window", () => {
+    const avatar = "/media/creator-avatar/" + "a".repeat(64);
+    for (const path of [
+      "/media/ITEM100/original?v=123", "/media/ITEM100/original?v=123&deleted=1",
+      "/media/ITEM100/preview", "/media/ITEM100/preview.webp?v=123",
+      "/media/ITEM100/thumbnail", "/media/ITEM100/thumbnail.webp?v=123&thumb=2",
+      avatar, avatar + ".webp",
+    ]) {
+      const url = LOCAL_URL + path;
+      expect(classifyDesktopWindowOpen(url, LOCAL_URL), path).toEqual({ action: "media-window", url });
+    }
   });
 
-  it.each([
-    "/media/ITEM100/preview",
-    "/media/ITEM100/preview.webp?v=123",
-    "/media/ITEM100/thumbnail",
-    "/media/ITEM100/thumbnail.webp?v=123&thumb=2",
-    `/media/creator-avatar/${"a".repeat(64)}`,
-    `/media/creator-avatar/${"a".repeat(64)}.webp`,
-  ])("routes same-origin %s to media-window", (path) => {
-    expect(classifyDesktopWindowOpen(`${LOCAL_URL}${path}`, LOCAL_URL)).toEqual({
-      action: "media-window",
-      url: `${LOCAL_URL}${path}`,
-    });
-  });
-
-  it("routes same-origin download URLs to download", () => {
-    expect(classifyDesktopWindowOpen(`${LOCAL_URL}/media/ITEM100/download`, LOCAL_URL)).toEqual({
-      action: "download",
-      url: `${LOCAL_URL}/media/ITEM100/download`,
-    });
-    expect(classifyDesktopWindowOpen(`${LOCAL_URL}/media/ITEM100/download?deleted=1`, LOCAL_URL)).toEqual({
-      action: "download",
-      url: `${LOCAL_URL}/media/ITEM100/download?deleted=1`,
-    });
+  it("downloads originals from the library or trash", () => {
+    for (const query of ["", "?deleted=1"]) {
+      const url = LOCAL_URL + "/media/ITEM100/download" + query;
+      expect(classifyDesktopWindowOpen(url, LOCAL_URL)).toEqual({ action: "download", url });
+    }
   });
 
   it("sends cross-origin media URLs and same-origin non-media routes to external", () => {
