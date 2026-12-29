@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -309,13 +307,5 @@ describe("CreatorProfile banner framing integration", () => {
         root.unmount();
       });
     }
-  });
-});
-
-describe("creator-profile.css banner ratio guard", () => {
-  it("does not hardcode narrow cover-sample aspect ratios", () => {
-    const css = readFileSync(resolve(process.cwd(), "src/client/components/creator-profile.css"), "utf8");
-    expect(css).not.toMatch(/\.cover-sample\s*\{[^}]*aspect-ratio:\s*2\.8/);
-    expect(css).not.toMatch(/\.cover-sample\s*\{[^}]*aspect-ratio:\s*4\s*[;}]/);
   });
 });

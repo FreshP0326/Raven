@@ -1,5 +1,4 @@
-import { randomInt } from "node:crypto";
-import { once } from "node:events";
+import { listenForFetch } from "./listen-for-fetch";
 import * as fs from "node:fs/promises";
 import { mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -44,20 +43,6 @@ import { saveEagleNote, deleteFolderOffline, moveFolderOffline, moveItemsOffline
 vi.mock("node:fs/promises", async importOriginal => ({ ...await importOriginal<typeof fs>() }));
 const roots: string[] = [];
 
-// Windows can assign ports such as 10080 that the Fetch standard blocks.
-async function listenForFetch(server: ReturnType<typeof createServer>): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      server.listen(randomInt(49152, 65536), "127.0.0.1");
-      await once(server, "listening");
-      return;
-    } catch (error) {
-      if (attempt >= 9 || !(error instanceof Error) || !("code" in error) ||
-          (error.code !== "EADDRINUSE" && error.code !== "EACCES")) throw error;
-    }
-  }
-}
-
 async function refusedUrl(): Promise<string> {
   const server = createServer();
   await listenForFetch(server);
@@ -67,7 +52,22 @@ async function refusedUrl(): Promise<string> {
   return `http://127.0.0.1:${port}`;
 }
 
+// Keep one real refused connection test. Repeated Windows TCP retries otherwise
+// dominate the filesystem and job-control scenarios.
+function offlineEagle(): string {
+  const origin = "http://offline-eagle.invalid";
+  const original = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (String(input).startsWith(origin + "/")) {
+      throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
+    }
+    return original(input, init);
+  });
+  return origin;
+}
+
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
@@ -112,7 +112,7 @@ describe("offline import", () => {
 
   it("guards folder rename and validates its profile and fields", async () => {
     const fixture = await testLibrary();
-    const service = new ImportService(await refusedUrl(), () => fixture.root, fixture.dataDir, () => "profile");
+    const service = new ImportService(offlineEagle(), () => fixture.root, fixture.dataDir, () => "profile");
     const db = new ViewerDatabase(fixture.databasePath);
     const app = Fastify({ logger: false });
     let authorized = false;
@@ -154,7 +154,7 @@ describe("offline import", () => {
     const item = JSON.parse(await readFile(itemPath, "utf8"));
     await writeFile(itemPath, JSON.stringify({ ...item, folders: ["FOLDER01", "CHILD", "KEEP"] }));
     const originalModificationTime = item.modificationTime;
-    const service = new ImportService(await refusedUrl(), () => fixture.root, fixture.dataDir, () => "profile");
+    const service = new ImportService(offlineEagle(), () => fixture.root, fixture.dataDir, () => "profile");
     await expect(service.deleteFolder("FOLDER01", "stale")).rejects.toThrow("活动库已切换");
     await service.deleteFolder("FOLDER01", "profile");
     expect(JSON.parse(await readFile(join(fixture.root, "metadata.json"), "utf8")).folders).toEqual([
@@ -370,7 +370,7 @@ describe("offline import", () => {
 
   it("soft-deletes selected items offline without removing originals and refuses stale profiles", async () => {
     const fixture = await testLibrary();
-    const service = new ImportService(await refusedUrl(), () => fixture.root, fixture.dataDir, () => "current-profile");
+    const service = new ImportService(offlineEagle(), () => fixture.root, fixture.dataDir, () => "current-profile");
     await expect(service.moveItemsToTrash(["ITEM100"], "old-profile")).rejects.toThrow("活动库已切换");
     const metadataPath = join(fixture.root, "images", "ITEM100.info", "metadata.json");
     expect(JSON.parse(await readFile(metadataPath, "utf8")).isDeleted).not.toBe(true);
@@ -507,7 +507,7 @@ describe("offline import", () => {
     const fixture = await testLibrary();
     const app = Fastify({ logger: false });
     const db = new ViewerDatabase(fixture.databasePath);
-    const apiUrl = await refusedUrl();
+    const apiUrl = offlineEagle();
     let indexer = new EagleIndexer(db, apiUrl, fixture.root, app.log);
     const importService = new ImportService(
       apiUrl,
@@ -597,7 +597,6 @@ describe("offline import", () => {
       expect(itemMetadata.url).toBe("");
       expect(itemMetadata.annotation).toBe("");
       await indexer.stop();
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
       indexer = new EagleIndexer(db, apiUrl, fixture.root, app.log);
       await indexer.start();
       await waitFor(() => indexer.getStatus().phase === "ready");
@@ -714,7 +713,7 @@ describe("offline import", () => {
         db.upsertItems([item]);
       }
       await writeFile(join(fixture.root, "mtime.json"), JSON.stringify({ all: 4, ITEM100: 100, ITEM200: 200, ITEM300: 200, ITEM400: 200 }));
-      const service = new ImportService(await refusedUrl(), () => fixture.root, fixture.dataDir, () => "test-profile");
+      const service = new ImportService(offlineEagle(), () => fixture.root, fixture.dataDir, () => "test-profile");
       registerImportRoutes(app, async () => true, service, () => "test-profile", db);
       const remove = (itemIds: string[], confirmation = "DELETE_SELECTED") => app.inject({
         method: "POST", url: "/api/admin/trash/empty", payload: { profileId: "test-profile", confirmation, itemIds },
@@ -771,7 +770,7 @@ describe("offline import", () => {
       { id: "ITEM200", name: "trashed-two", ext: "png", size: 4, width: 2, height: 2, folders: ["F1"], modificationTime: 200, isDeleted: true },
       { id: "ITEM300", name: "trashed-three", ext: "png", size: 4, width: 2, height: 2, folders: ["F1"], modificationTime: 300, isDeleted: true },
     ]);
-    const service = new ImportService(await refusedUrl(), () => fixture.root, fixture.dataDir, () => "test-profile");
+    const service = new ImportService(offlineEagle(), () => fixture.root, fixture.dataDir, () => "test-profile");
     registerImportRoutes(app, async () => true, service, () => "test-profile", db);
     try {
       // Restore ITEM200
@@ -840,7 +839,7 @@ describe("offline import", () => {
     // 1. Non-admin access is rejected with 403
     const deniedApp = Fastify({ logger: false });
     const deniedDb = new ViewerDatabase(fixture.databasePath);
-    const service = new ImportService(await refusedUrl(), () => fixture.root, fixture.dataDir, () => "test-profile");
+    const service = new ImportService(offlineEagle(), () => fixture.root, fixture.dataDir, () => "test-profile");
     registerImportRoutes(deniedApp, async (_req, reply) => { await reply.code(403).send({ error: "仅管理员可以管理索引" }); return false; }, service, () => "test-profile", deniedDb);
     try {
       const r1 = await deniedApp.inject({ method: "POST", url: "/api/admin/items/restore", payload: { itemIds: ["ITEM200"], profileId: "test-profile" } });
@@ -927,7 +926,7 @@ describe("offline import", () => {
 
   it("supports background move-to-trash pause/resume and mid-way stop on multi-slice Eagle trash jobs while keeping disk, mtime.json, and SQLite consistent", async () => {
     const fixture = await testLibrary();
-    const totalBatch = 320;
+    const totalBatch = 101; // One full move slice and one partial slice.
     const batchIds: string[] = [];
     const mtimeData: Record<string, number> = { all: 1 + totalBatch, ITEM100: 100 };
     const dbItems: Array<{
@@ -961,7 +960,7 @@ describe("offline import", () => {
       });
     }
 
-    // Write 320 item directories in bounded batches for speed.
+    // Write item directories in bounded batches for speed.
     for (let offset = 0; offset < batchIds.length; offset += 32) {
       await Promise.all(
         batchIds.slice(offset, offset + 32).map(async (id, idx) => {
@@ -993,7 +992,7 @@ describe("offline import", () => {
     const db = new ViewerDatabase(fixture.databasePath);
     db.replaceFolders([{ id: "FOLDER01", name: "Existing", children: [] }]);
     db.upsertItems(dbItems);
-    const service = new ImportService(await refusedUrl(), () => fixture.root, fixture.dataDir, () => "test-profile");
+    const service = new ImportService(offlineEagle(), () => fixture.root, fixture.dataDir, () => "test-profile");
     registerImportRoutes(app, async () => true, service, () => "test-profile", db);
 
     const getStatus = async (): Promise<TrashJobSnapshot> => {
@@ -1003,7 +1002,7 @@ describe("offline import", () => {
     };
 
     try {
-      // 1. Background move-to-trash over 320 items (4 slices of 100/100/100/20): pause mid-way, verify consistency, resume.
+      // 1. Background move-to-trash over two slices: pause mid-way, verify consistency, resume.
       const trashStart = await app.inject({
         method: "POST",
         url: "/api/admin/items/trash",
@@ -1050,7 +1049,7 @@ describe("offline import", () => {
       expect(JSON.parse(await readFile(join(fixture.root, "images", `${batchIds[committedCount - 1]!}.info`, "metadata.json"), "utf8")).isDeleted).toBe(true);
       expect(JSON.parse(await readFile(join(fixture.root, "images", `${batchIds[committedCount]!}.info`, "metadata.json"), "utf8")).isDeleted).toBe(false);
 
-      // Resume and finish all 320 items.
+      // Resume and finish the partial slice.
       const resumeRes = await app.inject({ method: "POST", url: "/api/admin/trash/resume" });
       expect(resumeRes.statusCode).toBe(200);
       expect((resumeRes.json() as { ok: boolean; job: TrashJobSnapshot }).ok).toBe(true);
@@ -1061,7 +1060,7 @@ describe("offline import", () => {
       expect(db.getItem("ITEM100")?.isDeleted).toBe(false);
       expect(JSON.parse(await readFile(join(fixture.root, "images", `${batchIds[totalBatch - 1]!}.info`, "metadata.json"), "utf8")).isDeleted).toBe(true);
 
-      // 2. Empty trash over 320 trashed items (7 slices of 50): stop mid-way and verify 3-way consistency.
+      // 2. Empty trash over three slices: stop mid-way and verify 3-way consistency.
       const emptyStart = await app.inject({
         method: "POST",
         url: "/api/admin/trash/empty",

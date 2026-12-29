@@ -72,7 +72,7 @@ describe("LibraryProfileStore", () => {
   });
 
   it("requires deactivation and a matching library identity before recycling", async () => {
-    const root = join(tmpdir(), "delete-library-" + Math.random());
+    const root = join(await realpath(tmpdir()), "delete-library-" + Math.random());
     roots.push(root);
     const path = await createLibrary(root, "TARGET", "FOLDER");
     const store = new LibraryProfileStore(join(root, "data"), path);

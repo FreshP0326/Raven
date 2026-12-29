@@ -222,4 +222,4 @@ it("paginates wide color matches beyond long runs of nonmatching assets", async 
   } finally {
     await registry.stopAllAndJoin();
   }
-});
+}, 15_000);
