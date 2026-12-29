@@ -1,0 +1,545 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Raven 测试审计 · 2026-12-29</title>
+<style>body{background:#000;color:white;font:15px/1.55 system-ui;margin:3vw auto;width:94%;max-width:1230px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{padding:5px 9px;border-bottom:1px solid #333;text-align:right;vertical-align:top;white-space:nowrap}td:nth-child(2),th:nth-child(2){text-align:left;white-space:normal;overflow-wrap:anywhere;width:70%}h2{font-size:17px;margin:22px 0 0}small,a{color:#9be2ce}p{max-width:90ch}</style>
+<h1>Raven 测试审计 · 2026-12-29</h1>
+<p>基于 785d148 的 455 个 Vitest 用例，包含参数化实例与 1 个仅在 Linux 运行的用例。好测试 13，保留 427，精简 14，删除 1。保留表示仍有独立的行为或边界断言，未找到充分的历史拦截证据。精简也包含修复环境依赖的用例。</p>
+<p>同机 Windows、Node 24.18.0、pnpm 10.32.1。两组各连续执行 10 次 pnpm test，使用 JSON 报告，无重试。原版总计 352.55 s，单轮中位数 32.82 s。修改后总计 371.23 s，单轮中位数 36.74 s。表内耗时是通过样本的中位数，单位毫秒。点号表示无样本。失败栏分别列出两组的失败次数。</p>
+<p>历史窗口为 2026-11-29 至 12-29。旧仓库 27 个 PR 中有 12 次 Actions 运行，4 次失败。两次路径冲突同时包含过严的路径字符串断言，另两次分别是打包许可清单和取消时机。后者受运行速度影响，不能直接认定为无故失败。本地仅引用可核验的测试结果，不公布会话原文。记录缺失、复合命令和重复运行使本地历史不适合计算独立失败概率。</p>
+<h2>tests/access-and-shares.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>unified access settings, guest scoping and Vault shares enforces admin password rotation, guest fail-closed folder scope, original download limits, preview, and password-protected Vault shares</td><td>2649.8</td><td>2905.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified access settings, guest scoping and Vault shares resets only the administrator password and ends desktop and guest sessions after consent</td><td>461.8</td><td>508.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified access settings, guest scoping and Vault shares rejects matching admin and guest passwords</td><td>7.9</td><td>11.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/api.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>api error messages surfaces Fastify&#x27;s detailed message over its generic error label</td><td>9.2</td><td>9.0</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/auth-scope.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>changes when the authenticated role or share changes</td><td>2.5</td><td>2.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>changes when a share loses original-download permission</td><td>0.3</td><td>0.3</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/auth.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>session auth creates verifiable expiring sessions</td><td>2.9</td><td>3.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>session auth preserves administrator and guest roles in signed sessions</td><td>0.6</td><td>0.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>session auth compares passwords without plain equality</td><td>0.3</td><td>0.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>session auth rotates sessions to prevent session fixation</td><td>2.0</td><td>1.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/autostart-routes.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>autostart admin routes requires admin authentication</td><td>277.8</td><td>334.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>autostart admin routes rejects remote or proxied mutations</td><td>9.7</td><td>14.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>autostart admin routes rejects non-boolean enabled values</td><td>7.7</td><td>9.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>autostart admin routes formats Linux desktop entries and macOS LaunchAgent plists safely</td><td>1.2</td><td>1.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>autostart admin routes manages Linux XDG autostart entries inside XDG_CONFIG_HOME</td><td>·</td><td>·</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/avatar-sites.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>avatar-sites contract parses all 7 supported social sites and rejects reserved/invalid URLs</td><td>5.8</td><td>6.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>avatar-sites contract validates and normalizes avatar policies</td><td>0.7</td><td>0.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/client-media.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>client media URLs uses a valid signed cache URL</td><td>1.8</td><td>2.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>client media URLs drops expired or nearly expired signatures and falls back to the authenticated route</td><td>0.4</td><td>0.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>client media URLs never puts a media signature on original-file URLs</td><td>0.2</td><td>0.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>client media URLs builds creator avatar URLs for both social hashes and fallback assets</td><td>0.5</td><td>0.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/client-vault-media-url.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>Vault thumbnail cache URLs keeps the same thumbnail URL across network tiers</td><td>1.8</td><td>2.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Vault thumbnail cache URLs keeps variant parameters for the legacy media service</td><td>0.3</td><td>0.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/collection.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>收藏 按原始字节返回图片，并逐次检查重定向目标</td><td>292.6</td><td>335.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>收藏 区分视频平台和媒体直链，只为可信站点生成播放器</td><td>2.8</td><td>2.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>收藏 批量下载保留原件，缓存书签封面，失败重试不重复入库</td><td>582.7</td><td>409.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>收藏 取消剩余任务会中止网络读取且不写入文件</td><td>149.1</td><td>126.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>收藏 识别带参数的图片，按规范化网址去重并拒绝非网页协议</td><td>1.1</td><td>1.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>收藏 保留笔记正文，文件名可在 Windows 使用</td><td>1.3</td><td>1.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>收藏 下载前拦截本机、内网、映射地址和非默认端口</td><td>17.0</td><td>20.0</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/compare.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>comparison replaces only the discarded slot, including after a swap</td><td>2.6</td><td>2.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>comparison keeps the pixel under the pointer fixed through zoom and maps it across resolutions</td><td>0.9</td><td>0.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>comparison clamps pan at the edges and resets offsets at fit</td><td>0.4</td><td>0.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/creator-banner-framing.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>creator cover metrics computes desktop, wide, narrow, empty-cover, and fallback metrics</td><td>2.7</td><td>2.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>CreatorArtworkPicker banner framing matches coverMetrics aspect ratio, proportional avatar overlay, and reports slider changes</td><td>149.0</td><td>123.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>CreatorProfile banner framing integration tracks live cover aspect ratio on resize, live-previews slider changes, and reverts on cancel</td><td>126.3</td><td>87.3</td><td>0 / 0</td></tr>
+<tr><td>删除</td><td>creator-profile.css banner ratio guard does not hardcode narrow cover-sample aspect ratios<br><small>只匹配两个旧 CSS 字面值，任意其他错误比例都能通过。保留实际尺寸计算和组件交互断言。</small></td><td>1.0</td><td>·</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/creator-gallery.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>creator gallery transport passes a standalone Netscape cookie file to the matching extractor</td><td>28.0</td><td>33.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport accepts list and space-separated tags, normalizes ratings and requires all requested tags</td><td>1.8</td><td>2.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport parses optional trailing direct media URLs on booru, pixiv, and custom posts</td><td>2.7</td><td>2.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport validates safeMediaUrl against SSRF and host allowlists</td><td>3.4</td><td>3.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport compacts gallery-dl --range specifications</td><td>0.7</td><td>0.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport keeps Pixiv page identities separate and de-duplicates following records</td><td>1.9</td><td>2.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport keeps custom gallery identities stable when the remote order changes</td><td>0.9</td><td>1.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport rejects malformed enumerations before advancing the last successful scan</td><td>0.6</td><td>0.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport enumerates Danbooru natively with limit=200, id:&gt;afterId, keyset paging and 422 fallback</td><td>36.1</td><td>39.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport batches multiple incremental Gelbooru artists into one OR API request</td><td>23.0</td><td>18.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport caches Pixiv OAuth access tokens and expands multi-page artworks natively</td><td>139.6</td><td>93.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport sends the Gelbooru post referer even for saved plans without one</td><td>75.3</td><td>72.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport streams downloadDirect in one pass computing md5, sha256, ext and rejecting mismatches</td><td>37.4</td><td>42.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport fans out Danbooru global feed with safe maxId and tags.json post_count pre-filter</td><td>12.4</td><td>19.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport supports hyphenated Gelbooru tags, partitions afterId vs date-only, and keeps completed targets on overflow</td><td>1233.8</td><td>1226.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport fans out Gelbooru global feed across 20+ creators</td><td>16.6</td><td>17.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport distributes Pixiv follow feed only to followed artists and caches profile_image_urls</td><td>573.3</td><td>625.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport enumerates Pixiv natively with PHPSESSID Web AJAX fast-skip and page expansion</td><td>632.3</td><td>581.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport parses supported creator homepages and rejects unsupported sites</td><td>7.9</td><td>5.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport handles Danbooru ugoira zip fallback and skips Pixiv ugoira zip works</td><td>99.7</td><td>85.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport filters X creator media to images by default and includes videos when enabled</td><td>2.6</td><td>2.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport syncs Misskey creator notes only, enforcing video toggle on custom instances</td><td>361.3</td><td>376.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport syncs Mastodon creator statuses only, excluding reblogs and gating video/gifv</td><td>357.4</td><td>355.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport syncs Bluesky creator media only, ignoring reposts, quote media and link cards</td><td>19.8</td><td>24.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport syncs Bilibili creator dynamics only, gating videos and live photos</td><td>527.7</td><td>528.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport enforces image-only downloadDirect gate on social providers when includeVideos is false</td><td>30.3</td><td>46.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator gallery transport drops X quoted-tweet photos when quote_id is non-zero and accepts public Bluesky PDS getBlob URLs</td><td>1.7</td><td>1.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/creator-task-log.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>filters whole batches, searches within successes and updates retries in place</td><td>280.9</td><td>301.3</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/database.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>ViewerDatabase filters cached anchor matches and sends only missing or stale images to decoding</td><td>127.4</td><td>198.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>ViewerDatabase keeps Eagle file shares separate from the parent folder and cached library results</td><td>117.4</td><td>131.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>ViewerDatabase indexes, filters, searches and paginates items</td><td>66.2</td><td>118.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>ViewerDatabase invalidates cached queries after another database connection commits</td><td>85.4</td><td>148.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>ViewerDatabase migrates an existing folder table to include full paths</td><td>92.0</td><td>125.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>ViewerDatabase enforces a folder subtree boundary for guest access</td><td>78.6</td><td>79.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>ViewerDatabase computes recursive folder totalCount and omits counts when includeCounts is false</td><td>53.3</td><td>89.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>ViewerDatabase queries, searches, restores, and purges recycle bin items cleanly</td><td>56.3</td><td>97.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>ViewerDatabase supports tag/shape/suggestion queries on upserted trash items, defensive restore, and safe purgeDeletedItems</td><td>57.3</td><td>142.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/design-preview.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>DesignPreviewService serves PSD and CLIP thumbnails without Eagle sidecars and from extensionless Vault objects</td><td>1958.3</td><td>2117.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>DesignPreviewService allows a busy preview request to be prepared again after queue capacity is available</td><td>305.0</td><td>281.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>DesignPreviewService extracts only the embedded CLIP preview and leaves the library source unchanged</td><td>219.5</td><td>295.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>DesignPreviewService renders PSD composite data and the first PDF page into Viewer WebP files</td><td>387.2</td><td>492.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/desktop-links.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>classifyDesktopWindowOpen routes same-origin original media URLs to an authenticated media window</td><td>2.7</td><td>2.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen routes same-origin /media/ITEM100/preview to media-window</td><td>0.4</td><td>0.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen routes same-origin /media/ITEM100/preview.webp?v=123 to media-window</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen routes same-origin /media/ITEM100/thumbnail to media-window</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen routes same-origin /media/ITEM100/thumbnail.webp?v=123&amp;thumb=2 to media-window</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen routes same-origin /media/creator-avatar/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa to media-window</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen routes same-origin /media/creator-avatar/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.webp to media-window</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen routes same-origin download URLs to download</td><td>0.3</td><td>0.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen sends cross-origin media URLs and same-origin non-media routes to external</td><td>0.4</td><td>0.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen does not treat path traversal attempts as media-window or download</td><td>0.4</td><td>0.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen ignores non-HTTP(S), malformed, and credentialed URLs</td><td>0.3</td><td>0.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyDesktopWindowOpen falls back to external when localUrl is missing</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyMediaWindowNavigation allows reloading the exact same allowed URL</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyMediaWindowNavigation blocks navigating to any other same-origin URL</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyMediaWindowNavigation routes external HTTP(S) URLs to external</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>classifyMediaWindowNavigation blocks non-HTTP(S), malformed, and credentialed URLs</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/drag-move.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>item move source selection uses add-only semantics only for a parent folder with included descendants</td><td>1.8</td><td>1.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>move planning allows an item move to root that clears only the source membership</td><td>1.0</td><td>1.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>move planning rejects a folder move into itself or a descendant</td><td>0.6</td><td>0.6</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/entry-mode.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>entry mode service discovery recognizes the unauthenticated Eagle health payload</td><td>7.7</td><td>8.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>entry mode service discovery recognizes the viewer when Eagle is connected</td><td>1.0</td><td>1.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>entry mode service discovery does not mistake a generic healthy HTTP response for Raven</td><td>0.8</td><td>0.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>entry mode service discovery lists loopback, public, and LAN addresses without duplicates</td><td>35.4</td><td>45.8</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>entry mode service discovery checks whether a running PID matches the configured server path<br><small>并发检查两个 PID 路径匹配结果，等待子进程退出。</small></td><td>4187.8</td><td>2322.1</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/extended-preview.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>extended format previews selects the merged canvas over layers, and embedded covers over unrelated assets</td><td>561.6</td><td>548.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>extended format previews renders readable pixels for text, an Office document and an archive with no image</td><td>902.2</td><td>925.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>extended format previews reads the saved Blender thumbnail without loading a scene</td><td>117.2</td><td>79.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>extended format previews repairs old Vault classifications without changing an unknown asset</td><td>27.3</td><td>31.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>extended format previews does not treat an invalid ZIP as an image</td><td>32.8</td><td>28.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>extended format previews loads a triangle mesh and point cloud into Three.js</td><td>21.1</td><td>17.6</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/folder-tree.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>renders 所有素材 with formatted total count including 0</td><td>96.3</td><td>97.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>displays recursive totalCount, 0 for empty folders, and omits undefined counts</td><td>36.8</td><td>31.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>shows totalCount and 0 in folder search results</td><td>99.3</td><td>58.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>hides counts on 所有素材, folder nodes, and search results when showCounts is false</td><td>41.6</td><td>25.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>virtualizes large folder trees while keeping search functional</td><td>120.9</td><td>113.1</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/font-preview.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>parseFontPreviewMetadata extracts metadata and caps single-pass glyph groups at 160 characters</td><td>10.0</td><td>9.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/format-tools.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>explains missing optional tools without exposing local executable paths</td><td>4.1</td><td>4.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>keeps built-in previews usable when external tools are absent, including JPEG Live Photos</td><td>93.1</td><td>137.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>reads large PSB dimensions without decoding the composite and ignores truncated headers</td><td>19.2</td><td>27.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/gallery-display.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>gallery-display helpers normalizes defaults and migrates legacy oldest sort</td><td>3.1</td><td>3.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>gallery-display helpers computes footer heights and formats card titles and subtitles</td><td>1.0</td><td>1.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>gallery-display helpers omits default sort order in galleryPageParams so bootstrap cache still hits</td><td>0.8</td><td>0.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/gallery-perf.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>skips inspectThumbnail for jpg items and does not re-inspect png items across Gallery re-renders</td><td>117.2</td><td>104.7</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/gallery-sort-annotations.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>gallery sorting and annotation counts sorts ViewerDatabase items by all fields in both directions with cursor pagination and annotation counts</td><td>127.1</td><td>170.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>gallery sorting and annotation counts sorts Vault items by all fields in both directions with cursor pagination and live annotation counts</td><td>501.1</td><td>1035.6</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/gallery-tag-input.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>keeps Chinese suggestions offline, replaces just the current token and consumes Escape</td><td>166.9</td><td>178.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/http-activity.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>HTTP activity tracking waits for the quiet period and all in-flight responses</td><td>3.2</td><td>4.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>HTTP activity tracking does not treat status polling as foreground activity</td><td>0.4</td><td>0.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/import-collector.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>media import collection captures drop entries synchronously, drains directory batches and reports unreadable siblings</td><td>3.4</td><td>3.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>media import collection keeps folder picker paths and ignores internal image drags</td><td>0.6</td><td>0.7</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/indexer-media.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>EagleIndexer indexes a filesystem library when the API is unavailable</td><td>312.5</td><td>283.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>EagleIndexer removes stale database items whose Eagle directories no longer exist</td><td>67.2</td><td>58.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>EagleIndexer never imports API data from a different active Eagle library</td><td>120.2</td><td>119.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>EagleIndexer pauses metadata backfill for foreground media and persists discovered paths</td><td>2489.9</td><td>2509.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>MediaService serves indexed Viewer caches while the Eagle library is offline</td><td>226.8</td><td>170.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>MediaService queues oversized originals without holding the thumbnail response open</td><td>788.8</td><td>747.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>MediaService keeps animated GIFs available after a restricted share caches a still frame</td><td>188.4</td><td>294.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>MediaService never serves an original named *_thumbnail as a restricted share thumbnail</td><td>132.7</td><td>191.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>MediaService deduplicates concurrent conversions for browser-incompatible Eagle thumbnails</td><td>226.5</td><td>219.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>MediaService serves byte ranges and resolves paths only from indexed IDs</td><td>157.6</td><td>220.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>MediaService queues oversized native previews instead of blocking the media response</td><td>458.2</td><td>500.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>MediaService retries a failed native preview when the source version changes</td><td>150.3</td><td>212.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>MediaService never classifies Cloudflare Tunnel or reverse-proxied requests as private LAN traffic</td><td>4.0</td><td>4.3</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/layouts.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>keeps intersecting tiles in display order, including tall images above the viewport</td><td>5.1</td><td>5.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>reserves footerHeight cleanly in waterfall, adaptive, and grid layouts without overlapping tiles</td><td>3.9</td><td>5.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>matches full rebuilds bit-for-bit across incremental appends and invalidates on option/reset changes</td><td>28.6</td><td>29.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/library-profiles.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>LibraryProfileStore keeps legacy storage in place and isolates additional profiles</td><td>236.1</td><td>385.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>LibraryProfileStore removes the only active library locally, keeps originals and never rebinds on restart</td><td>633.4</td><td>722.1</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>LibraryProfileStore requires deactivation and a matching library identity before recycling<br><small>使用临时目录真实路径，保留身份与停用检查。</small></td><td>301.5</td><td>325.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>LibraryProfileStore repairs a moved path only when the library identity matches</td><td>286.2</td><td>330.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>LibraryProfileStore resolves platform-appropriate Eagle Settings locations</td><td>1.2</td><td>0.7</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/library-snapshot.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>LibrarySnapshotService keeps snapshots across unrelated writes and restarts, but refreshes membership changes</td><td>240.7</td><td>477.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>LibrarySnapshotService rebuilds a fresh snapshot when the folder revision changes during a build</td><td>137.7</td><td>210.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/library-transfer.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>requires admin access and a matching preview before writing through the HTTP route</td><td>906.2</td><td>819.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>copies subtrees, skips trash and duplicate IDs, checks confirmation and offline guard</td><td>992.3</td><td>790.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>copies Eagle → Vault → Vault → Eagle with stable IDs, tags and folder links</td><td>1977.1</td><td>2181.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/maintenance.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>IndexBackupService creates, validates and restores a consistent SQLite backup</td><td>407.1</td><td>613.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>IndexBackupService rejects backup path traversal</td><td>52.6</td><td>138.0</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/media-access.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>media access tokens signs a stable scoped token and rejects tampering or expiration</td><td>3.4</td><td>3.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/media-audio-3d-timeline.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>GIF frame decoder &amp; timeline bookmark utilities decodes multi-frame GIF89a with exact pixels and frame delays</td><td>4.4</td><td>4.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>GIF frame decoder &amp; timeline bookmark utilities handles GIF disposal methods 2 and 3, transparency, and safety limits</td><td>2.1</td><td>2.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Timeline bookmarks DB &amp; workspace routes supports full CRUD lifecycle, chronological sorting, and access control</td><td>410.2</td><td>483.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Timeline bookmarks DB &amp; workspace routes enforces share-scoped read/write boundaries and backfills legacy media_type on reopen</td><td>124.0</td><td>178.6</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/metadata-editing.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups edits single item tags, 1~5 star rating, annotation, and source URL offline and syncs DB</td><td>599.5</td><td>599.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups batch-updates tags, rating, annotation (replace &amp; append), and source URL</td><td>263.2</td><td>220.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups persists a source archive and fills only missing fields in batch mode</td><td>256.5</td><td>291.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups manages tag groups CRUD and global tag rename/delete</td><td>603.7</td><td>562.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups uses Eagle /api/item/update when Eagle is running and guards tag group edits while Eagle is open</td><td>189.8</td><td>263.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups preserves fresher on-disk metadata when patching only one field (no stale DB clobbering)</td><td>203.5</td><td>205.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups enforces validation limits, auth guard (403), profileId mismatch (409), and rejects append overflow</td><td>171.7</td><td>175.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups rolls back offline item metadata and mtime.json when a mid-batch write aborts</td><td>260.0</td><td>248.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups syncs succeeded items to DB and returns HTTP 207 partial state when Eagle online batch partially fails</td><td>299.0</td><td>293.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>metadata online editing &amp; tag groups isolates listTagsOverview by folder scope for share/guest sessions</td><td>136.7</td><td>173.6</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/mtime-index.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>returns ordered changes and retains the full marker when nothing changed</td><td>44.5</td><td>56.7</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/network-settings.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>network settings uses safe defaults and persists validated limits without credentials</td><td>69.2</td><td>79.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings resolves effective proxy across direct, manual, and system modes</td><td>90.4</td><td>172.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings uses stubbed global fetch in system proxy mode even when HTTPS_PROXY is set</td><td>64.5</td><td>42.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings rejects unsafe or invalid settings · 带凭据的代理</td><td>10.1</td><td>6.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings rejects unsafe or invalid settings · FTP 代理</td><td>8.8</td><td>5.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings rejects unsafe or invalid settings · 文件上限过小</td><td>5.8</td><td>5.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings accepts HTTP, HTTPS and SOCKS5 proxy endpoints</td><td>93.0</td><td>74.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings exposes network settings only to admins and validates updates</td><td>449.4</td><td>455.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings checks only the selected domains with HEAD and reports independent failures</td><td>30.8</td><td>31.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings holds a download slot until the response body is consumed</td><td>183.6</td><td>183.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings removes aborted requests from the concurrency queue</td><td>216.8</td><td>213.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings rejects oversized streamed bodies even when content length is missing</td><td>33.8</td><td>34.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>network settings parses macOS scutil, GNOME gsettings, and KDE kioslaverc system proxies safely</td><td>2.2</td><td>1.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/offline-import.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>offline import rolls back an offline note and its metadata when publishing mtime fails</td><td>97.8</td><td>79.7</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>offline import guards folder rename and validates its profile and fields<br><small>隔离未启动的 Eagle 服务，实际拒绝连接由独立集成测试覆盖。</small></td><td>516.1</td><td>428.1</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>offline import deletes a nested folder subtree while retaining originals and unrelated memberships<br><small>隔离未启动的 Eagle 服务，实际拒绝连接由独立集成测试覆盖。</small></td><td>196.6</td><td>94.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import deletes a folder even when an unrelated item metadata file is damaged</td><td>951.5</td><td>887.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import rolls back memberships if the final folder deletion check fails</td><td>158.7</td><td>147.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import rejects null library and invalid mtime metadata with validation errors</td><td>79.9</td><td>127.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import moves item memberships while keeping unrelated folders and the item timestamp</td><td>99.9</td><td>165.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import rejects items that are missing or no longer in the source folder</td><td>75.8</td><td>167.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import rolls item memberships back when the final write check fails</td><td>107.2</td><td>113.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import reparents a folder subtree and refuses self or descendant targets</td><td>188.5</td><td>156.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import refuses moves while Eagle is online and gates the move routes by admin and profile</td><td>171.8</td><td>184.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import refuses folder deletion while Eagle is online and gates the route by admin and profile</td><td>185.5</td><td>112.3</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>offline import soft-deletes selected items offline without removing originals and refuses stale profiles<br><small>隔离未启动的 Eagle 服务，实际拒绝连接由独立集成测试覆盖。</small></td><td>267.6</td><td>186.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import rejects unsafe paths at the offline writer boundary</td><td>85.2</td><td>78.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import does not poison the cached mtime index when a batch fails before publishing</td><td>308.7</td><td>335.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import imports media directly to library when Eagle API refuses connection</td><td>327.5</td><td>449.1</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>offline import imports nested folder structure and preserves PSD bytes in offline mode<br><small>保留 30 次上传、目录和原始字节检查，移除固定等待。</small></td><td>3113.1</td><td>3252.9</td><td>3 / 0</td></tr>
+<tr><td>保留</td><td>offline import recovers the exact online collection ID without trusting a same-name item</td><td>246.3</td><td>266.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>offline import rechecks the active profile after creating a destination folder</td><td>284.2</td><td>283.1</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>offline import permanently deletes only explicitly selected trash entries in Eagle<br><small>隔离未启动的 Eagle 服务，实际拒绝连接由独立集成测试覆盖。</small></td><td>250.0</td><td>347.7</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>offline import restores trashed items and empties trash offline via admin routes, refusing when Eagle is running<br><small>隔离未启动的 Eagle 服务，实际拒绝连接由独立集成测试覆盖。</small></td><td>417.8</td><td>590.6</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>offline import enforces admin auth on trash routes, only purges disk-deleted IDs, and rolls back on failure<br><small>隔离未启动的 Eagle 服务，实际拒绝连接由独立集成测试覆盖。</small></td><td>805.5</td><td>546.3</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>offline import supports background move-to-trash pause/resume and mid-way stop on multi-slice Eagle trash jobs while keeping disk, mtime.json, and SQLite consistent<br><small>320 项缩至 101 项，首批提交后暂停，仍跨两个移动批次和三个清空批次。</small></td><td>19022.1</td><td>6750.6</td><td>1 / 0</td></tr></tbody></table>
+<h2>tests/online-gallery.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>online gallery serves repeated inline previews from memory and bypasses the cache for attachments</td><td>467.2</td><td>489.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery maps public Pixiv results to a server-side original image URL</td><td>41.8</td><td>33.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery persists Pixiv credentials encrypted across restarts</td><td>137.5</td><td>103.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery prefers Pixiv Chinese translations and uses local translations for missing tags</td><td>0.7</td><td>0.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery reads Pixiv Chinese tag translations from work details</td><td>363.4</td><td>409.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery rejects untrusted image hosts from remote search results</td><td>24.6</td><td>29.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery serves validated Pixiv image bytes through its proxy</td><td>518.7</td><td>559.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery serves danbooru thumbnails and full images on the gallery origin</td><td>80.4</td><td>121.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery serves gelbooru thumbnails and full images on the gallery origin</td><td>87.3</td><td>109.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery exports only validated booru image hosts as attachments</td><td>56.2</td><td>118.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery shares validated encrypted accounts across admin sessions and restarts while keeping credentials secret</td><td>143.0</td><td>237.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery preserves tags across batches and maps popular, random and Pixiv ranking modes</td><td>135.2</td><td>65.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>online gallery deduplicates Pixiv illust metadata across details and original image routes and caches inline originals</td><td>439.6</td><td>70.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/open-original.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>sanitizeOpenFilename preserves normal filenames and normalizes ext to lowercase</td><td>3.3</td><td>3.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sanitizeOpenFilename replaces Windows-illegal characters in Vault titles</td><td>0.4</td><td>0.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sanitizeOpenFilename handles leading-dot extension-only names</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sanitizeOpenFilename prefixes reserved Windows device names</td><td>0.3</td><td>0.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sanitizeOpenFilename truncates long Unicode and emoji names without splitting surrogate pairs</td><td>1.7</td><td>1.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sanitizeOpenFilename strips path traversal separators</td><td>0.5</td><td>0.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sanitizeOpenFilename returns null for empty names</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .exe</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .bat</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .cmd</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .ps1</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .vbs</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .js</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .lnk</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .url</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .msi</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .sh</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .dmg</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension blocks .EXE</td><td>0.0</td><td>0.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .png</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .jpg</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .psd</td><td>0.0</td><td>0.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .clip</td><td>0.0</td><td>0.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .mp4</td><td>0.0</td><td>0.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .pdf</td><td>0.0</td><td>0.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .txt</td><td>0.0</td><td>0.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .zip</td><td>0.0</td><td>0.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .blend</td><td>0.0</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>isBlockedOpenExtension allows .ttf</td><td>0.1</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith downloads the original, stages it, calls openPath, and keeps the staged file</td><td>54.9</td><td>118.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith omits ?deleted=1 when deleted is false</td><td>31.0</td><td>115.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith rejects invalid ids before calling fetch</td><td>5.1</td><td>17.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith maps HTTP 401 responses to clear error messages</td><td>10.4</td><td>19.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith maps HTTP 403 responses to clear error messages</td><td>5.5</td><td>18.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith maps HTTP 404 responses to clear error messages</td><td>5.3</td><td>12.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith prefers server JSON error messages on non-200 responses</td><td>7.1</td><td>10.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith blocks dangerous extension tool.exe before writing to disk or calling openPath</td><td>7.8</td><td>18.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith blocks dangerous extension script.js before writing to disk or calling openPath</td><td>9.5</td><td>10.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith blocks dangerous extension bookmark.url before writing to disk or calling openPath</td><td>8.3</td><td>12.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith cleans up the staged directory when openPath returns an error string</td><td>30.5</td><td>101.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>openOriginalWith expires open-* directories older than 24 hours while retaining recent and unrelated directories</td><td>34.4</td><td>92.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/paths-cursor.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>path safety rejects paths outside the library</td><td>2.1</td><td>2.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>path safety normalizes path comparisons according to platform semantics</td><td>21.9</td><td>17.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>path safety verifies the real file is inside the root</td><td>118.3</td><td>62.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>cursor round trips and rejects invalid values</td><td>1.4</td><td>1.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/phash-precompute.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>idle pHash precompute persists the idle batch in one call</td><td>15.1</td><td>16.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>idle pHash precompute continues past a fully hashed window on the next idle tick</td><td>0.5</td><td>0.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>idle pHash precompute does not turn a failed background read into a shutdown failure</td><td>2.1</td><td>2.2</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/remote-access.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>P04 Remote Access (env-config, endpoint discovery, URL validation, QR encoder, HTTP API) atomically updates multiple .env keys while preserving comments, secrets and EOL</td><td>69.7</td><td>113.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>P04 Remote Access (env-config, endpoint discovery, URL validation, QR encoder, HTTP API) classifies LAN, Tailscale and virtual adapters while filtering loopback and link-local</td><td>13.7</td><td>15.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>P04 Remote Access (env-config, endpoint discovery, URL validation, QR encoder, HTTP API) enforces strict HTTPS origins for public URLs</td><td>1.3</td><td>1.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>P04 Remote Access (env-config, endpoint discovery, URL validation, QR encoder, HTTP API) encodes valid ISO/IEC 18004 QR matrices across Versions 1-6</td><td>41.3</td><td>50.3</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>P04 Remote Access (env-config, endpoint discovery, URL validation, QR encoder, HTTP API) protects and validates /api/admin/remote-access routes and runs loopback health checks<br><small>直接绑定可供 Fetch 访问的端口，不再先占用再释放。</small></td><td>770.8</td><td>735.5</td><td>1 / 0</td></tr></tbody></table>
+<h2>tests/search-query.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>search query parser parses bilingual clauses, ranges, exclusions and quoted tags</td><td>4.5</td><td>5.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>search query parser reports the location of invalid syntax</td><td>0.9</td><td>1.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>combined metadata search combines fields with AND and repeated values with OR</td><td>160.5</td><td>166.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>combined metadata search returns scoped suggestion counts</td><td>98.8</td><td>92.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/session-store.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>persistent sessions survives a store restart and records device activity</td><td>118.7</td><td>140.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>persistent sessions expires inactive sessions and respects the absolute lifetime</td><td>73.2</td><td>96.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>persistent sessions revokes one session and can revoke all other devices</td><td>71.5</td><td>88.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>persistent sessions keeps administrator and share cookies independent and migrates a legacy share cookie</td><td>61.1</td><td>84.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>persistent sessions migrates a legacy cookie once and keeps its revocation effective</td><td>63.4</td><td>64.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>persistent sessions keeps revoked legacy cookies blocked after idle cleanup runs</td><td>63.2</td><td>57.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>persistent sessions refreshes a cookie when sliding expiry moves beyond the signed token</td><td>70.3</td><td>66.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>persistent sessions allows HTTP cookies only for direct private IP access on a trusted LAN</td><td>348.6</td><td>394.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>persistent sessions revokes both cookie-backed sessions on logout</td><td>78.4</td><td>107.7</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/setup-center.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>P05 Setup Center &amp; First-Run Wizard distinguishes brand-new installs from upgrading users with existing data</td><td>671.7</td><td>759.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>P05 Setup Center &amp; First-Run Wizard distinguishes installed upgrades from a restart after first password setup</td><td>19.2</td><td>18.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>P05 Setup Center &amp; First-Run Wizard computes live attention states for default admin password, unscoped guest, and insecure publicUrl</td><td>14.2</td><td>12.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>P05 Setup Center &amp; First-Run Wizard enforces admin auth and persists goals, disabled items, wizardStep and completion</td><td>676.9</td><td>956.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/shortcuts.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>shortcuts registry and matching rejects prototype keys and id/command mismatches during normalization</td><td>3.1</td><td>3.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>shortcuts registry and matching uses Command defaults and symbols on macOS</td><td>0.8</td><td>0.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/similarity-cleanup.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>groups only items directly similar to the chosen representative</td><td>4.5</td><td>5.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>SimilarityCleanupService resume checkpoints resumes at the next artist folder and ignores deleted items</td><td>313.8</td><td>331.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>resumes a scoped scan only against the same source identity</td><td>257.7</td><td>214.2</td><td>0 / 0</td></tr>
+<tr><td>好测试</td><td>Optimized pHash and pairwise matching equivalence keeps different flat shades from becoming similar at the cleanup threshold<br><small>12-17 纯色图片产生 28,515 对误匹配，预期为零。</small></td><td>19.2</td><td>19.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Optimized pHash and pairwise matching equivalence matches brute-force pairwise results across both Uint32 LUT and Multi-Index Hashing paths</td><td>1032.6</td><td>1164.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>compares a selected image only to its direct matches</td><td>1.0</td><td>0.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>groups sparse edges in representative rank order without transitive merging</td><td>27.0</td><td>33.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>finds exact and one-bit band neighbors across the word boundary without duplicate pairs</td><td>91.1</td><td>107.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>reuses folder matches across restarts and re-ranks after hash, membership and rating changes</td><td>1238.5</td><td>1245.1</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/similarity-review.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>previews and changes keepers without trashing protected files or submitting on cancel</td><td>240.5</td><td>245.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/site-accounts.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>unified site accounts encrypts credentials at rest and reloads them after clearing key cache</td><td>147.4</td><td>148.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified site accounts writes temporary gallery-dl config and Netscape cookie file without exposing secrets on argv</td><td>28.7</td><td>30.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified site accounts classifies download failures into actionable categories</td><td>3.3</td><td>3.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified site accounts reports nested fetch connect timeouts cleanly on verify-download without mentioning gallery-dl</td><td>900.8</td><td>895.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified site accounts exposes unified site account CRUD, verification, and real download verification routes</td><td>662.6</td><td>1006.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified site accounts detects keyring marker metadata and falls back to local-keyfile when disabled</td><td>111.4</td><td>85.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified site accounts classifies Gelbooru HTTP 401 verify failures as auth-failed</td><td>182.2</td><td>132.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified site accounts includes direct-mode proxy guidance on Gelbooru verify timeout</td><td>417.5</td><td>524.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified site accounts marks behance, artstation, instagram, and pinterest as unsupported across summary and routes</td><td>236.3</td><td>160.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>unified site accounts probes live media CDN hosts for gelbooru and danbooru network checks</td><td>21.6</td><td>25.6</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/stable-json.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>readStableJson distinguishes valid, missing and transient JSON</td><td>50.0</td><td>83.8</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/sync-rate-limiter.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>SyncRateLimiter separates API and CDN buckets across sites</td><td>2.4</td><td>2.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>SyncRateLimiter parses Retry-After numeric and HTTP-date headers with safe clamping</td><td>2.6</td><td>2.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>SyncRateLimiter keeps distinct site buckets completely independent under concurrency caps</td><td>25.3</td><td>33.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>SyncRateLimiter halves effective rate on 429 and recovers after consecutive successes</td><td>0.6</td><td>1.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>SyncRateLimiter releases only a single probe token immediately after a 429 cooldown instead of a full burst</td><td>3015.5</td><td>3018.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>SyncRateLimiter admits only eligible waiters with different per-request caps</td><td>0.8</td><td>0.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>SyncRateLimiter configures higher preset concurrency for known avatar API hosts while keeping unknown hosts strict</td><td>33.3</td><td>31.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>SyncRateLimiter cleans up aborted waiters without leaking active slots</td><td>3.4</td><td>3.7</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/sync-status.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>sync-status helpers shortens long post ids cleanly</td><td>1.7</td><td>1.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sync-status helpers formats last sync timestamps for idle overview</td><td>2.2</td><td>2.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sync-status helpers derives library index sync, maintenance and error states</td><td>23.0</td><td>24.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sync-status helpers describes creator sync phases accurately</td><td>1.1</td><td>1.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sync-status helpers prioritizes running creator sync, counts concurrent tasks, and handles batch mode</td><td>0.7</td><td>0.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>sync-status helpers handles scanning, conversion, queued, paused, failed, justFinished and idle states</td><td>0.8</td><td>0.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/thumbnail-preferences.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>thumbnail background preference defaults missing or invalid values to automatic</td><td>2.0</td><td>2.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>thumbnail background preference accepts each supported background</td><td>0.5</td><td>0.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>transparent thumbnail contrast contrasts gray level 0 at alpha 255</td><td>0.5</td><td>0.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>transparent thumbnail contrast contrasts gray level 255 at alpha 255</td><td>0.2</td><td>0.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>transparent thumbnail contrast contrasts gray level 255 at alpha 32</td><td>0.2</td><td>0.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>transparent thumbnail contrast keeps the palette for opaque images and the theme for colorful icons</td><td>0.2</td><td>0.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>thumbnail inspection fast paths skips formats that cannot have transparency</td><td>0.5</td><td>0.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>thumbnail inspection fast paths evicts oldest entries from the bounded LRU cache and refreshes hits</td><td>0.9</td><td>1.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>thumbnail inspection fast paths reuses a single offscreen canvas and clears it before each draw</td><td>6.5</td><td>5.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/tool-paths.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>accepts only absolute tool paths with the platform&#x27;s expected file name</td><td>2.1</td><td>2.2</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/trash-confirm.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>focuses Cancel, prevents duplicate submissions and leaves a failed operation retryable</td><td>105.8</td><td>117.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/trash-job-manager.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>TrashJobManager deduplicates empty-trash for the same profileId both while active and while queued, but allows different profileId</td><td>15.2</td><td>16.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>TrashJobManager stopAndDrain() stops active and queued work and waits until the active runner fully settles</td><td>32.6</td><td>33.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/trash-progress.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>dismisses a completed trash job after seven seconds without closing a replacement job</td><td>52.0</td><td>56.2</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault-recovery-dialog.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>requires a separate decision before restoring or deleting a specific snapshot</td><td>129.4</td><td>120.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/workspace-routes.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>Workspace routes: region annotations supports full CRUD lifecycle and enforces bounds clamping on PATCH for region annotations</td><td>418.4</td><td>497.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/creator-activity.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>creatorActivity live progress reports batch sync live progress, paused/failed states, and queued/failed counts</td><td>974.2</td><td>1286.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creatorActivity live progress reports standalone conversion progress without exposing a misleading total</td><td>496.4</td><td>707.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/creator-avatars.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>creator avatar schema and resolution discovers @ profiles and checks the Misskey proxy destination before downloading</td><td>96.1</td><td>101.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator avatar schema and resolution deduplicates blobs, cleans up orphan blobs via triggers, and resolves priority &amp; pins</td><td>50.2</td><td>46.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator avatar schema and resolution keeps discovered avatar links separate from creator_remote</td><td>13.8</td><td>16.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>CreatorAvatarService &amp; HTTP integration discovers 50 Danbooru artists in one request and uses single requests for incomplete batches</td><td>538.3</td><td>657.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>CreatorAvatarService &amp; HTTP integration fetches on import, discovers Danbooru URLs, serves cached WebP with ETag/304, and enforces admin auth</td><td>1193.0</td><td>1459.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>CreatorAvatarService &amp; HTTP integration reuses cached Pixiv avatar URL without calling /ajax/user/{id}</td><td>13.2</td><td>15.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>CreatorAvatarService &amp; HTTP integration bisects Danbooru discoverBatch when 50 valid artists hit the 1000-row cap</td><td>9.3</td><td>8.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>CreatorAvatarService &amp; HTTP integration batches Bluesky getProfiles in chunks of 25 and batch-saves Danbooru links in pipelined prep</td><td>1071.2</td><td>1127.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>CreatorAvatarService &amp; HTTP integration commits avatar batches with a single content_revision bump and serves cached binary blobs</td><td>330.3</td><td>383.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/creator-maintenance.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>marks only the selected creator&#x27;s live feed read and rejects stale IDs</td><td>32.5</td><td>34.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>keeps creator notes and statistics scoped to the selected artist and live assets</td><td>16.2</td><td>17.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>subscribes with the default interval and preserves an explicit schedule on retry</td><td>19.0</td><td>20.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>defaults new subscriptions to automatic work imports</td><td>9.7</td><td>9.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>keeps the chosen portrait and cover independent, scoped and reversible</td><td>23.2</td><td>17.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>watches subtrees, preserves ignored candidates and chooses a sync destination without deleting folders</td><td>21.2</td><td>28.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>applies remote renames automatically and rejects stale undo</td><td>37.4</td><td>49.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>only trusts an exact artist in Gelbooru suggestions and keeps uncertain bindings</td><td>103.1</td><td>53.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>subscribes once, reviews social account changes, and applies renames automatically</td><td>44.1</td><td>34.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>gives sync work priority, bounds conversion slots, and only defaults to copies</td><td>13.3</td><td>13.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>deletes creator groups while preserving creators and clearing memberships</td><td>17.4</td><td>17.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>reviews multiple accounts without enabling their sites and rechecks ownership on confirmation</td><td>23.9</td><td>23.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>migrates single-account cursors, health and the former factory download order once</td><td>23.3</td><td>25.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>only accepts explicit Pixiv user evidence, never a generic 404, HTML or rate limit</td><td>525.4</td><td>525.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>groups 86 same-site timeouts and counts successful checks without creating reviews</td><td>25.2</td><td>27.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>persists group colors and reverses only changed memberships across groups</td><td>19.6</td><td>21.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>keeps other memberships when editing one creator or a batch</td><td>14.4</td><td>15.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>transfers creator sources and memberships, preserving assets on profile removal</td><td>16.0</td><td>19.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>upgrades local legacy bindings once, preserving overrides, cursors and skipped works</td><td>18.7</td><td>19.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>migrates legacy gallery X sources into first-class x provider idempotently</td><td>14.4</td><td>16.6</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/creator-subscription.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>creator subscriptions starts only newly imported subscriptions immediately and advances their schedules</td><td>657.5</td><td>644.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions queues an import behind running and waiting tasks even on another provider</td><td>416.7</td><td>374.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions keeps unselected accounts dormant across global changes, artist overrides and saved plans</td><td>342.8</td><td>312.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions scans every account on the selected site, deduplicates and only falls back after all accounts fail</td><td>502.3</td><td>636.1</td><td>0 / 0</td></tr>
+<tr><td>好测试</td><td>creator subscriptions retains failed IDs without exposing transport diagnostics and clears them on retry<br><small>12-23 传输异常的内部诊断泄露到同步进度。</small></td><td>540.5</td><td>624.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions reports scan, downloads and saved outcomes, pausing only the current batch</td><td>648.0</td><td>770.3</td><td>0 / 0</td></tr>
+<tr><td>好测试</td><td>creator subscriptions auto-converts synced images with replacement set to true<br><small>12-21 SQLite JSON 路径使用了非整数下标 [0.0]，保存转换结果失败。</small></td><td>616.2</td><td>509.4</td><td>0 / 0</td></tr>
+<tr><td>好测试</td><td>creator subscriptions auto-converts synced images with replacement set to false<br><small>12-21 保留原图模式同样触发 SQLite 非整数下标错误。</small></td><td>649.8</td><td>787.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions batch subscribes only bound artists and preserves existing schedules on retry</td><td>533.5</td><td>615.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions stops on a healthy empty result, falls back on failure, and keeps independent checkpoints</td><td>597.6</td><td>623.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions requires matching account responses and only disables the reviewed source</td><td>726.7</td><td>525.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions reuses a pre-existing artist asset by hash across sites before making any download</td><td>739.8</td><td>672.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions groups scheduled retries, stops a failing source and keeps other sites running</td><td>592.2</td><td>720.3</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>creator subscriptions holds late chunks and ramps downloads from one after a real queue retry<br><small>第六个下载等待并发请求进入，替代依赖 15 ms 内发生重叠的假设。</small></td><td>1406.3</td><td>1563.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions aborts the running request and cancels queued peers without disabling subscriptions</td><td>614.0</td><td>637.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions respects scheduling changes while a batch is queued</td><td>500.3</td><td>617.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions cancels only the selected batch, retaining completed records past the 80-row boundary</td><td>645.8</td><td>860.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions drains due creators in one round without rescheduling manual or unsubscribed artists</td><td>684.8</td><td>523.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions defers selected subscriptions, upgrades a cross-site copy in place and never re-downloads it</td><td>829.3</td><td>1215.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions commits succeeded items past a failed item in a batch and retries only the failed download</td><td>758.8</td><td>1146.3</td><td>0 / 0</td></tr>
+<tr><td>好测试</td><td>creator subscriptions skips soft-deleted and hard-deleted auto-synced media on auto sync, but recovers them on manual full sync<br><small>12-26 软删除和硬删除后画师计数仍为 3，预期为 1。</small></td><td>1247.3</td><td>1136.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator subscriptions propagates includeVideos toggle to enumerator and rejects unsupported site sources</td><td>671.1</td><td>1003.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/creator-sync-perf.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>creator sync performance &amp; durability runs distinct providers concurrently while keeping same-provider tasks serialized</td><td>501.3</td><td>477.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability scans the next creator during downloads but defers claiming their task</td><td>496.1</td><td>444.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability pipelines sliding-window direct downloads with batched commits, zero 500ms sleeps, and same-batch MD5 dedup</td><td>1317.5</td><td>1422.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability resumes an interrupted scan and drains ten batches without refetching historical pages</td><td>2751.5</td><td>2808.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability persists lastPostId cursor and passes source.afterId on the next incremental sync</td><td>641.4</td><td>692.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability indexes unindexed originals in parallel batches across the 50-item flush boundary</td><td>5471.1</td><td>5933.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability batches Danbooru remote probes into 2 requests and respects 7-day TTL</td><td>520.2</td><td>743.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability handles out-of-order concurrent downloads with identical SHA-256 bytes without deadlocking</td><td>707.2</td><td>870.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability flushes before consecutive perceptual upgrades hit the same asset and cleans up failed Stage-1 init</td><td>913.3</td><td>1377.1</td><td>0 / 0</td></tr>
+<tr><td>好测试</td><td>creator sync performance &amp; durability batch-probes past creator #100 using saveCreatorProbesBatch and never drops to single probes<br><small>12-25 探测超过 100 名画师时在活动游标上写入，SQLite 报忙。</small></td><td>1194.5</td><td>927.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability supports Danbooru auth with 401 fallback, artist_urls pagination, and Gelbooru batch tag verification</td><td>122.6</td><td>118.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability decouples healthy download phases across creators on the same provider while keeping scans serialized</td><td>832.4</td><td>946.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability batch-completes zero-update creators returned by enumerateFeed in one batch commit</td><td>783.4</td><td>950.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability batches expired gallery direct downloads into one downloadGalleryBatch call and short-circuits after 3 nulls</td><td>1622.0</td><td>1620.4</td><td>0 / 0</td></tr>
+<tr><td>好测试</td><td>creator sync performance &amp; durability caches $.provider on queued sync tasks and invalidates when policy changes<br><small>12-25 更新队列的 provider 缓存时 SQLite 游标仍在迭代。</small></td><td>639.7</td><td>883.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability caches Danbooru tag counts, persists postCount across plans, and caches OR 422 fallback</td><td>563.3</td><td>739.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability loads feed prefetch candidates without scanning exclusions or assets</td><td>342.5</td><td>869.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>creator sync performance &amp; durability converts assets in memory, caches listCreators, batches updates, serves thumbs without double I/O, and batches review decisions</td><td>1771.7</td><td>2408.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/foundation-and-locks.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>S1 Foundation: Canonical JSON, PortabilityFs, VaultOwnerLock &amp; ObjectLeaseManager produces deterministic Canonical JSON and verifies golden-vector envelope checksum</td><td>3.2</td><td>3.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>S1 Foundation: Canonical JSON, PortabilityFs, VaultOwnerLock &amp; ObjectLeaseManager supports durableWriteFile, durableRename, durableUnlink and honest platform durability capability</td><td>129.3</td><td>243.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>S1 Foundation: Canonical JSON, PortabilityFs, VaultOwnerLock &amp; ObjectLeaseManager enforces OS-kernel dual-process EXCLUSIVE lock on .vault-owner.db and fails closed on corruption</td><td>624.8</td><td>776.6</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>S1 Foundation: Canonical JSON, PortabilityFs, VaultOwnerLock &amp; ObjectLeaseManager enforces ObjectLeaseManager global lexicographical lock order, LIFO release, no upgrade, barrierPending anti-starvation &amp; activeOperations</td><td>40.1</td><td>43.1</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/http-data-plane-e2e.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>End-to-End Vault-V1 Fastify HTTP Data-Plane, Frontend Contract &amp; Dual-Engine Switch serves 100% frontend-contract-aligned /api/health, /api/library, /api/bootstrap, /api/items, shapes, suggestions, region annotations, admin aliases, /media/*, shares &amp; Safe-Eject-first switch</td><td>3976.6</td><td>3922.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>End-to-End Vault-V1 Fastify HTTP Data-Plane, Frontend Contract &amp; Dual-Engine Switch boots cleanly into degraded admin recovery mode when Vault startup mount fails, keeping /api/admin/vault/health &amp; /api/admin/libraries online</td><td>371.9</td><td>551.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/library-switcher-and-migration.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>Eagle &lt;-&gt; Vault-V1 Dual-Engine Switcher &amp; Lossless Migration CLI supports registering, validating, creating, and switching cleanly between Eagle and Vault-V1 libraries (with Safe Eject)</td><td>709.9</td><td>1031.4</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Eagle &lt;-&gt; Vault-V1 Dual-Engine Switcher &amp; Lossless Migration CLI migrates an Eagle .library losslessly into a Vault-V1 with dry-run, resumable idempotency &amp; 100% SHA-256 audit</td><td>614.8</td><td>1031.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/media-priority-pool.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>精简</td><td>Vault media read isolation serves media authorization while the catalog read worker is busy<br><small>一次真实重查询，验证 12 个媒体流先完成。移除对照组必须慢于 500 ms 的要求。</small></td><td>6469.6</td><td>3521.6</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/migration-performance.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>Eagle to Vault migration preserves nested folders, tags, search, deduplication and trash across batches</td><td>1188.6</td><td>1199.7</td><td>0 / 0</td></tr>
+<tr><td>好测试</td><td>Eagle to Vault migration supports cooperative AbortSignal cancellation and O(1) resumability with zero duplicates<br><small>旧 PR #24 在全部 60 项完成才触发取消。现有实现强制报告第一批进度，保留中途取消与恢复检查。</small></td><td>3608.5</td><td>3426.1</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Eagle to Vault migration handles Eagle libraries with &gt; 500 folders (exceeding MAX_ITEMS_PER_TX) via automatic topological slicing</td><td>501.1</td><td>630.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Eagle to Vault migration supports zero-copy hardlink transferMode (surviving source Eagle deletion cleanly) with full CAS audit</td><td>656.3</td><td>709.6</td><td>0 / 0</td></tr>
+<tr><td>好测试</td><td>Eagle to Vault migration exposes preview, async start, live status polling &amp; auto-profile registration over HTTP control plane<br><small>旧 PR #18、#19 对已挂载库的迁移请求返回 202，预期 409。旧 PR #20 修正 Windows 路径比较。</small></td><td>1945.2</td><td>2322.7</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/port-config.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>Server / Vault Port Configuration (.env atomic update, occupancy probe &amp; HTTP API) reads &amp; atomically updates PORT in .env while preserving comments and other keys</td><td>74.6</td><td>44.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Server / Vault Port Configuration (.env atomic update, occupancy probe &amp; HTTP API) exposes GET/POST /api/admin/server/port with validation, busy-port detection &amp; safe restart scheduling</td><td>1140.8</td><td>1752.7</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/process-crash-matrix.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>Real OS Process SIGKILL Crash Matrix, Restore-Mid-Rename Crash, Concurrent Atomic FTS &amp; Recovery recovers 100% of committed WAL transactions after a real OS child-process SIGKILL (no graceful close!)</td><td>1201.9</td><td>1165.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Real OS Process SIGKILL Crash Matrix, Restore-Mid-Rename Crash, Concurrent Atomic FTS &amp; Recovery recovers deterministically after a real OS SIGKILL mid-restore BETWEEN the two database renames (missing library.db!)</td><td>1851.5</td><td>1870.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Real OS Process SIGKILL Crash Matrix, Restore-Mid-Rename Crash, Concurrent Atomic FTS &amp; Recovery detects and cleans an orphan CAS object left behind when an OS process dies after objects/ publish before DB commit</td><td>868.3</td><td>989.2</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Real OS Process SIGKILL Crash Matrix, Restore-Mid-Rename Crash, Concurrent Atomic FTS &amp; Recovery captures concurrent live mutations + new inserts during rebuildFtsIndexAtomically AND rejects overlapping rebuilds via mutex</td><td>1190.4</td><td>1326.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>Real OS Process SIGKILL Crash Matrix, Restore-Mid-Rename Crash, Concurrent Atomic FTS &amp; Recovery enforces OwnerLock FIRST in createVaultDirectory, rejects already-initialized Vaults, and recovers cleanly via forceCloseAndRemount</td><td>1915.3</td><td>2133.1</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/query-index.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>好测试</td><td>serves matching pages and covers from a disposable index and rejects stale or damaged snapshots<br><small>12-25 快照构建时数据库锁冲突，索引状态为 stale，预期 built。</small></td><td>1630.7</td><td>1778.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/read-pool-and-color.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>S3 ReadPool SIGKILL Preemption, FTS5/Short Search, ColorScanEngine Resurrection &amp; Folder Cycle Guard reports failed startup and can reopen a reader once the database becomes available</td><td>1796.9</td><td>1841.7</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>S3 ReadPool SIGKILL Preemption, FTS5/Short Search, ColorScanEngine Resurrection &amp; Folder Cycle Guard joins workers when the IPC channel closes during graceful shutdown</td><td>980.1</td><td>970.9</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>S3 ReadPool SIGKILL Preemption, FTS5/Short Search, ColorScanEngine Resurrection &amp; Folder Cycle Guard preempts a stuck native recursive CTE via real OS SIGKILL and immediately recovers pool &amp; Safe Eject</td><td>1125.5</td><td>1163.5</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>S3 ReadPool SIGKILL Preemption, FTS5/Short Search, ColorScanEngine Resurrection &amp; Folder Cycle Guard rejects folder cycles and atomically recomputes subtree depth and full_path</td><td>899.9</td><td>905.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>preserves wraparound collision chains and swapped slots across heavy delete/resurrection churn</td><td>937.7</td><td>840.8</td><td>0 / 0</td></tr>
+<tr><td>精简</td><td>paginates wide color matches beyond long runs of nonmatching assets<br><small>保留 100,001 条命中及翻页边界，为 Windows 工作进程启动留出时间。</small></td><td>2098.9</td><td>2397.1</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/rebuild-http.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>rebuilds from a checked backup without a mounted source, only with local admin confirmation</td><td>1852.4</td><td>1747.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/recovery-and-protection.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>S2 Recovery, ProtectionCatalog Self-Heal, Crash Matrix &amp; External Backup runs restoreSnapshot + pre_restore with ZERO protectionWriteMutex deadlock and enforces maxKnownEpoch rollback gate</td><td>930.7</td><td>930.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>S2 Recovery, ProtectionCatalog Self-Heal, Crash Matrix &amp; External Backup deterministically recovers from injected crashes BETWEEN_RENAMES and AFTER_SWAP_BEFORE_COMMIT</td><td>1099.2</td><td>1529.0</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>S2 Recovery, ProtectionCatalog Self-Heal, Crash Matrix &amp; External Backup enforces CREATING objects_indexed=0 GC fail-closed, rebuildProtectionDb() FK-safe self-heal, marker reconcile &amp; staging replay</td><td>742.7</td><td>920.8</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>S2 Recovery, ProtectionCatalog Self-Heal, Crash Matrix &amp; External Backup completes external backup with file_stat_sig verification and full disaster restore to a brand-new vault</td><td>1621.6</td><td>1442.2</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/schema.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>Vault derived-data metadata updates the pHash algorithm version for an existing Vault</td><td>26.0</td><td>28.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/similarity-http.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>matches Vault images in the selected artist subtree and only trashes unrated copies in automatic mode</td><td>2382.7</td><td>2462.2</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/similarity-source.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>好测试</td><td>protects the mounted scan and soft-deletes only assets still unrated at write time<br><small>12-17 旧库中一个视频被误选为相似图片候选。</small></td><td>882.4</td><td>927.4</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/startup-stats.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>好测试</td><td>backfills an existing Vault once and maintains live counts through edits, trash, merge and remount<br><small>12-25 启动统计回填触发 database is locked。</small></td><td>907.0</td><td>1117.5</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/static-isolation.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>好测试</td><td>Phase 1 Full-Repo Static Isolation Gate enforces zero bypass imports or direct Vault DB access across all non-vault source modules<br><small>12-21 在线图库绕过公开接口直接引入两个 Vault 内部模块。</small></td><td>126.4</td><td>147.9</td><td>0 / 0</td></tr></tbody></table>
+<h2>tests/vault/trash.test.ts</h2><table><thead><tr><th>分类</th><th>用例与依据</th><th>原版</th><th>修改后</th><th>失败</th></tr></thead><tbody>
+<tr><td>保留</td><td>clears every trash slice, preserves restored and live assets, and supports retry</td><td>1124.3</td><td>1249.3</td><td>0 / 0</td></tr>
+<tr><td>保留</td><td>supports pause/resume/stop in emptyTrash, immediate physical disk reclamation via drainPendingGc, and snapshot-protected blob preservation</td><td>1507.1</td><td>1317.4</td><td>0 / 0</td></tr></tbody></table>
