@@ -1,9 +1,9 @@
 import { join } from "node:path";
 import type { LibraryEngineKind, LibraryProfile, LibraryProfileStore } from "./library-profiles.js";
-import {
+import type {
   VaultApplicationService,
-  type VaultHealthSnapshot,
-  type VaultMountInfo,
+  VaultHealthSnapshot,
+  VaultMountInfo,
 } from "./vault/index.js";
 
 /**
@@ -103,6 +103,7 @@ export class LibraryEngineManager {
       throw new Error(`Cannot mount Vault while lifecycleState=${state}`);
     }
 
+    const { VaultApplicationService } = await import("./vault/index.js");
     const backupsParentDir = join(this.dataDir, "vault-backups");
     const service = new VaultApplicationService({
       backupsParentDir,

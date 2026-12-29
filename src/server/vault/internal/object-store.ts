@@ -180,6 +180,8 @@ export interface GcRunReport {
   abortedFailClosed: boolean;
 }
 
+export const STAGING_PUBLISH_RE = /^publish-([0-9a-f]{64})-.+\.tmp$/;
+
 export interface StagingReplayReport {
   replayed: number;
   removedRedundant: number;
@@ -767,20 +769,31 @@ export class ObjectStore {
    * Startup Step ④: Replay surviving `staging/publish-<sha256>-*` files after library.db & protection.db are ready.
    * Runs BEFORE HTTP & GC open.
    */
-  async replayStagingPublishes(db: Database.Database): Promise<StagingReplayReport> {
+  async replayStagingPublishes(db?: Database.Database, preReadEntries?: readonly string[]): Promise<StagingReplayReport> {
     const stagingDir = join(this.canonicalVaultRoot, "staging");
     const report: StagingReplayReport = { replayed: 0, removedRedundant: 0, quarantinedCorrupt: 0 };
-    if (!existsSync(stagingDir)) return report;
+    const entries = preReadEntries
+      ? preReadEntries
+      : existsSync(stagingDir)
+        ? await readdir(stagingDir)
+        : [];
+    const matchedEntries: Array<{ entry: string; expectedHash: string }> = [];
+    for (const entry of entries) {
+      const match = STAGING_PUBLISH_RE.exec(entry);
+      if (match) matchedEntries.push({ entry, expectedHash: match[1] });
+    }
+    if (matchedEntries.length === 0) return report;
 
-    const entries = await readdir(stagingDir);
-    const publishRe = /^publish-([0-9a-f]{64})-.+\.tmp$/;
-    const findBlob = db.prepare("SELECT id, size FROM blobs WHERE content_hash = ?");
+    const findBlob = db ? db.prepare("SELECT id, size FROM blobs WHERE content_hash = ?") : null;
+    const lookupBlob = (hash: string): { id: number; size: number } | undefined => {
+      if (findBlob) return findBlob.get(hash) as { id: number; size: number } | undefined;
+      return this.writer.query(
+        (wdb) => wdb.prepare("SELECT id, size FROM blobs WHERE content_hash = ?").get(hash) as { id: number; size: number } | undefined,
+      );
+    };
     const quarantineDir = join(stagingDir, "quarantine");
 
-    for (const entry of entries) {
-      const match = publishRe.exec(entry);
-      if (!match) continue;
-      const expectedHash = match[1];
+    for (const { entry, expectedHash } of matchedEntries) {
       const filePath = join(stagingDir, entry);
       const actual = await sha256File(filePath);
       if (actual.sha256 !== expectedHash) {
@@ -790,7 +803,7 @@ export class ObjectStore {
         continue;
       }
 
-      const blobRow = findBlob.get(expectedHash) as { id: number; size: number } | undefined;
+      const blobRow = lookupBlob(expectedHash);
       if (!blobRow) {
         // Uncommitted staging artifact -> remove cleanly
         await durableUnlink(filePath, { ignoreMissing: true });

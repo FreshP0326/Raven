@@ -40,7 +40,7 @@ import {
 } from "./internal/creator-sync.js";
 import { findVersion, fingerprintOriginal, indexImage, verifyVersion, type ImageVersion } from "./internal/creator-images.js";
 import { recordChecks, sourceDiagnostics, type SourceCheck } from "./internal/source-health.js";
-import type { Post, Provider } from "../creator-gallery.js";
+import type { Post, Provider } from "../creator-keys.js";
 import { CreatorInputError, listCreators as listCreatorsFromDb, listCreatorsSummary as listCreatorsSummaryFromDb, mutateCreator, type CreatorSortStats } from "./internal/creators.js";
 import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism } from "node:os";
@@ -50,16 +50,13 @@ import { readNote } from "../notes.js";
 import { mkdir, open, readdir, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
-import sharp from "sharp";
+import { loadSharp } from "../lib/lazy-sharp.js";
 import { MissingFormatTool } from "../format-tools.js";
 import { readFormatMetadata } from "../format-metadata.js";
 import { mimeForExtension } from "../lib/paths.js";
 import { PreviewWorker, previewLimits } from "../design-preview.js";
 import { IMAGE_EXTENSIONS, previewCapabilityFor, workerPluginFor, type PreviewRenderer } from "../media-types.js";
 import type { StoredRegionAnnotation, SimilarityCachedPhash, SimilaritySourceItem } from "../types.js";
-
-// Disable libvips operation cache so Windows does not retain open file handles on Vault objects/thumbs
-sharp.cache(false);
 
 function resolveServeMime(storedMime: string, ext: string): string {
   const trimmed = storedMime.trim();
@@ -74,6 +71,7 @@ import { deleteFtsDocument, upsertFtsDocument } from "./internal/fts-sync.js";
 import { ObjectLeaseManager, type LeaseHandle } from "./internal/lease-manager.js";
 import {
   ObjectStore,
+  STAGING_PUBLISH_RE,
   objectAbsolutePath,
   type BatchCommitResult,
   type CreatorSyncBatchEntry,
@@ -687,22 +685,31 @@ export class VaultApplicationService {
         },
       });
 
-      // Sync identity metadata after schema init
-      const meta = await this.writer.execute(
-        (db) => {
-          db.prepare("UPDATE creator_tasks SET state='queued',detail='恢复中' WHERE state='running'").run();
-          const get = (k: string) =>
-            (db.prepare("SELECT value FROM meta WHERE key = ?").get(k) as { value: string }).value;
-          return {
-            vaultId: get("vault_id"),
-            incarnationId: get("incarnation_id"),
-            vaultEpoch: Number(get("vault_epoch")),
-            colorRev: Number(get("color_revision")),
-            contentRevision: get("content_revision"),
-          };
-        },
-        { priority: "P0", isRecovery: true, label: "mount-read-meta" },
+      // Sync identity metadata after schema init; avoid write tx on clean mounts.
+      const hasRunningCreatorTasks = this.writer.query((db) =>
+        Boolean(db.prepare("SELECT 1 FROM creator_tasks WHERE state='running' LIMIT 1").get()),
       );
+      if (hasRunningCreatorTasks) {
+        await this.writer.execute(
+          (db) => {
+            db.prepare("UPDATE creator_tasks SET state='queued',detail='恢复中' WHERE state='running'").run();
+          },
+          { priority: "P0", isRecovery: true, label: "mount-reset-creator-tasks" },
+        );
+      }
+      const meta = this.writer.query((db) => {
+        const rows = db
+          .prepare("SELECT key, value FROM meta WHERE key IN ('vault_id','incarnation_id','vault_epoch','color_revision','content_revision')")
+          .all() as Array<{ key: string; value: string }>;
+        const map = new Map(rows.map((r) => [r.key, r.value]));
+        return {
+          vaultId: map.get("vault_id") ?? "",
+          incarnationId: map.get("incarnation_id") ?? "",
+          vaultEpoch: Number(map.get("vault_epoch")),
+          colorRev: Number(map.get("color_revision")),
+          contentRevision: map.get("content_revision") ?? "0",
+        };
+      });
       this.vaultId = meta.vaultId;
       this.incarnationId = meta.incarnationId;
       this.vaultEpoch = meta.vaultEpoch;
@@ -740,25 +747,21 @@ export class VaultApplicationService {
         getFtsRebuildCursor: () => this.ftsRebuildCursor,
       });
 
-      // ④ Replay staging/publish-<sha256>-* via DbConnectionRegistry BEFORE GC & HTTP open
-      await this.registry.withRegisteredDb(
-        libraryDbPath,
-        { readonly: true },
-        async (replayDb) => {
-          await this.objectStore!.replayStagingPublishes(replayDb);
-        },
-        "mount-staging-replay",
-      );
+      // ④ Replay staging/publish-<sha256>-* directly on this.writer only when staged publish files exist
+      const stagingDir = join(canonicalRoot, "staging");
+      const stagingDirents = existsSync(stagingDir) ? await readdir(stagingDir, { withFileTypes: true }) : [];
+      const hasPublishFiles = stagingDirents.some((d) => STAGING_PUBLISH_RE.test(d.name));
+      if (hasPublishFiles) {
+        await this.objectStore!.replayStagingPublishes(undefined, stagingDirents.map((d) => d.name));
+      }
 
       this.options.onMountStage?.("vault-staging");
-      // ⑤ GC deleting recovery + derived reset + staging cleanup via DbConnectionRegistry
-      await this.registry.withRegisteredDb(
-        libraryDbPath,
-        undefined,
-        async (cleanupDb) => {
-          await runStartupStep5Cleanup(canonicalRoot, cleanupDb, this.protection!);
-        },
-        "mount-step5-cleanup",
+      // ⑤ GC deleting recovery + derived reset + staging cleanup directly on this.writer (already pragmad)
+      await runStartupStep5Cleanup(
+        canonicalRoot,
+        this.writer,
+        this.protection!,
+        hasPublishFiles ? undefined : stagingDirents,
       );
 
       // Refresh committedColorRev after step 5
@@ -2930,6 +2933,7 @@ export class VaultApplicationService {
             job = this.withDerivedSlot(async (): Promise<Buffer | null> => {
               if (existsSync(derivedPath)) return null;
               try {
+                const sharp = await loadSharp();
                 const buf = await sharp(imageSource, { sequentialRead: true })
                   .rotate()
                   .resize(maxDim, maxDim, { fit: "inside", withoutEnlargement: true })

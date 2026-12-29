@@ -197,6 +197,16 @@ export class VaultWriterGateway {
   }
 
   /**
+   * Run a synchronous read-only query against the writer connection without opening a transaction.
+   */
+  query<T>(fn: (db: Database.Database) => T): T {
+    if (this.closing || this.closed || !this.db) {
+      throw new WalBackpressureError("VaultWriterGateway is closing or closed");
+    }
+    return fn(this.db);
+  }
+
+  /**
    * Enqueue a schema-agnostic write command executed inside a single serialized BEGIN IMMEDIATE transaction.
    */
   execute<T>(fn: (db: Database.Database) => T, opts: WriteCommandOptions): Promise<T> {

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
 import { POPCOUNT16, type AnchorScan } from "./similarity-anchor.js";
-import sharp from "sharp";
+import { loadSharp } from "./lib/lazy-sharp.js";
 import { classifyMediaType } from "./media-types.js";
 import type { SimilarityArtistFolder, SimilarityCachedPhash, SimilaritySourceItem } from "./types.js";
 
@@ -666,9 +666,10 @@ export class SimilarityCleanupService {
           if (!buffer) continue;
           scanned += 1;
           try {
-            const gray = await decodeSemaphore.run(() =>
-              sharp(buffer, { sequentialRead: true }).resize(32, 32, { fit: "fill" }).greyscale().raw().toBuffer(),
-            );
+            const gray = await decodeSemaphore.run(async () => {
+              const sharp = await loadSharp();
+              return sharp(buffer, { sequentialRead: true }).resize(32, 32, { fit: "fill" }).greyscale().raw().toBuffer();
+            });
             const bits = computePhashBits(gray);
             slots[slotIndex] = { item, hi: bits.hi, lo: bits.lo };
             newCacheEntries.push({

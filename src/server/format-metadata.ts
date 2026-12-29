@@ -1,12 +1,13 @@
 import { open } from "node:fs/promises";
 import { extname } from "node:path";
-import sharp from "sharp";
+import { loadSharp } from "./lib/lazy-sharp.js";
 import { formatFor, type FormatPlugin } from "./media-types.js";
 
 type Dimensions = { width: number; height: number };
 
 const readers = {
   async sharp(path: string) {
+    const sharp = await loadSharp();
     const { width, height } = await sharp(path).metadata();
     return width && height ? { width, height } : null;
   },

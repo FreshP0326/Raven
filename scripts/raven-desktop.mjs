@@ -301,9 +301,13 @@ async function prepareService() {
 }
 
 async function startDesktop() {
+  let serviceSettled = false;
   const pending = prepareService();
   // Observe failures even if the service exits before Electron is ready.
-  void pending.catch(() => {});
+  void pending.then(
+    () => { serviceSettled = true; },
+    () => { serviceSettled = true; },
+  );
   try {
     await app.whenReady();
     markStartup("electron-ready");
@@ -348,15 +352,27 @@ async function startDesktop() {
     if (process.platform === "linux") {
       hideToTrayOnClose = Boolean(tray) && await hasLinuxTray();
     }
-    // The gallery server may still be building. Paint a local page first.
-    await window.loadFile(fileURLToPath(new URL("./splash/index.html", import.meta.url)));
-    if (shuttingDown) return;
-    window.show();
-    markStartup("splash");
-    const config = await pending;
-    if (shuttingDown || !config) return;
-    await window.loadURL(config.localUrl);
-    markStartup("document-loaded");
+    // Skip the splash page when the service is already ready or settled.
+    if (serviceSettled) {
+      const config = await pending;
+      if (shuttingDown || !config) return;
+      window.once("ready-to-show", () => {
+        if (!shuttingDown && !window.isDestroyed() && !window.isVisible()) window.show();
+      });
+      await window.loadURL(config.localUrl);
+      if (!shuttingDown && !window.isDestroyed() && !window.isVisible()) window.show();
+      markStartup("document-loaded");
+    } else {
+      // The gallery server may still be building. Paint a local page first.
+      await window.loadFile(fileURLToPath(new URL("./splash/index.html", import.meta.url)));
+      if (shuttingDown) return;
+      window.show();
+      markStartup("splash");
+      const config = await pending;
+      if (shuttingDown || !config) return;
+      await window.loadURL(config.localUrl);
+      markStartup("document-loaded");
+    }
 
   } catch (error) {
     await pending.catch(() => {});

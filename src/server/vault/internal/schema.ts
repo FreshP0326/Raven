@@ -6,6 +6,7 @@ import type Database from "better-sqlite3";
 import { classifyMediaType } from "../../media-types.js";
 import { PHASH_ALGO_VERSION } from "../../types.js";
 
+export const VAULT_DB_USER_VERSION = 1;
 export const VAULT_SCHEMA_VERSION = 1;
 export const VAULT_MIN_READER_VERSION = 1;
 export const VAULT_FTS_VERSION = 1;
@@ -420,12 +421,117 @@ CREATE TABLE IF NOT EXISTS verified_objects (
 ) WITHOUT ROWID;
 `;
 
+const REQUIRED_SCHEMA_OBJECTS: readonly string[] = (() => {
+  const names = new Set<string>(["share_targets"]);
+  const re = /CREATE\s+(?:VIRTUAL\s+)?(?:TABLE|INDEX|TRIGGER|VIEW)\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)/gi;
+  for (const ddl of [LIBRARY_DDL_SQL, CREATOR_DDL]) {
+    for (const match of ddl.matchAll(re)) {
+      names.add(match[1]);
+    }
+  }
+  return [...names];
+})();
+
+const REQUIRED_META_KEYS: readonly string[] = [
+  "schema_version",
+  "min_reader_version",
+  "vault_id",
+  "incarnation_id",
+  "vault_epoch",
+  "hash_algorithm",
+  "mutation_seq",
+  "content_revision",
+  "folder_revision",
+  "tags_revision",
+  "color_revision",
+  "creator_usage_ready",
+  "fts_version",
+  "search_norm_version",
+  "palette_algo_version",
+  "phash_algo_version",
+  "thumbs_audit_pending",
+];
+
+function tryFastPathLibrarySchema(db: Database.Database): {
+  vaultId: string;
+  incarnationId: string;
+  vaultEpoch: number;
+} | null {
+  try {
+    if (Number(db.pragma("user_version", { simple: true })) !== VAULT_DB_USER_VERSION) {
+      return null;
+    }
+    const masterRows = db
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'view', 'trigger')")
+      .all() as Array<{ name: string; sql: string | null }>;
+    const objectsByName = new Map<string, string>();
+    for (const row of masterRows) {
+      objectsByName.set(row.name, row.sql ?? "");
+    }
+    for (const required of REQUIRED_SCHEMA_OBJECTS) {
+      if (!objectsByName.has(required)) return null;
+    }
+    const assetsSql = objectsByName.get("assets") ?? "";
+    if (!assetsSql.includes("provenance_json") || !assetsSql.includes("published_at")) return null;
+    if (!objectsByName.get("shares")?.includes("target_kind")) return null;
+    if (!objectsByName.get("creator_sources")?.includes("'bilibili'")) return null;
+    const creatorUsageSql = objectsByName.get("creator_usage") ?? "";
+    if (!/\brecent\b/i.test(creatorUsageSql)) return null;
+    const extraSql = objectsByName.get("creator_extra_sources") ?? "";
+    if (!/PRIMARY\s+KEY\s*\(\s*creator_id\s*,\s*provider\s*,\s*tag\s*\)/i.test(extraSql)) return null;
+    const healthSql = objectsByName.get("creator_source_health") ?? "";
+    if (!/PRIMARY\s+KEY\s*\(\s*creator_id\s*,\s*provider\s*,\s*tag\s*\)/i.test(healthSql)) return null;
+    for (const col of ["state", "reason", "checked", "elapsed", "success", "site"]) {
+      if (!new RegExp(`\\b${col}\\b`, "i").test(healthSql)) return null;
+    }
+
+    const metaRows = db
+      .prepare(
+        `SELECT key, value FROM meta WHERE key IN (${[
+          ...REQUIRED_META_KEYS,
+          "extended_formats_v1",
+          "native_creator_sources_v1",
+          "creator_social_providers_v1",
+        ]
+          .map((k) => `'${k}'`)
+          .join(",")})`,
+      )
+      .all() as Array<{ key: string; value: string }>;
+    const meta = new Map<string, string>();
+    for (const row of metaRows) {
+      meta.set(row.key, row.value);
+    }
+    for (const key of REQUIRED_META_KEYS) {
+      if (!meta.has(key)) return null;
+    }
+    if (meta.get("schema_version") !== String(VAULT_SCHEMA_VERSION)) return null;
+    if (meta.get("min_reader_version") !== String(VAULT_MIN_READER_VERSION)) return null;
+    if (meta.get("phash_algo_version") !== String(VAULT_PHASH_ALGO_VERSION)) return null;
+    if (meta.get("extended_formats_v1") !== "1") return null;
+    if (meta.get("creator_social_providers_v1") !== "1") return null;
+    // migrateCreatorBindings returns false when pixie_bindings is absent, so native_creator_sources_v1 is only set if legacy bindings existed.
+    if (objectsByName.has("pixie_bindings") && meta.get("native_creator_sources_v1") !== "1") return null;
+
+    const vaultId = meta.get("vault_id") ?? "";
+    const incarnationId = meta.get("incarnation_id") ?? "";
+    const vaultEpoch = Number(meta.get("vault_epoch"));
+    if (!vaultId || !incarnationId || !Number.isSafeInteger(vaultEpoch) || vaultEpoch < 1) {
+      return null;
+    }
+    return { vaultId, incarnationId, vaultEpoch };
+  } catch {
+    return null;
+  }
+}
+
 export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: string }): {
   vaultId: string;
   incarnationId: string;
   vaultEpoch: number;
 } {
-  db.pragma("journal_mode = WAL");
+  if (String(db.pragma("journal_mode", { simple: true })).toLowerCase() !== "wal") {
+    db.pragma("journal_mode = WAL");
+  }
   const syncMode = process.env.RAVEN_VAULT_SYNCHRONOUS?.toUpperCase() === "FULL" ? "FULL" : "NORMAL";
   db.pragma(`synchronous = ${syncMode}`);
   db.pragma("foreign_keys = ON");
@@ -433,6 +539,11 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
   db.pragma("cache_size = -64000");
   db.pragma("temp_store = FILE");
   db.pragma("mmap_size = 268435456");
+
+  const fastPath = tryFastPathLibrarySchema(db);
+  if (fastPath) {
+    return fastPath;
+  }
 
   db.transaction(() => {
     const assetColumns = db.prepare("PRAGMA table_info(assets)").all() as Array<{ name: string }>;
@@ -636,6 +747,7 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
     updatePhashVersion.run({ version: String(VAULT_PHASH_ALGO_VERSION) });
   });
   tx();
+  db.pragma(`user_version = ${VAULT_DB_USER_VERSION}`);
 
   const epochRow = getMeta.get("vault_epoch") as { value: string };
   return {

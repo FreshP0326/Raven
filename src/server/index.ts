@@ -1,50 +1,22 @@
 import "./libuv-bootstrap.js";
 import { existsSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
-import { networkInterfaces, cpus } from "node:os";
+import { networkInterfaces } from "node:os";
 import { extname, join } from "node:path";
-import { appendFile, stat } from "node:fs/promises";
+import { appendFile } from "node:fs/promises";
 import { constants as zlibConstants } from "node:zlib";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { activeLibraryProfile, config, enforceSecureConfig, libraryProfiles, validateConfig } from "./config.js";
-import { ViewerDatabase } from "./db.js";
-import type { StoredShare } from "./db.js";
-import type { ItemQuery, ShapeCounts, ShapeFilterKey } from "./db.js";
-import { EagleIndexer } from "./indexer.js";
-import { AccessSettingsStore, type AccessFallbackEnv } from "./access-settings.js";
-import { registerAccessRoutes, type AccessFolderOption } from "./access-routes.js";
-import { registerRemoteAccessRoutes } from "./remote-access.js";
-import { registerSetupCenterRoutes } from "./setup-center.js";
-import { createShareToken, hashSharePassword, hashShareToken, verifySharePassword } from "./lib/auth.js";
+import type { StoredShare, ItemQuery, ShapeCounts, ShapeFilterKey } from "./db.js";
+import type { AccessFallbackEnv } from "./access-settings.js";
+import type { AccessFolderOption } from "./access-routes.js";
 import type { SessionRole } from "./lib/auth.js";
 import { AuthService, createSessionStorePath } from "./lib/auth-service.js";
 import { registerAuthSessionRoutes } from "./lib/auth-routes.js";
 import { SessionStore } from "./lib/session-store.js";
-import { normalizeTag } from "./media-types.js";
-import { MediaService, parseMediaTier } from "./media.js";
 import type { MediaTier } from "./media.js";
-import { applyPendingRestore, IndexBackupService } from "./maintenance.js";
-import { PerformanceConfig } from "./performance-config.js";
-import { LibrarySnapshotService } from "./library-snapshot.js";
-import { createMediaAccess, readMediaAccess } from "./lib/media-access.js";
 import type { EagleFolder } from "./types.js";
-import { compareLibraryIdentity } from "./library-profiles.js";
-import { parseSearchQuery, SearchSyntaxError, searchUsesMetadataBackfill } from "./search-query.js";
-import { buildSearchSuggestions } from "./search-suggestions.js";
 import type { PreviewStatus } from "./design-preview.js";
-import { ImportService } from "./import-service.js";
-import { registerNotes, readNote } from "./notes.js";
-import { eagleNotePath, saveEagleNote } from "./offline-import.js";
-import { registerImportRoutes } from "./import-routes.js";
-import { registerWorkspaceRoutes } from "./workspace-routes.js";
-import { registerSimilarityRoutes } from "./similarity-routes.js";
-import { registerOnlineGalleryRoutes } from "./online-gallery.js";
-import { readSimilarityThumbnailBuffer, SimilarityCleanupService } from "./similarity-cleanup.js";
-import { getAutostartStatus, isLocalAutostartRequest, resolveProjectRoot, setAutostartEnabled } from "./autostart.js";
 import { LibraryEngineManager } from "./library-engine-manager.js";
-import { registerVaultHttpServer } from "./vault-http-adapter.js";
-import { registerVaultRoutes } from "./vault-routes.js";
-import { PhashPrecomputeService } from "./phash-precompute.js";
 import { HttpActivityTracker, isBackgroundHttpRequest } from "./http-activity.js";
 
 enforceSecureConfig();
@@ -54,8 +26,15 @@ const startupStages: { stage: string; elapsedMs: number }[] = [];
 function markStartup(stage: string) {
   startupStages.push({ stage, elapsedMs: Date.now() - launchMs });
 }
-function recordListening() {
+function recordListening(url: string) {
   markStartup("listening");
+  if (typeof process.send === "function") {
+    try {
+      process.send({ type: "raven-ready", url });
+    } catch {
+      // Ignore if parent IPC channel already closed.
+    }
+  }
   const line = JSON.stringify({ launchMs, pid: process.pid, stages: startupStages });
   void appendFile(join(config.dataDir, "startup.jsonl"), line + "\n").catch(error => app.log.warn({ err: error }, "Startup log unavailable"));
 }
@@ -79,10 +58,11 @@ async function mountStartupVault() {
 const pendingMount = libraryEngine.isVaultMode() ? mountStartupVault() : null;
 // Failed mounts also need HTTP access for recovery. Never wait solely on a progress event.
 if (pendingMount) await Promise.race([readerLaunch, pendingMount]);
-const [{ default: Fastify }, { default: cookie }, { default: compress }, { default: rateLimit }, { default: fastifyStatic }] =
+const [{ default: Fastify }, { default: cookie }, { default: compress }, { default: rateLimit }, { default: fastifyStatic }, vaultHttpAdapterMod] =
   await Promise.all([
     import("fastify"), import("@fastify/cookie"), import("@fastify/compress"),
     import("@fastify/rate-limit"), import("@fastify/static"),
+    pendingMount ? import("./vault-http-adapter.js") : Promise.resolve(null),
   ]);
 markStartup("http-modules");
 const app = Fastify({
@@ -187,6 +167,7 @@ if (pendingMount) {
   if (!startupMount.ok) {
     app.log.error({ error: startupMount.error }, "Vault-V1 startup mount failed; running in degraded admin recovery mode");
   }
+  const { registerVaultHttpServer } = vaultHttpAdapterMod!;
   registerVaultHttpServer(app, libraryProfiles, libraryEngine, {
     adminPassword: config.adminPassword,
     guestPassword: config.guestPassword,
@@ -249,7 +230,7 @@ if (pendingMount) {
   }
 
   const vaultAddress = await app.listen({ host: config.host, port: config.port });
-  recordListening();
+  recordListening(vaultAddress);
   app.log.info(`Vault-V1 原生图库服务已启动：${vaultAddress}`);
   const vaultShutdown = async (): Promise<void> => {
     await app.close();
@@ -261,6 +242,70 @@ if (pendingMount) {
   process.once("SIGTERM", () => void vaultShutdown());
   return;
 }
+
+const [
+  { createHash, randomUUID },
+  { cpus },
+  { stat },
+  { ViewerDatabase },
+  { EagleIndexer },
+  { AccessSettingsStore },
+  { registerAccessRoutes },
+  { registerRemoteAccessRoutes },
+  { registerSetupCenterRoutes },
+  { createShareToken, hashSharePassword, hashShareToken, verifySharePassword },
+  { normalizeTag },
+  { MediaService, parseMediaTier },
+  { applyPendingRestore, IndexBackupService },
+  { PerformanceConfig },
+  { LibrarySnapshotService },
+  { createMediaAccess, readMediaAccess },
+  { compareLibraryIdentity },
+  { parseSearchQuery, SearchSyntaxError, searchUsesMetadataBackfill },
+  { buildSearchSuggestions },
+  { ImportService },
+  { registerNotes, readNote },
+  { eagleNotePath, saveEagleNote },
+  { registerImportRoutes },
+  { registerWorkspaceRoutes },
+  { registerSimilarityRoutes },
+  { registerOnlineGalleryRoutes },
+  { readSimilarityThumbnailBuffer, SimilarityCleanupService },
+  { getAutostartStatus, isLocalAutostartRequest, resolveProjectRoot, setAutostartEnabled },
+  { registerVaultRoutes },
+  { PhashPrecomputeService },
+] = await Promise.all([
+  import("node:crypto"),
+  import("node:os"),
+  import("node:fs/promises"),
+  import("./db.js"),
+  import("./indexer.js"),
+  import("./access-settings.js"),
+  import("./access-routes.js"),
+  import("./remote-access.js"),
+  import("./setup-center.js"),
+  import("./lib/auth.js"),
+  import("./media-types.js"),
+  import("./media.js"),
+  import("./maintenance.js"),
+  import("./performance-config.js"),
+  import("./library-snapshot.js"),
+  import("./lib/media-access.js"),
+  import("./library-profiles.js"),
+  import("./search-query.js"),
+  import("./search-suggestions.js"),
+  import("./import-service.js"),
+  import("./notes.js"),
+  import("./offline-import.js"),
+  import("./import-routes.js"),
+  import("./workspace-routes.js"),
+  import("./similarity-routes.js"),
+  import("./online-gallery.js"),
+  import("./similarity-cleanup.js"),
+  import("./autostart.js"),
+  import("./vault-routes.js"),
+  import("./phash-precompute.js"),
+]);
 
 const restoreOutcome = await applyPendingRestore(config.databasePath, config.backupDir, config.dataDir);
 if (restoreOutcome !== "none") app.log.info({ restoreOutcome }, "Applied pending index database restore");
@@ -1861,7 +1906,7 @@ registerSetupCenterRoutes(app, {
 });
 
 const address = await app.listen({ host: config.host, port: config.port });
-recordListening();
+recordListening(address);
 app.log.info(`Raven 已启动：${address}`);
 for (const warning of validateConfig()) app.log.warn(warning);
 for (const [name, entries] of Object.entries(networkInterfaces())) {

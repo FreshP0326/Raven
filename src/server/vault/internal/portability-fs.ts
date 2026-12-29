@@ -134,8 +134,17 @@ export async function durableRename(srcPath: string, dstPath: string, opts?: { s
 export async function durableUnlink(targetPath: string, opts?: { ignoreMissing?: boolean }): Promise<boolean> {
   const absTarget = resolve(targetPath);
   try {
-    await clearWindowsReadOnly(absTarget);
-    await unlink(absTarget);
+    try {
+      await unlink(absTarget);
+    } catch (error) {
+      const code = getErrnoCode(error);
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
+        await clearWindowsReadOnly(absTarget);
+        await unlink(absTarget);
+      } else {
+        throw error;
+      }
+    }
     await syncParentDir(dirname(absTarget));
     return true;
   } catch (error) {

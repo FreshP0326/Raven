@@ -112,16 +112,77 @@ export function isProcessRunning(pid) {
   }
 }
 
-/** @type {Map<string, number>} */
-const verifiedViewerPids = new Map();
+const winCmdlineScript = fileURLToPath(new URL("./win-proc-cmdline.vbs", import.meta.url));
+/** @type {Map<number, { child: import("node:child_process").ChildProcess, serverPath: string }>} */
+const spawnedViewerChildren = new Map();
+/** @type {Map<number, { commandLine: string, expiresAt: number }>} */
+const commandLineCache = new Map();
+/** @type {Map<number, Promise<string | null>>} */
+const inFlightCommandLineQueries = new Map();
 const VIEWER_PID_CACHE_TTL_MS = 2_000;
+
+/** @param {string} value */
+function normalizePathForCompare(value) {
+  return value.replaceAll("\\", "/").toLowerCase();
+}
 
 /** @param {number} pid */
 function clearViewerPidCache(pid) {
-  const prefix = `${pid}\0`;
-  for (const key of verifiedViewerPids.keys()) {
-    if (key.startsWith(prefix)) verifiedViewerPids.delete(key);
+  commandLineCache.delete(pid);
+  const tracked = spawnedViewerChildren.get(pid);
+  if (tracked && (tracked.child.exitCode !== null || tracked.child.signalCode !== null || !isProcessRunning(pid))) {
+    spawnedViewerChildren.delete(pid);
   }
+}
+
+/** @param {number} pid @returns {Promise<string | null>} */
+function readProcessCommandLine(pid) {
+  const inflight = inFlightCommandLineQueries.get(pid);
+  if (inflight) return inflight;
+  const promise = (async () => {
+    try {
+      let commandLine = "";
+      if (process.platform === "win32") {
+        let fetched = false;
+        if (existsSync(winCmdlineScript)) {
+          try {
+            const { stdout } = await execFile(
+              "cscript.exe",
+              ["//NoLogo", "//B", "//U", winCmdlineScript, String(pid)],
+              { windowsHide: true, encoding: "buffer" },
+            );
+            commandLine = stdout.toString("utf16le");
+            fetched = true;
+          } catch {
+            // Fall back to Windows PowerShell WMI lookup below.
+          }
+        }
+        if (!fetched) {
+          ({ stdout: commandLine } = await execFile("powershell.exe", [
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ([wmi]"Win32_Process.Handle='${pid}'").CommandLine`,
+          ], { windowsHide: true }));
+        }
+      } else if (process.platform === "linux") {
+        commandLine = (await readFile(`/proc/${pid}/cmdline`)).toString("utf8").replaceAll("\0", " ");
+      } else {
+        ({ stdout: commandLine } = await execFile("ps", ["-ww", "-p", String(pid), "-o", "command="]));
+      }
+      const normalized = normalizePathForCompare(commandLine);
+      commandLineCache.set(pid, { commandLine: normalized, expiresAt: Date.now() + VIEWER_PID_CACHE_TTL_MS });
+      return normalized;
+    } catch {
+      commandLineCache.delete(pid);
+      return null;
+    } finally {
+      inFlightCommandLineQueries.delete(pid);
+    }
+  })();
+  inFlightCommandLineQueries.set(pid, promise);
+  return promise;
 }
 
 /** @param {number} pid @param {ServiceConfig} config */
@@ -130,36 +191,20 @@ export async function isViewerProcess(pid, config = getServiceConfig()) {
     clearViewerPidCache(pid);
     return false;
   }
-  const normalizedServer = config.serverPath.replaceAll("\\", "/").toLowerCase();
-  const cacheKey = `${pid}\0${normalizedServer}`;
-  const cachedUntil = verifiedViewerPids.get(cacheKey);
-  if (cachedUntil !== undefined && Date.now() < cachedUntil) {
-    return true;
+  const normalizedServer = normalizePathForCompare(config.serverPath);
+  const tracked = spawnedViewerChildren.get(pid);
+  if (tracked && tracked.child.exitCode === null && tracked.child.signalCode === null) {
+    return tracked.serverPath === normalizedServer;
   }
-  try {
-    let commandLine;
-    if (process.platform === "win32") {
-      const shell = existsSync("C:\\Program Files\\PowerShell\\7\\pwsh.exe") ? "C:\\Program Files\\PowerShell\\7\\pwsh.exe" : "powershell.exe";
-      ({ stdout: commandLine } = await execFile(shell, [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}').CommandLine`,
-      ], { windowsHide: true }));
-    } else if (process.platform === "linux") {
-      commandLine = (await readFile(`/proc/${pid}/cmdline`)).toString("utf8").replaceAll("\0", " ");
-    } else {
-      ({ stdout: commandLine } = await execFile("ps", ["-ww", "-p", String(pid), "-o", "command="]));
-    }
-    const normalizedCommand = commandLine.replaceAll("\\", "/").toLowerCase();
-    const matched = normalizedCommand.includes(normalizedServer);
-    if (matched) verifiedViewerPids.set(cacheKey, Date.now() + VIEWER_PID_CACHE_TTL_MS);
-    else verifiedViewerPids.delete(cacheKey);
-    return matched;
-  } catch {
-    verifiedViewerPids.delete(cacheKey);
-    return false;
+  if (pid === process.pid) {
+    return normalizePathForCompare(process.argv.join(" ")).includes(normalizedServer);
   }
+  const cached = commandLineCache.get(pid);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.commandLine.includes(normalizedServer);
+  }
+  const normalizedCommand = await readProcessCommandLine(pid);
+  return normalizedCommand ? normalizedCommand.includes(normalizedServer) : false;
 }
 
 /** @param {ServiceConfig} config */
@@ -211,13 +256,71 @@ async function waitForStartLock(config) {
 
 /** @param {import("node:child_process").ChildProcess} child @param {ServiceConfig} config */
 async function waitForHealthyService(child, config) {
+  if (child.exitCode !== null || child.signalCode !== null) return false;
   const deadline = Date.now() + 90_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) return false;
-    if (await readHealth(config, 120)) return true;
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+  let settled = false;
+  /** @type {(value: boolean) => void} */
+  let resolveReady = () => {};
+  /** @type {Promise<boolean>} */
+  const readyPromise = new Promise((resolvePromise) => {
+    resolveReady = resolvePromise;
+  });
+  /** @param {boolean} value */
+  const finish = (value) => {
+    if (settled) return;
+    settled = true;
+    resolveReady(value);
+  };
+  /** @param {unknown} message */
+  const onMessage = (message) => {
+    if (
+      message &&
+      typeof message === "object" &&
+      "type" in message &&
+      message.type === "raven-ready" &&
+      "url" in message &&
+      typeof message.url === "string"
+    ) {
+      finish(true);
+    }
+  };
+  const onExit = () => finish(false);
+  child.on("message", onMessage);
+  child.once("exit", onExit);
+
+  try {
+    const initialDelayMs = child.connected ? 150 : 0;
+    const pollIntervalMs = child.connected ? 50 : 25;
+    if (initialDelayMs > 0) {
+      const first = await Promise.race([
+        readyPromise,
+        new Promise((resolvePromise) => {
+          const timer = setTimeout(() => resolvePromise(null), initialDelayMs);
+          timer.unref?.();
+        }),
+      ]);
+      if (first !== null) return Boolean(first);
+    }
+    while (!settled && Date.now() < deadline) {
+      if (child.exitCode !== null || child.signalCode !== null) return false;
+      if (await readHealth(config, 120)) {
+        finish(true);
+        return true;
+      }
+      if (settled) break;
+      await Promise.race([
+        readyPromise,
+        new Promise((resolvePromise) => {
+          const timer = setTimeout(resolvePromise, pollIntervalMs);
+          timer.unref?.();
+        }),
+      ]);
+    }
+    return settled ? await readyPromise : false;
+  } finally {
+    child.off("message", onMessage);
+    child.off("exit", onExit);
   }
-  return false;
 }
 
 /** @param {object} options @param {EntryOwner} options.owner @param {boolean} options.detached @param {string} options.nodePath @param {ServiceConfig} [options.config] */
@@ -255,22 +358,36 @@ export async function startService({ owner, detached, nodePath, config = getServ
 `);
       child = spawn(nodePath, [config.serverPath], {
         cwd: config.root,
-        env: detached ? { ...process.env, RAVEN_DESKTOP_IPC: owner === "desktop" ? "1" : "0", NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? join(config.dataDir, "node-compile-cache"), LOG_LEVEL: process.env.LOG_LEVEL ?? "warn" } : process.env,
+        env: detached
+          ? { ...process.env, RAVEN_DESKTOP_IPC: owner === "desktop" ? "1" : "0", NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE ?? join(config.dataDir, "node-compile-cache"), LOG_LEVEL: process.env.LOG_LEVEL ?? "warn" }
+          : { ...process.env, RAVEN_DESKTOP_IPC: owner === "desktop" ? "1" : "0" },
         detached: detached && process.platform !== "win32",
-        stdio: stdout && stderr ? (owner === "desktop" ? ["ignore", stdout.fd, stderr.fd, "ipc"] : ["ignore", stdout.fd, stderr.fd]) : "inherit",
+        stdio: stdout && stderr ? ["ignore", stdout.fd, stderr.fd, "ipc"] : ["inherit", "inherit", "inherit", "ipc"],
         windowsHide: true,
       });
     } finally {
       await Promise.all([stdout?.close(), stderr?.close()]);
     }
     if (!child.pid) throw new Error("无法启动服务进程");
-    const entry = /** @type {ServiceOwner} */ ({ version: 1, owner, pid: child.pid, detached, startedAt: Date.now() });
-    await writeServiceOwner(config, entry);
+    const spawnedPid = child.pid;
     const spawnedChild = child;
+    const normalizedServerPath = normalizePathForCompare(config.serverPath);
+    spawnedViewerChildren.set(spawnedPid, { child: spawnedChild, serverPath: normalizedServerPath });
+    spawnedChild.once("exit", () => {
+      if (spawnedViewerChildren.get(spawnedPid)?.child === spawnedChild) {
+        spawnedViewerChildren.delete(spawnedPid);
+      }
+      clearViewerPidCache(spawnedPid);
+    });
+    const entry = /** @type {ServiceOwner} */ ({ version: 1, owner, pid: spawnedPid, detached, startedAt: Date.now() });
+    await writeServiceOwner(config, entry);
     let spawnError = null;
     spawnedChild.once("error", (error) => { spawnError = error; });
     if (detached) spawnedChild.unref();
     const ready = await waitForHealthyService(spawnedChild, config);
+    if (owner !== "desktop" && spawnedChild.connected) {
+      spawnedChild.disconnect();
+    }
     if (!ready) {
       if (await readHealth(config)) {
         await removeServiceOwner(config);
@@ -299,13 +416,11 @@ export async function startService({ owner, detached, nodePath, config = getServ
 async function stopProcessTree(pid, detached) {
   clearViewerPidCache(pid);
   if (!isProcessRunning(pid)) return;
-  let gracefulRequested = true;
   if (process.platform === "win32") {
     try {
-      await execFile("taskkill.exe", ["/PID", String(pid), "/T"], { windowsHide: true });
+      await execFile("taskkill.exe", ["/F", "/T", "/PID", String(pid)], { windowsHide: true });
     } catch {
-      // Headless node.exe has no window; taskkill /T fails immediately and requires /F.
-      gracefulRequested = false;
+      // The process may have exited between the check and taskkill.
     }
   } else {
     try {
@@ -313,24 +428,16 @@ async function stopProcessTree(pid, detached) {
     } catch {
       return;
     }
-  }
-  if (gracefulRequested) {
     const deadline = Date.now() + 8_000;
     while (Date.now() < deadline && isProcessRunning(pid)) {
       await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
     }
-  }
-  if (isProcessRunning(pid) && process.platform === "win32") {
-    try {
-      await execFile("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
-    } catch {
-      // The process may have exited between the check and taskkill.
-    }
-  } else if (isProcessRunning(pid)) {
-    try {
-      process.kill(detached ? -pid : pid, "SIGKILL");
-    } catch {
-      // The process may have exited between the check and kill.
+    if (isProcessRunning(pid)) {
+      try {
+        process.kill(detached ? -pid : pid, "SIGKILL");
+      } catch {
+        // The process may have exited between the check and kill.
+      }
     }
   }
   const forceDeadline = Date.now() + 2_000;

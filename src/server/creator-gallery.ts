@@ -1,3 +1,5 @@
+import { isPrivateOrLocalHost, postKey, resolvePostUrl, type Post, type Source } from "./creator-keys.js";
+export { postKey, type Post, type Source } from "./creator-keys.js";
 import { type SyncSettings, CreatorInputError, isRecord, validateGalleryUrl } from "./vault/index.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -7,7 +9,11 @@ import { tmpdir } from "node:os";
 import { createReadStream, createWriteStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { isAbsolute, join, resolve, sep } from "node:path";
-import { fileTypeFromBuffer } from "file-type";
+let fileTypeFromBufferPromise: Promise<typeof import("file-type")["fileTypeFromBuffer"]> | null = null;
+function loadFileTypeFromBuffer(): Promise<typeof import("file-type")["fileTypeFromBuffer"]> {
+  fileTypeFromBufferPromise ??= import("file-type").then((m) => m.fileTypeFromBuffer);
+  return fileTypeFromBufferPromise;
+}
 import ipaddr from "ipaddr.js";
 import { rawProxiedFetch, readNetworkSettings, resolveEffectiveProxy, type NetworkSettings } from "./network-settings.js";
 import { getGalleryDlCredentials, readSiteAccounts, type GalleryDlCredentials } from "./site-accounts.js";
@@ -218,33 +224,6 @@ export async function writeGalleryDlTempConfig(
   return { dir, configPath };
 }
 
-export type Post = {
-  provider: Provider;
-  id: string;
-  custom?: { url: string; position: number; after?: string; postUrl?: string };
-  page?: number;
-  pages?: number;
-  md5: string;
-  rating: string;
-  tags: string[];
-  mediaUrl?: string;
-  fallbackMediaUrl?: string;
-  mediaKind?: "image" | "video";
-  postUrl?: string;
-  referer?: string;
-  createdAt?: string;
-};
-
-export type Source = {
-  probeOnly?: boolean;
-  provider: Provider;
-  tag: string;
-  after?: string;
-  afterId?: string;
-  lastPostCount?: number;
-  postCountVerifiedAt?: number;
-};
-
 export type FeedEntry = { posts: Post[]; maxId?: string; postCount?: number };
 
 /** Cursor for the next request. append persists this page before advancing. */
@@ -295,17 +274,6 @@ const GALLERY_CDN_EXACT_HOSTS = new Set([
   "abs.twimg.com", "files.mastodon.online", "media.misskeyusercontent.jp",
   "downloads.fanbox.cc", "pixiv.pximg.net",
 ]);
-
-function isPrivateOrLocalHost(rawHost: string): boolean {
-  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, "");
-  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan")) {
-    return true;
-  }
-  if (ipaddr.isValid(host)) {
-    return ipaddr.process(host).range() !== "unicast";
-  }
-  return false;
-}
 
 export function safeMediaUrl(provider: Provider, rawUrl: unknown, sourceUrl?: string): string | undefined {
   if (typeof rawUrl !== "string") return undefined;
@@ -433,29 +401,10 @@ export function decodeHtmlEntities(raw: string): string {
 }
 
 export function postUrl(post: Post) {
-  const { provider, id, custom } = post;
-  if (post.postUrl) {
-    let parsed: URL;
-    try { parsed = new URL(post.postUrl); } catch { throw new CreatorInputError("无效的作品地址"); }
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || isPrivateOrLocalHost(parsed.hostname)) {
-      throw new CreatorInputError("无效的作品地址");
-    }
-    return parsed.href;
-  }
-  if (provider === "gallery" && custom) return validateGalleryUrl(custom.url);
-  if (provider === "x") {
-    if (!/^\d+$/.test(id)) throw new CreatorInputError("无效的推文编号");
-    return "https://x.com/i/web/status/" + id;
-  }
-  if (provider === "bilibili") {
-    if (/^BV[A-Za-z0-9]+$/i.test(id)) return "https://www.bilibili.com/video/" + id;
-    if (/^\d+$/.test(id)) return "https://www.bilibili.com/opus/" + id;
-    throw new CreatorInputError("无效的 Bilibili 作品编号");
-  }
-  if (!/^\d+$/.test(id)) throw new CreatorInputError("无效的作品编号");
-  if (provider === "pixiv") return "https://www.pixiv.net/artworks/" + id;
-  return provider === "gelbooru" ? "https://gelbooru.com/index.php?page=post&s=view&id=" + id
-    : "https://danbooru.donmai.us/posts/" + id;
+  return resolvePostUrl(post, {
+    validateGalleryUrl,
+    createInputError: (message) => new CreatorInputError(message),
+  });
 }
 
 const galleryFields = "{category}\t{id}\t{filename}\t{num}\t{md5}\t{rating}\t{tags}\t{_url}";
@@ -512,10 +461,6 @@ export function parsePosts(provider: Provider, output: string) {
     });
   }
   return posts;
-}
-
-export function postKey(post: Post) {
-  return post.provider + ":" + post.id + (post.page === undefined ? "" : ":p" + post.page);
 }
 
 export async function pixivFollowing(id: unknown, signal: AbortSignal) {
@@ -3948,7 +3893,7 @@ async function streamDirectDownload(
       reader.releaseLock();
     }
 
-    const fileType = await fileTypeFromBuffer(Buffer.concat(headChunks, headLen));
+    const fileType = await (await loadFileTypeFromBuffer())(Buffer.concat(headChunks, headLen));
     if (!fileType || !allowedExts.has(fileType.ext)) {
       await unlink(targetFilePath).catch(() => {});
       throw new Error("下载内容不是支持的图片或视频");
@@ -4236,7 +4181,7 @@ export async function inspectDownload(directory: string, post: Post, signal: Abo
       headLen += slice.length;
     }
   }
-  const file = await fileTypeFromBuffer(Buffer.concat(headChunks, headLen));
+  const file = await (await loadFileTypeFromBuffer())(Buffer.concat(headChunks, headLen));
   if (!file || !allowedExtsForPost(post, settings).has(file.ext)) throw new Error("下载内容不是支持的图片或视频");
   const md5 = md5Hash.digest("hex");
   if (post.md5 && md5 !== post.md5) throw new Error("下载内容与来源记录不一致");
