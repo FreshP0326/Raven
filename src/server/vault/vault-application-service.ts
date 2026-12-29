@@ -41,7 +41,7 @@ import {
 import { findVersion, fingerprintOriginal, indexImage, verifyVersion, type ImageVersion } from "./internal/creator-images.js";
 import { recordChecks, sourceDiagnostics, type SourceCheck } from "./internal/source-health.js";
 import type { Post, Provider } from "../creator-gallery.js";
-import { CreatorInputError, listCreators as listCreatorsFromDb, mutateCreator } from "./internal/creators.js";
+import { CreatorInputError, listCreators as listCreatorsFromDb, listCreatorsSummary as listCreatorsSummaryFromDb, mutateCreator, type CreatorSortStats } from "./internal/creators.js";
 import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { existsSync, mkdirSync, readFileSync, type ReadStream } from "node:fs";
@@ -114,6 +114,7 @@ import {
 } from "./internal/recovery-coordinator.js";
 import { VaultAuditService, type AuditReport } from "./internal/audit-service.js";
 import {
+  bumpMetaRevision,
   initLibrarySchema,
   normalizeSearchText,
   truncateCodePoints,
@@ -509,23 +510,37 @@ export class VaultApplicationService {
   private readonly maxDerivedConcurrency = Math.max(4, Math.min(12, availableParallelism() - 1));
   private creatorsCacheVersion = 0;
   private creatorsCache: { key: string; data: ReturnType<typeof listCreatorsFromDb> } | null = null;
+  private creatorsSummaryCache: { key: string; data: ReturnType<typeof listCreatorsSummaryFromDb> } | null = null;
+  private creatorSortStatsCache: { key: string; data: CreatorSortStats[] } | null = null;
   private creatorsLoadingPromise: { key: string; promise: Promise<ReturnType<typeof listCreatorsFromDb>> } | null = null;
+  private creatorsSummaryLoadingPromise: { key: string; promise: Promise<ReturnType<typeof listCreatorsSummaryFromDb>> } | null = null;
+  private creatorSortStatsLoadingPromise: { key: string; promise: Promise<CreatorSortStats[]> } | null = null;
+  private creatorUsageBackfillPromise: Promise<void> | null = null;
+  private creatorUsageBackfillTimer: NodeJS.Timeout | null = null;
   private statsLoadingPromise: Promise<{
     total: number;
     trash: number;
     blobs: number;
     contentRevision: string;
   }> | null = null;
-  private tagsCache: { contentRevision: string; tags: Array<{ id: number; name: string; count: number }> } | null =
+  private tagsCache: { tagsRevision: string; tags: Array<{ id: number; name: string; count: number }> } | null =
     null;
   private tagsLoadingPromise: {
-    contentRevision: string;
+    tagsRevision: string;
     promise: Promise<Array<{ id: number; name: string; count: number }>>;
   } | null = null;
   private static readonly SHAPE_COUNTS_CACHE_MAX = 256;
   private shapeCountsCacheRev = "";
   private readonly shapeCountsCache = new Map<string, Record<string, number>>();
   private readonly shapeCountsInFlight = new Map<string, Promise<Record<string, number>>>();
+  private tagGroupsCache: {
+    tagsRevision: string;
+    groups: Array<{ id: string; name: string; color: string | null; order_index: number; tags: string[] }>;
+  } | null = null;
+  private tagGroupsLoadingPromise: {
+    tagsRevision: string;
+    promise: Promise<Array<{ id: string; name: string; color: string | null; order_index: number; tags: string[] }>>;
+  } | null = null;
   private emptyTrashPromise: Promise<{ affected: number }> | null = null;
 
   private ownerLock: VaultOwnerLock | null = null;
@@ -773,6 +788,13 @@ export class VaultApplicationService {
 
       this.audit = new VaultAuditService(canonicalRoot, this.writer, this.leases, this.protection);
       this.lifecycleState = "RUNNING";
+      if (!this.options.bulkIngestMode && !this.writer.isCreatorUsageReady()) {
+        this.creatorUsageBackfillTimer = setTimeout(() => {
+          this.creatorUsageBackfillTimer = null;
+          this.scheduleCreatorUsageBackfill();
+        }, 5_000);
+        this.creatorUsageBackfillTimer.unref();
+      }
 
       return {
         vaultId: this.vaultId,
@@ -863,6 +885,11 @@ export class VaultApplicationService {
     this.creatorsCacheVersion += 1;
     this.creatorsCache = null;
     this.shapeCountsCache.clear();
+    this.creatorsSummaryCache = null;
+    this.creatorSortStatsCache = null;
+    this.creatorsLoadingPromise = null;
+    this.creatorsSummaryLoadingPromise = null;
+    this.creatorSortStatsLoadingPromise = null;
   }
 
   private async recreateClientsAfterRestore(): Promise<void> {
@@ -910,6 +937,10 @@ export class VaultApplicationService {
 
   private async cleanupPartiallyMounted(): Promise<void> {
     try {
+      if (this.creatorUsageBackfillTimer) {
+        clearTimeout(this.creatorUsageBackfillTimer);
+        this.creatorUsageBackfillTimer = null;
+      }
       if (this.readPool) {
         await this.readPool.stopAndJoin(1_000, 3_000).catch(() => {});
         this.readPool = null;
@@ -967,6 +998,10 @@ export class VaultApplicationService {
 
     // Step 3+: Once stopping DB clients begins, any failure locks in EJECTING_FAILED
     try {
+      if (this.creatorUsageBackfillTimer) {
+        clearTimeout(this.creatorUsageBackfillTimer);
+        this.creatorUsageBackfillTimer = null;
+      }
       if (this.pendingThumbWrites.size > 0) {
         await Promise.allSettled([...this.pendingThumbWrites]);
       }
@@ -1062,17 +1097,140 @@ export class VaultApplicationService {
     return this.readPool!.creatorDetail(creatorId);
   }
 
+  private scheduleCreatorUsageBackfill(): void {
+    if (
+      this.lifecycleState !== "RUNNING" ||
+      !this.writer ||
+      !this.readPool ||
+      this.writer.isCreatorUsageReady() ||
+      this.creatorUsageBackfillPromise
+    ) {
+      return;
+    }
+    const pool = this.readPool;
+    const writer = this.writer;
+    const promise = (async () => {
+      const limit = VaultWriterGateway.MAX_ITEMS_PER_TX;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (this.lifecycleState !== "RUNNING" || writer !== this.writer || pool !== this.readPool) return;
+        if (writer.isCreatorUsageReady()) return;
+        const revBefore = writer.getCommittedContentRev();
+        const rows = await pool.computeCreatorUsage(180_000);
+        if (this.lifecycleState !== "RUNNING" || writer !== this.writer || pool !== this.readPool) return;
+        let completed = true;
+        for (let offset = 0; offset === 0 || offset < rows.length; offset += limit) {
+          if (this.lifecycleState !== "RUNNING" || writer !== this.writer) return;
+          const batch = rows.slice(offset, offset + limit);
+          const isLast = offset + limit >= rows.length;
+          const applied = await writer.execute(
+            (db) => {
+              if (writer.getCommittedContentRev() !== revBefore) return false;
+              const upsert = db.prepare(
+                "INSERT OR REPLACE INTO creator_usage(creator_id, n, updated, recent) VALUES (?, ?, ?, ?)",
+              );
+              for (const row of batch) upsert.run(row.id, row.count, row.updated, row.recent);
+              if (isLast) {
+                db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('creator_usage_ready', '1')").run();
+              }
+              return true;
+            },
+            { priority: "P2", estimatedItems: batch.length, label: "seed-creator-usage" },
+          );
+          if (!applied) {
+            completed = false;
+            break;
+          }
+          if (!isLast) await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        if (completed) {
+          this.invalidateCreatorsCache();
+          return;
+        }
+        if (attempt < 2) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 500));
+        }
+      }
+    })()
+      .catch((error) => {
+        console.warn("Creator statistics backfill deferred", error);
+      })
+      .finally(() => {
+        if (this.creatorUsageBackfillPromise === promise) this.creatorUsageBackfillPromise = null;
+      });
+    this.creatorUsageBackfillPromise = promise;
+  }
+
+  getCreatorsRevision(): string {
+    this.assertRunning();
+    return `${this.vaultId ?? ""}:${this.mountGeneration}:${this.contentRevision}:${this.creatorsCacheVersion}`;
+  }
+
+  async creatorSortStats(): Promise<CreatorSortStats[]> {
+    this.assertRunning();
+    const key = this.getCreatorsRevision();
+    if (this.creatorSortStatsCache?.key === key) return this.creatorSortStatsCache.data;
+    if (this.creatorSortStatsLoadingPromise?.key === key) return this.creatorSortStatsLoadingPromise.promise;
+    const pool = this.readPool!;
+    const promise = pool
+      .creatorSortStats(60_000)
+      .then((data) => {
+        if (pool === this.readPool && this.getCreatorsRevision() === key) {
+          this.creatorSortStatsCache = { key, data };
+        }
+        if (!this.writer?.isCreatorUsageReady()) {
+          this.scheduleCreatorUsageBackfill();
+        }
+        return data;
+      })
+      .finally(() => {
+        if (this.creatorSortStatsLoadingPromise?.promise === promise) {
+          this.creatorSortStatsLoadingPromise = null;
+        }
+      });
+    this.creatorSortStatsLoadingPromise = { key, promise };
+    return promise;
+  }
+
+  async listCreatorsSummary(): Promise<ReturnType<typeof listCreatorsSummaryFromDb>> {
+    this.assertRunning();
+    const key = this.getCreatorsRevision();
+    if (this.creatorsSummaryCache?.key === key) return this.creatorsSummaryCache.data;
+    if (this.creatorsSummaryLoadingPromise?.key === key) return this.creatorsSummaryLoadingPromise.promise;
+    const pool = this.readPool!;
+    const promise = pool
+      .listCreatorsSummary(60_000)
+      .then((data) => {
+        if (pool === this.readPool && this.getCreatorsRevision() === key) {
+          this.creatorsSummaryCache = { key, data };
+        }
+        if (!data.countsReady) {
+          this.scheduleCreatorUsageBackfill();
+        }
+        return data;
+      })
+      .finally(() => {
+        if (this.creatorsSummaryLoadingPromise?.promise === promise) {
+          this.creatorsSummaryLoadingPromise = null;
+        }
+      });
+    this.creatorsSummaryLoadingPromise = { key, promise };
+    return promise;
+  }
+
   async listCreators(): Promise<ReturnType<typeof listCreatorsFromDb>> {
     this.assertRunning();
-    const key = `${this.contentRevision}:${this.creatorsCacheVersion}`;
+    const key = this.getCreatorsRevision();
     if (this.creatorsCache?.key === key) return this.creatorsCache.data;
     if (this.creatorsLoadingPromise?.key === key) return this.creatorsLoadingPromise.promise;
     const pool = this.readPool!;
     const promise = pool
-      .listCreators()
+      .listCreators(60_000)
       .then((data) => {
-        if (pool === this.readPool && `${this.contentRevision}:${this.creatorsCacheVersion}` === key) {
+        if (pool === this.readPool && this.getCreatorsRevision() === key) {
           this.creatorsCache = { key, data };
+        }
+        if (!this.writer?.isCreatorUsageReady()) {
+          this.scheduleCreatorUsageBackfill();
         }
         return data;
       })
@@ -1960,40 +2118,91 @@ export class VaultApplicationService {
     return this.readPool!.refreshIndex();
   }
 
-  private folderRead?: { revision: string; result: Promise<Array<Record<string, unknown>>> };
+  private readonly folderReads = new Map<"full" | "structure", {
+    revision: string;
+    result: Promise<Array<Record<string, unknown>>>;
+  }>();
+
+  getFolderStructureRevision(): string {
+    this.assertRunning();
+    return String(this.writer!.getFolderRevision() ?? "0");
+  }
+
+  getTagsRevision(): string {
+    this.assertRunning();
+    return String(this.writer!.getTagsRevision() ?? "0");
+  }
 
   getTreeRevision() {
     return `${this.writer!.getFolderRevision()}:${this.contentRevision}`;
   }
 
-  async getFolderTree(): Promise<Array<Record<string, unknown>>> {
+  async getFolderTree(mode: "full" | "structure" = "full"): Promise<Array<Record<string, unknown>>> {
     this.assertRunning();
-    const revision = this.getTreeRevision();
-    if (this.folderRead?.revision === revision) return this.folderRead.result;
-    const result = this.readPool!.getFolderTree();
-    this.folderRead = { revision, result };
+    const revision = mode === "structure" ? this.getFolderStructureRevision() : this.getTreeRevision();
+    const cached = this.folderReads.get(mode);
+    if (cached?.revision === revision) return cached.result;
+    const result = this.readPool!.getFolderTree(mode);
+    this.folderReads.set(mode, { revision, result });
     try {
       return await result;
     } catch (error) {
-      if (this.folderRead?.result === result) this.folderRead = undefined;
+      if (this.folderReads.get(mode)?.result === result) this.folderReads.delete(mode);
       throw error;
     }
   }
 
+  getFolderCovers(ids: string[], root: string | null) {
+    this.assertRunning();
+    return this.readPool!.getFolderCovers(ids, root);
+  }
+
+  async getAssetStatusInfo(
+    assetUid: string,
+    opts: {
+      role: "admin" | "guest" | "share";
+      rootFolderUid?: string | null;
+      targetKind?: import("./internal/media-access.js").ShareTargetKind;
+      guestUnauthorized?: boolean;
+    },
+  ): Promise<{ status: "ok"; ext: string } | { status: "forbidden" } | { status: "not_found" }> {
+    this.assertRunning();
+    if (opts.guestUnauthorized) return { status: "forbidden" };
+    if (opts.role === "admin") {
+      const cached = this.thumbnailAssets.get(assetUid);
+      if (cached) return { status: "ok", ext: String(cached.ext ?? "") };
+      const row = await this.readMetadataQuick(
+        (db) => db.prepare("SELECT ext FROM assets WHERE uid = ?").get(assetUid) as { ext: string } | undefined,
+      );
+      return row ? { status: "ok", ext: String(row.ext ?? "") } : { status: "not_found" };
+    }
+    if (!opts.rootFolderUid) return { status: "forbidden" };
+    const access = await this.checkMediaAccess({
+      assetUid,
+      rootFolderUid: opts.rootFolderUid,
+      targetKind: opts.targetKind,
+      now: Date.now(),
+    });
+    if (!access.allowed) {
+      return { status: "forbidden" };
+    }
+    return { status: "ok", ext: String(access.asset?.ext ?? "") };
+  }
+
   private resetReadCaches(): void {
     this.designWorker.close();
-    this.folderRead = undefined;
+    this.folderReads.clear();
     this.statsLoadingPromise = null;
     this.tagsCache = null;
     this.tagsLoadingPromise = null;
     this.shapeCountsCacheRev = "";
     this.shapeCountsCache.clear();
     this.shapeCountsInFlight.clear();
+    this.tagGroupsCache = null;
+    this.tagGroupsLoadingPromise = null;
     this.thumbnailAssets.clear();
     this.avatarBlobCache.clear();
-    this.creatorsCache = null;
-    this.creatorsLoadingPromise = null;
-    this.creatorsCacheVersion += 1;
+    this.invalidateCreatorsCache();
   }
 
   getContentRevision(): string {
@@ -2068,11 +2277,12 @@ export class VaultApplicationService {
 
   async listTags(): Promise<Array<{ id: number; name: string; count: number }>> {
     this.assertRunning();
-    const rev = this.contentRevision;
-    if (this.tagsCache && this.tagsCache.contentRevision === rev) {
+    const tagsRev = this.getTagsRevision();
+    const contentRev = this.contentRevision;
+    if (this.tagsCache && this.tagsCache.tagsRevision === tagsRev) {
       return this.tagsCache.tags;
     }
-    if (this.tagsLoadingPromise && this.tagsLoadingPromise.contentRevision === rev) {
+    if (this.tagsLoadingPromise && this.tagsLoadingPromise.tagsRevision === tagsRev) {
       return this.tagsLoadingPromise.promise;
     }
     const pool = this.readPool!;
@@ -2081,10 +2291,10 @@ export class VaultApplicationService {
       .listTags(needsSeed ? 120_000 : 30_000)
       .then((rows) => {
         const tags = needsSeed ? rows.filter((row) => row.count > 0) : rows;
-        if (pool === this.readPool && this.contentRevision === rev) {
+        if (pool === this.readPool && this.getTagsRevision() === tagsRev) {
           if (needsSeed)
-            void this.seedTagUsage(rows, rev).catch((error) => console.warn("Tag statistics backfill deferred", error));
-          this.tagsCache = { contentRevision: rev, tags };
+            void this.seedTagUsage(rows, contentRev).catch((error) => console.warn("Tag statistics backfill deferred", error));
+          this.tagsCache = { tagsRevision: tagsRev, tags };
         }
         return tags;
       })
@@ -2093,7 +2303,7 @@ export class VaultApplicationService {
           this.tagsLoadingPromise = null;
         }
       });
-    this.tagsLoadingPromise = { contentRevision: rev, promise };
+    this.tagsLoadingPromise = { tagsRevision: tagsRev, promise };
     return promise;
   }
 
@@ -2194,7 +2404,29 @@ export class VaultApplicationService {
     Array<{ id: string; name: string; color: string | null; order_index: number; tags: string[] }>
   > {
     this.assertRunning();
-    return this.readPool!.listTagGroups();
+    const tagsRev = this.getTagsRevision();
+    if (this.tagGroupsCache && this.tagGroupsCache.tagsRevision === tagsRev) {
+      return this.tagGroupsCache.groups;
+    }
+    if (this.tagGroupsLoadingPromise && this.tagGroupsLoadingPromise.tagsRevision === tagsRev) {
+      return this.tagGroupsLoadingPromise.promise;
+    }
+    const pool = this.readPool!;
+    const promise = pool
+      .listTagGroups()
+      .then((groups) => {
+        if (pool === this.readPool && this.getTagsRevision() === tagsRev) {
+          this.tagGroupsCache = { tagsRevision: tagsRev, groups };
+        }
+        return groups;
+      })
+      .finally(() => {
+        if (this.tagGroupsLoadingPromise?.promise === promise) {
+          this.tagGroupsLoadingPromise = null;
+        }
+      });
+    this.tagGroupsLoadingPromise = { tagsRevision: tagsRev, promise };
+    return promise;
   }
 
   async countPendingGcBlobs(): Promise<{ count: number; totalBytes: number }> {
@@ -2990,6 +3222,7 @@ export class VaultApplicationService {
           const linkMember = db.prepare("INSERT OR IGNORE INTO tag_group_members (group_id, tag_id) VALUES (?, ?)");
 
           let created = 0;
+          let tagsDirty = false;
           for (let i = 0; i < slice.length; i++) {
             const g = slice[i];
             const cleanName = (g.name || "").trim();
@@ -2999,6 +3232,7 @@ export class VaultApplicationService {
             if (!byName) {
               insGroup.run(groupId, cleanName, g.color ?? null, g.orderIndex ?? offset + i);
               created += 1;
+              tagsDirty = true;
             }
             for (const rawTag of g.tags ?? []) {
               const trimmed = rawTag.trim();
@@ -3008,10 +3242,12 @@ export class VaultApplicationService {
               let tagRow = findTag.get(norm) as { id: number } | undefined;
               if (!tagRow) {
                 tagRow = { id: Number(insTag.run(truncateCodePoints(trimmed, 100), norm, now).lastInsertRowid) };
+                tagsDirty = true;
               }
-              linkMember.run(groupId, tagRow.id);
+              if (linkMember.run(groupId, tagRow.id).changes > 0) tagsDirty = true;
             }
           }
+          if (tagsDirty) this.bumpMetaCounter(db, "tags_revision");
           return created;
         },
         { priority: "P1", estimatedItems: slice.length, label: "import-tag-groups-batch" },
@@ -3274,7 +3510,10 @@ export class VaultApplicationService {
         );
         if (from !== null) adjust.run(-changedIds.length, Date.now(), from);
         if (added) adjust.run(added, Date.now(), to);
-        if (changedIds.length) this.bumpMetaCounter(db, "content_revision");
+        if (changedIds.length) {
+          this.bumpMetaCounter(db, "content_revision");
+          this.bumpMetaCounter(db, "folder_revision");
+        }
         return { moved: changedIds.length, changedIds, indexed: true };
       },
       { priority: "P0", estimatedItems: ids.length, label: "move-memberships" },
@@ -3302,6 +3541,7 @@ export class VaultApplicationService {
       const trash = db.prepare("UPDATE assets SET is_deleted=1,deleted_at=?,modification_time=? WHERE rowid_pk=? AND star=0 AND is_deleted=0");
       const changed = () => new VaultValidationError("作品或评分已变化，请重新筛查");
       let affected = 0;
+      let foldersChanged = false;
       for (const { keep, copies, excludedTags } of plans) {
         const rows = [keep, ...copies].map(item => {
           const row = read.get(item.id, item.modificationTime) as {
@@ -3318,7 +3558,10 @@ export class VaultApplicationService {
           for (const tag of tags.all(copy.id) as { id: number; name: string }[])
             if (!excluded.has(tag.name)) linkTag.run(target.id, tag.id);
           for (const folder of folders.all(copy.id) as { folder_id: number }[])
-            if (linkFolder.run(target.id, folder.folder_id).changes) inc.run(now, folder.folder_id);
+            if (linkFolder.run(target.id, folder.folder_id).changes) {
+              inc.run(now, folder.folder_id);
+              foldersChanged = true;
+            }
           creators.run(target.id, copy.id);
         }
         const annotation = [...new Set(rows.map(row => row.annotation).filter(Boolean))].join("\n\n");
@@ -3334,6 +3577,8 @@ export class VaultApplicationService {
           .run(source, normalizeSourceDomain(source), now, target.id);
       }
       this.bumpMetaCounter(db, "content_revision");
+      if (affected > 0) this.bumpMetaCounter(db, "tags_revision");
+      if (foldersChanged) this.bumpMetaCounter(db, "folder_revision");
       return { affected };
     }, { priority: "P0", estimatedItems, label: "merge-similar-assets" }).then((res) => {
       const removed = plans.flatMap((p) => p.copies.map((c) => c.id));
@@ -3415,6 +3660,7 @@ export class VaultApplicationService {
           let sliceSkipped = 0;
           let sliceFailed = 0;
           let dirty = false;
+          let tagsDirty = false;
           const sliceItems: typeof allItems = [];
           const sliceTouched: string[] = [];
 
@@ -3503,6 +3749,7 @@ export class VaultApplicationService {
 
             let finalTags = curTags;
             if (nextTags !== undefined) {
+              tagsDirty = true;
               delTags.run(row.rowid_pk);
               const insertedNames: string[] = [];
               const seenNorm = new Set<string>();
@@ -3543,6 +3790,7 @@ export class VaultApplicationService {
           }
 
           if (dirty) this.bumpMetaCounter(db, "content_revision");
+          if (tagsDirty) this.bumpMetaCounter(db, "tags_revision");
           return { sliceSkipped, sliceFailed, sliceItems, sliceTouched };
         },
         { priority: "P0", estimatedItems: slice.length, label: "batch-update-assets" },
@@ -3647,6 +3895,7 @@ export class VaultApplicationService {
                 incF.run(now, f.id);
               }
             }
+            this.bumpMetaCounter(db, "folder_revision");
           }
 
           if (cmd.tags !== undefined) {
@@ -3664,6 +3913,7 @@ export class VaultApplicationService {
               }
               linkT.run(row.rowid_pk, tRow.id);
             }
+            this.bumpMetaCounter(db, "tags_revision");
           }
 
           this.bumpMetaCounter(db, "content_revision");
@@ -3682,12 +3932,14 @@ export class VaultApplicationService {
           }
           if (affected > 0) {
             this.bumpMetaCounter(db, "content_revision");
+            this.bumpMetaCounter(db, "tags_revision");
           }
           return { affected };
         }
 
         if (cmd.op === "hardDelete") {
           let affected = 0;
+          let foldersChanged = false;
           const seq = this.bumpMetaCounter(db, "mutation_seq");
           const newlyUnreferencedBlobIds: number[] = [];
           const touchedTagIds = new Set<number>();
@@ -3713,6 +3965,7 @@ export class VaultApplicationService {
                 now,
                 f.folder_id,
               );
+              foldersChanged = true;
             }
             db.prepare("DELETE FROM asset_folders WHERE asset_id = ?").run(row.rowid_pk);
             deleteFtsDocument(db, row.rowid_pk, this.ftsRebuildCursor);
@@ -3756,6 +4009,10 @@ export class VaultApplicationService {
               for (const tagId of touchedTagIds) {
                 pruneTag.run(tagId, tagId);
               }
+              this.bumpMetaCounter(db, "tags_revision");
+            }
+            if (foldersChanged) {
+              this.bumpMetaCounter(db, "folder_revision");
             }
             this.bumpMetaCounter(db, "content_revision");
           }
@@ -3802,12 +4059,16 @@ export class VaultApplicationService {
             db.prepare("UPDATE tags SET name = ?, name_norm = ? WHERE id = ?").run(newTrim, newNorm, oldRow.id);
           }
           this.bumpMetaCounter(db, "content_revision");
+          this.bumpMetaCounter(db, "tags_revision");
           return { affected: 1 };
         }
         if (cmd.op === "delete") {
           const norm = truncateCodePoints(normalizeSearchText(cmd.name.trim()), 100);
           const res = db.prepare("DELETE FROM tags WHERE name_norm = ?").run(norm);
-          if (res.changes > 0) this.bumpMetaCounter(db, "content_revision");
+          if (res.changes > 0) {
+            this.bumpMetaCounter(db, "content_revision");
+            this.bumpMetaCounter(db, "tags_revision");
+          }
           return { affected: res.changes };
         }
         return { affected: 0 };
@@ -4122,10 +4383,7 @@ export class VaultApplicationService {
   }
 
   private bumpMetaCounter(db: Database.Database, key: string): number {
-    const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(key) as { value: string };
-    const next = Number(row.value) + 1;
-    db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(String(next), key);
-    return next;
+    return bumpMetaRevision(db, key);
   }
 }
 

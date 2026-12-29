@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { createSession, createShareSession, readSessionPrincipal } from "./auth.js";
+import { readMediaAccess } from "./media-access.js";
 import { SessionStore } from "./session-store.js";
 import type { PersistentSession } from "./session-store.js";
 
@@ -71,7 +72,7 @@ export class AuthService {
 
   private issueForSession(session: PersistentSession): IssuedSession {
     const now = Date.now();
-    const ttlSeconds = Math.max(1, Math.floor((session.expiresAt - now) / 1000));
+    const ttlSeconds = Math.max(1, Math.floor(session.expiresAt / 1000) - Math.floor(now / 1000));
     const token = session.role === "share"
       ? createShareSession(this.sessionSecret, ttlSeconds, session.shareId!, session.sessionVersion!, now, session.id)
       : createSession(this.sessionSecret, ttlSeconds, now, session.role, session.id);
@@ -116,8 +117,7 @@ export class AuthService {
         // A touch can move the idle expiry past the signed token's original
         // expiry. Re-issue immediately so the browser cookie follows the
         // sliding session instead of expiring while the store is still live.
-        const tokenExpiresAt = principal.exp * 1000;
-        const refreshCookie = resolved.refreshCookie || resolved.session.expiresAt > tokenExpiresAt;
+        const refreshCookie = resolved.refreshCookie || Math.floor(resolved.session.expiresAt / 1000) > principal.exp;
         return {
           session: resolved.session,
           ...(refreshCookie ? {
@@ -154,6 +154,10 @@ export class AuthService {
     return this.sessions.revokeByRole(role, exceptId);
   }
 
+  hasValidMediaAccessToken(token: string | undefined): boolean {
+    return readMediaAccess(token, this.sessionSecret) !== null;
+  }
+
   listDevices(): PersistentSession[] {
     return this.sessions.listActive();
   }
@@ -174,7 +178,7 @@ export class AuthService {
     session: PersistentSession,
     now: number,
   ): IssuedSession {
-    const ttlSeconds = Math.max(1, Math.floor((session.expiresAt - now) / 1000));
+    const ttlSeconds = Math.max(1, Math.floor(session.expiresAt / 1000) - Math.floor(now / 1000));
     const token = session.role === "share"
       ? createShareSession(this.sessionSecret, ttlSeconds, session.shareId!, session.sessionVersion!, now, session.id)
       : createSession(this.sessionSecret, ttlSeconds, now, session.role === "guest" ? "guest" : "admin", session.id);

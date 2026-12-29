@@ -42,6 +42,17 @@ export function buildFts5TrigramPhrase(normalizedTerm: string): string {
   return `"${normalizedTerm.replace(/"/g, '""')}"`;
 }
 
+export function bumpMetaRevision(db: Database.Database, key: string): number {
+  const row = db
+    .prepare(
+      `INSERT INTO meta (key, value) VALUES (?, '1')
+       ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+       RETURNING value`,
+    )
+    .get(key) as { value: string };
+  return Number(row.value);
+}
+
 export const LIBRARY_DDL_SQL = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY NOT NULL,
@@ -217,6 +228,8 @@ CREATE TABLE IF NOT EXISTS library_stats (
 );
 INSERT OR IGNORE INTO library_stats(id, ready, tags_ready)
   SELECT 1, NOT EXISTS(SELECT 1 FROM assets) AND NOT EXISTS(SELECT 1 FROM blobs), NOT EXISTS(SELECT 1 FROM tags);
+INSERT OR IGNORE INTO meta(key, value)
+  SELECT 'creator_usage_ready', CASE WHEN NOT EXISTS(SELECT 1 FROM creators) AND NOT EXISTS(SELECT 1 FROM asset_creators) THEN '1' ELSE '0' END;
 CREATE TRIGGER IF NOT EXISTS stats_asset_insert AFTER INSERT ON assets BEGIN
   UPDATE library_stats SET total=total+1-NEW.is_deleted, trash=trash+NEW.is_deleted;
 END;
@@ -458,6 +471,22 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
     for (const column of ["state TEXT", "reason TEXT", "checked INTEGER", "elapsed INTEGER", "success INTEGER", "site TEXT"]) {
       if (!columns.includes(column.split(" ")[0])) db.exec("ALTER TABLE creator_source_health ADD COLUMN " + column);
     }
+    const usageColumns = db.prepare("SELECT name FROM pragma_table_info('creator_usage')").pluck().all() as string[];
+    if (usageColumns.length > 0 && !usageColumns.includes("recent")) {
+      db.exec("ALTER TABLE creator_usage ADD COLUMN recent INTEGER NOT NULL DEFAULT 0");
+      db.exec("UPDATE creator_usage SET recent = updated WHERE recent = 0 AND updated > 0");
+      for (const trigger of [
+        "creator_usage_new",
+        "creator_usage_link",
+        "creator_usage_unlink",
+        "creator_usage_trash",
+        "creator_usage_mod",
+        "creator_usage_purge",
+      ]) {
+        db.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
+      }
+      db.exec(CREATOR_DDL);
+    }
   })();
 
   const upsertMeta = db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)");
@@ -477,6 +506,7 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
     ["mutation_seq", "0"],
     ["content_revision", "0"],
     ["folder_revision", "0"],
+    ["tags_revision", "0"],
     ["color_revision", "0"],
     ["fts_version", String(VAULT_FTS_VERSION)],
     ["search_norm_version", VAULT_SEARCH_NORM_VERSION],

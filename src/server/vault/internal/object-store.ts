@@ -19,7 +19,7 @@ import {
   durableUnlink,
   getAvailableDiskBytes,
 } from "./portability-fs.js";
-import { normalizeSearchText, truncateCodePoints } from "./schema.js";
+import { bumpMetaRevision, normalizeSearchText, truncateCodePoints } from "./schema.js";
 import { VaultWriterGateway } from "./writer-gateway.js";
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
@@ -649,6 +649,7 @@ export class ObjectStore {
 
           upsertFtsDocument(db, assetRowid, nameNorm, annotationNorm, this.opts?.getFtsRebuildCursor?.() ?? null);
 
+          let foldersChanged = false;
           if (input.folderUids && input.folderUids.length > 0) {
             const getFolder = db.prepare("SELECT id FROM folders WHERE uid = ?");
             const linkFolder = db.prepare("INSERT OR IGNORE INTO asset_folders (asset_id, folder_id) VALUES (?, ?)");
@@ -660,11 +661,13 @@ export class ObjectStore {
                 const linked = linkFolder.run(assetRowid, fRow.id);
                 if (linked.changes > 0) {
                   incCount.run(now, fRow.id);
+                  foldersChanged = true;
                 }
               }
             }
           }
 
+          let tagsChanged = false;
           if (input.tags && input.tags.length > 0) {
             const getTag = db.prepare("SELECT id FROM tags WHERE name_norm = ?");
             const insTag = db.prepare("INSERT INTO tags (name, name_norm, created_at) VALUES (?, ?, ?)");
@@ -680,7 +683,9 @@ export class ObjectStore {
                 const created = insTag.run(tagName, normTag, now);
                 tagRow = { id: Number(created.lastInsertRowid) };
               }
-              linkTag.run(assetRowid, tagRow.id);
+              if (linkTag.run(assetRowid, tagRow.id).changes > 0) {
+                tagsChanged = true;
+              }
             }
           }
 
@@ -690,12 +695,9 @@ export class ObjectStore {
             ).run(input.requestKey, assetRowid, assetUid, now);
           }
 
-          const contentRevRow = db.prepare("SELECT value FROM meta WHERE key = 'content_revision'").get() as {
-            value: string;
-          };
-          db.prepare("UPDATE meta SET value = ? WHERE key = 'content_revision'").run(
-            String(Number(contentRevRow.value) + 1),
-          );
+          bumpMetaRevision(db, "content_revision");
+          if (foldersChanged) bumpMetaRevision(db, "folder_revision");
+          if (tagsChanged) bumpMetaRevision(db, "tags_revision");
 
           return {
             assetUid,
@@ -1173,6 +1175,7 @@ export class ObjectStore {
           }
         }
         const folderDelta = new Map<number, number>();
+        let tagsDirty = false;
         const tagCache = new Map<string, number>();
         const blobIdCache = new Map<string, number>();
 
@@ -1370,7 +1373,7 @@ export class ObjectStore {
                 }
                 tagCache.set(normTag, tagId);
               }
-              stmtLinkTag.run(assetRowid, tagId);
+              if (stmtLinkTag.run(assetRowid, tagId).changes > 0) tagsDirty = true;
             }
           }
 
@@ -1387,6 +1390,10 @@ export class ObjectStore {
           for (const [fId, delta] of folderDelta) {
             stmtIncFolder.run(delta, now, fId);
           }
+          bumpMetaRevision(db, "folder_revision");
+        }
+        if (tagsDirty) {
+          bumpMetaRevision(db, "tags_revision");
         }
 
         if (imported > 0) {
@@ -1394,8 +1401,7 @@ export class ObjectStore {
           if (colorRevDirty) {
             db.prepare("UPDATE meta SET value = ? WHERE key = 'color_revision'").run(String(colorRev));
           }
-          const revRow = db.prepare("SELECT value FROM meta WHERE key = 'content_revision'").get() as { value: string };
-          db.prepare("UPDATE meta SET value = ? WHERE key = 'content_revision'").run(String(Number(revRow.value) + 1));
+          bumpMetaRevision(db, "content_revision");
         }
 
         return { imported, deduplicated, replayed };
@@ -1631,6 +1637,7 @@ export class ObjectStore {
           let colorRev = Number(colorRevRow.value);
           let colorRevDirty = false;
           let contentDirty = false;
+          let tagsDirty = false;
 
           const policy = syncPolicy(db);
           const convDefaults = conversionDefaults(db);
@@ -2016,7 +2023,7 @@ export class ObjectStore {
                   : Number(stmtInsertTag.run(truncateCodePoints(trimmed, 100), normTag, now).lastInsertRowid);
                 tagCache.set(normTag, tagId);
               }
-              stmtLinkTag.run(assetRowid, tagId);
+              if (stmtLinkTag.run(assetRowid, tagId).changes > 0) tagsDirty = true;
             }
             stmtInsertReq.run(requestKey, assetRowid, assetUid, now);
 
@@ -2030,14 +2037,17 @@ export class ObjectStore {
           if (targetFolderId !== null && folderDelta > 0) {
             db.prepare("UPDATE folders SET direct_count = direct_count + ?, updated_at = ? WHERE id = ?")
               .run(folderDelta, now, targetFolderId);
+            bumpMetaRevision(db, "folder_revision");
+          }
+          if (tagsDirty) {
+            bumpMetaRevision(db, "tags_revision");
           }
           if (contentDirty) {
             db.prepare("UPDATE meta SET value = ? WHERE key = 'mutation_seq'").run(String(nextSeq));
             if (colorRevDirty) {
               db.prepare("UPDATE meta SET value = ? WHERE key = 'color_revision'").run(String(colorRev));
             }
-            const revRow = db.prepare("SELECT value FROM meta WHERE key = 'content_revision'").get() as { value: string };
-            db.prepare("UPDATE meta SET value = ? WHERE key = 'content_revision'").run(String(Number(revRow.value) + 1));
+            bumpMetaRevision(db, "content_revision");
           }
 
           workingPlan.next = cursor;

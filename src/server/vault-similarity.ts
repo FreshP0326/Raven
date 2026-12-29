@@ -41,7 +41,7 @@ export function vaultSimilaritySource(vault: VaultApplicationService): Similarit
         const name=folderId.startsWith("creator:")?"创作者作品":"当前图片";
         return [{id:folderId,name,path:name}];
       }
-      const rows = await vault.getFolderTree();
+      const rows = await vault.getFolderTree("structure");
       const parents = new Set(rows.filter((row) => row.name === "0X_画师分类").map((row) => row.id));
       return rows
         .filter((row) => folderId ? row.uid === folderId : parents.has(row.parent_id))

@@ -328,8 +328,21 @@ describe("End-to-End Vault-V1 Fastify HTTP Data-Plane, Frontend Contract & Dual-
 
       const foldersBoot = await app.inject({ url: "/api/bootstrap?limit=1", headers: { cookie: adminCookie } });
       expect(foldersBoot.statusCode).toBe(200);
-      expect(foldersBoot.json<{ library: { folders: Array<{ id: string; coverItemId?: string }> } }>().library.folders)
-        .toContainEqual(expect.objectContaining({ id: sharedFolderId, coverItemId: asset1Uid }));
+      const foldersBootJson = foldersBoot.json<{
+        library: { deferredCovers?: boolean; folders: Array<{ id: string; coverItemId?: string }> };
+      }>();
+      expect(foldersBootJson.library.deferredCovers).toBe(true);
+      expect(foldersBootJson.library.folders.find((f) => f.id === sharedFolderId)).toBeTruthy();
+      expect(foldersBootJson.library.folders.find((f) => f.id === sharedFolderId)?.coverItemId).toBeUndefined();
+
+      const fullFoldersBoot = await app.inject({
+        url: "/api/bootstrap?limit=1&deferCovers=false",
+        headers: { cookie: adminCookie },
+      });
+      expect(fullFoldersBoot.statusCode).toBe(200);
+      expect(
+        fullFoldersBoot.json<{ library: { folders: Array<{ id: string; coverItemId?: string }> } }>().library.folders,
+      ).toContainEqual(expect.objectContaining({ id: sharedFolderId, coverItemId: asset1Uid }));
 
       const bootRes = await app.inject({
         method: "GET",

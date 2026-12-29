@@ -109,16 +109,80 @@ export function creatorAvatarTarget(db: Db, creatorId: string) {
   };
 }
 
+function parseUrlStrings(raw: unknown): string[] {
+  if (typeof raw !== "string" || !raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export function creatorIdsForAvatarBackfill(db: Db, force: boolean): string[] {
   const policy = avatarPolicyFromDb(db);
   const creators = db
     .prepare(
-      `SELECT c.id FROM creators c
+      `SELECT c.id,
+              cs.provider AS srcProvider,
+              cs.tag AS srcTag,
+              cr.urls AS remoteUrls,
+              cal.urls AS linkUrls,
+              cal.creator_id IS NOT NULL AS hasDiscovered
+       FROM creators c
+       LEFT JOIN creator_sources cs
+         ON cs.creator_id=c.id AND cs.provider IN ('pixiv','x','misskey','mastodon','bluesky','gallery')
+       LEFT JOIN creator_remote cr ON cr.creator_id=c.id
+       LEFT JOIN creator_avatar_links cal ON cal.creator_id=c.id
        WHERE NOT EXISTS(SELECT 1 FROM creator_topics t WHERE t.id=c.id)
        ORDER BY c.name COLLATE NOCASE, c.id`,
     )
-    .pluck()
-    .all() as string[];
+    .all() as Array<{
+      id: string;
+      srcProvider: string | null;
+      srcTag: string | null;
+      remoteUrls: string | null;
+      linkUrls: string | null;
+      hasDiscovered: number;
+    }>;
+
+  const identityAndExtraRows = db
+    .prepare(
+      `SELECT creator_id AS creatorId, provider, external_id AS val, 0 AS srcKind, 0 AS ord
+       FROM creator_identities
+       WHERE provider='pixiv' OR (provider='danbooru' AND external_id NOT GLOB '*[^0-9]*')
+       UNION ALL
+       SELECT creator_id AS creatorId, provider, tag AS val, 1 AS srcKind, rowid AS ord
+       FROM creator_extra_sources
+       WHERE provider IN ('pixiv','x','misskey','mastodon','bluesky','gallery') AND tag<>''
+       ORDER BY srcKind ASC, ord ASC`,
+    )
+    .all() as Array<{ creatorId: string; provider: string; val: string; srcKind: number; ord: number }>;
+
+  const danbooruSet = new Set<string>();
+  const pixivIdentitiesByCreator = new Map<string, string[]>();
+  const extraSourcesByCreator = new Map<string, Array<{ provider: string; tag: string }>>();
+  for (const row of identityAndExtraRows) {
+    if (row.srcKind === 0) {
+      if (row.provider === "danbooru") {
+        danbooruSet.add(row.creatorId);
+      } else if (row.provider === "pixiv") {
+        let list = pixivIdentitiesByCreator.get(row.creatorId);
+        if (!list) {
+          list = [];
+          pixivIdentitiesByCreator.set(row.creatorId, list);
+        }
+        list.push(row.val);
+      }
+    } else {
+      let list = extraSourcesByCreator.get(row.creatorId);
+      if (!list) {
+        list = [];
+        extraSourcesByCreator.set(row.creatorId, list);
+      }
+      list.push({ provider: row.provider, tag: row.val });
+    }
+  }
 
   const readyByCreator = new Map<string, Set<AvatarSite>>();
   const readyRows = db
@@ -133,34 +197,76 @@ export function creatorIdsForAvatarBackfill(db: Db, force: boolean): string[] {
     set.add(row.site);
   }
 
-  const danbooruSet = new Set(
-    db
-      .prepare(
-        "SELECT creator_id FROM creator_identities WHERE provider='danbooru' AND external_id NOT GLOB '*[^0-9]*'",
-      )
-      .pluck()
-      .all() as string[],
-  );
-  const discoveredSet = new Set(
-    db.prepare("SELECT creator_id FROM creator_avatar_links").pluck().all() as string[],
-  );
+  const orderSet = new Set<AvatarSite>(policy.order);
+  const rankOf = (site: AvatarSite): number => {
+    const idx = policy.order.indexOf(site);
+    if (idx >= 0) return idx;
+    const fallbackIdx = DEFAULT_AVATAR_ORDER.indexOf(site);
+    return policy.order.length + (fallbackIdx >= 0 ? fallbackIdx : DEFAULT_AVATAR_ORDER.length);
+  };
 
   const ids: string[] = [];
-  for (const id of creators) {
-    const accounts = collectCreatorAvatarAccounts(db, id, policy.order);
+  for (const creator of creators) {
+    const id = creator.id;
     const hasDanbooru = danbooruSet.has(id);
-    if (force) {
-      if (accounts.length > 0 || hasDanbooru) ids.push(id);
-      continue;
-    }
-    if (hasDanbooru && !discoveredSet.has(id)) {
+    const hasDiscovered = creator.hasDiscovered !== 0;
+
+    if (!force && hasDanbooru && !hasDiscovered) {
       ids.push(id);
       continue;
     }
-    const preferredAccount = accounts.find((acc) => policy.order.includes(acc.site));
-    if (!preferredAccount) continue;
+
+    const seenKeys = new Set<string>();
+    let hasAnyAccount = false;
+    let bestPreferredSite: AvatarSite | null = null;
+    let bestPreferredRank = Number.POSITIVE_INFINITY;
+    let bestPreferredAccount = "";
+
+    const addAccount = (raw: unknown, hint?: string) => {
+      if (typeof raw !== "string" || !raw.trim()) return;
+      const parsed = parseSocialAvatarUrl(raw, hint);
+      if (!parsed) return;
+      const key = `${parsed.site}:${parsed.account}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      hasAnyAccount = true;
+      if (force || !orderSet.has(parsed.site)) return;
+      const rank = rankOf(parsed.site);
+      if (
+        rank < bestPreferredRank ||
+        (rank === bestPreferredRank && parsed.account.localeCompare(bestPreferredAccount) < 0)
+      ) {
+        bestPreferredRank = rank;
+        bestPreferredSite = parsed.site;
+        bestPreferredAccount = parsed.account;
+      }
+    };
+
+    const pixivIds = pixivIdentitiesByCreator.get(id);
+    if (pixivIds) {
+      for (const extId of pixivIds) addAccount(extId, "pixiv");
+    }
+    if (creator.srcProvider && creator.srcTag) {
+      addAccount(creator.srcTag, creator.srcProvider);
+    }
+    const extras = extraSourcesByCreator.get(id);
+    if (extras) {
+      for (const extra of extras) addAccount(extra.tag, extra.provider);
+    }
+    if (creator.remoteUrls) {
+      for (const url of parseUrlStrings(creator.remoteUrls)) addAccount(url);
+    }
+    if (creator.linkUrls) {
+      for (const url of parseUrlStrings(creator.linkUrls)) addAccount(url);
+    }
+
+    if (force) {
+      if (hasAnyAccount || hasDanbooru) ids.push(id);
+      continue;
+    }
+    if (!bestPreferredSite) continue;
     const readySites = readyByCreator.get(id);
-    if (!readySites?.has(preferredAccount.site)) {
+    if (!readySites?.has(bestPreferredSite)) {
       ids.push(id);
     }
   }

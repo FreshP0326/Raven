@@ -8,8 +8,11 @@ import { parseSocialAvatarUrl } from "../../avatar-sites.js";
 import { clampAccuracy, type RgbTuple } from "../color-core.js";
 import type { ColorScanEngine } from "./color-scan-worker.js";
 import {
+  computeCreatorUsage,
   creatorDetail,
+  creatorSortStats,
   listCreators,
+  listCreatorsSummary,
   readCreatorAvatarBlobFromDb,
   resolveCreatorAvatarFromDb,
 } from "./creators.js";
@@ -357,6 +360,9 @@ export class VaultReadPool {
         releaseQueryIndex,
         folderSql,
         listCreators,
+        listCreatorsSummary,
+        creatorSortStats,
+        computeCreatorUsage,
         creatorDetail,
         readCreatorAvatarBlobFromDb,
         resolveCreatorAvatarFromDb,
@@ -856,16 +862,32 @@ export class VaultReadPool {
     return this.dispatch<ReturnType<typeof import("./creators.js").creatorDetail>>("creatorDetail", { creatorId }, 60_000);
   }
 
-  listCreators() {
-    return this.dispatch<ReturnType<typeof import("./creators.js").listCreators>>("listCreators", {}, 60_000);
+  listCreators(timeoutMs = 60_000) {
+    return this.dispatch<ReturnType<typeof import("./creators.js").listCreators>>("listCreators", {}, timeoutMs);
+  }
+
+  listCreatorsSummary(timeoutMs = 60_000) {
+    return this.dispatch<ReturnType<typeof import("./creators.js").listCreatorsSummary>>("listCreatorsSummary", {}, timeoutMs);
+  }
+
+  creatorSortStats(timeoutMs = 60_000) {
+    return this.dispatch<ReturnType<typeof import("./creators.js").creatorSortStats>>("creatorSortStats", {}, timeoutMs);
+  }
+
+  computeCreatorUsage(timeoutMs = 120_000) {
+    return this.dispatch<ReturnType<typeof import("./creators.js").computeCreatorUsage>>("computeCreatorUsage", {}, timeoutMs);
   }
 
   readCreatorAvatarBlob(hash: string) {
     return this.dispatch<ReturnType<typeof import("./creator-avatars.js").readCreatorAvatarBlob>>("readCreatorAvatarBlob", { hash }, 15_000);
   }
 
-  async getFolderTree(): Promise<Array<Record<string, unknown>>> {
-    return this.dispatch("getFolderTree", {}, this.opts?.defaultTimeoutMs ?? 60_000);
+  async getFolderTree(mode: "full" | "structure" = "full"): Promise<Array<Record<string, unknown>>> {
+    return this.dispatch("getFolderTree", mode, this.opts?.defaultTimeoutMs ?? 60_000);
+  }
+
+  async getFolderCovers(ids: string[], root: string | null): Promise<Array<{ uid: string; cover: string | null }>> {
+    return this.dispatch("getFolderCovers", { ids, root }, this.opts?.defaultTimeoutMs ?? 30_000);
   }
 
   async resolveMediaAccess(req: {

@@ -1563,13 +1563,13 @@ for (const kind of ["thumbnail", "preview", "original"] as const) {
       if (!reply.sent) await reply.code(404).send({ error: "无法读取素材文件" });
     }
   };
-  app.get<{ Params: { id: string }; Querystring: { access?: string; tier?: string } }>(`/media/:id/${kind}`, serveMedia);
+  app.get<{ Params: { id: string }; Querystring: { access?: string; tier?: string } }>(`/media/:id/${kind}`, { compress: false }, serveMedia);
   if (kind === "thumbnail" || kind === "preview") {
-    app.get<{ Params: { id: string }; Querystring: { access?: string; tier?: string } }>(`/media/:id/${kind}.webp`, serveMedia);
+    app.get<{ Params: { id: string }; Querystring: { access?: string; tier?: string } }>(`/media/:id/${kind}.webp`, { compress: false }, serveMedia);
   }
 }
 
-app.get<{ Params: { id: string } }>("/media/:id/download", async (request, reply) => {
+app.get<{ Params: { id: string } }>("/media/:id/download", { compress: false }, async (request, reply) => {
   try {
     const access = accessContext(request);
     if (access?.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });

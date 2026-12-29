@@ -150,6 +150,9 @@ export class VaultAuditService {
           for (const fm of folderCountMismatches) {
             db.prepare("UPDATE folders SET direct_count = ? WHERE id = ?").run(fm.actual, fm.folderId);
           }
+          if (folderCountMismatches.length > 0) {
+            db.prepare("INSERT INTO meta(key,value) VALUES('folder_revision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)").run();
+          }
           db.exec("UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='content_revision'");
         },
         { priority: "P2", label: "audit-repair-counts" },
