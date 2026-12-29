@@ -59,7 +59,7 @@ interface LightboxProps {
   profileId?: string;
   allTags?: TagSummary[];
   onNeedTags?: () => void;
-  onItemUpdated?: (updated: ItemDetails) => void;
+  onItemUpdated?: (updated: ItemDetails, meta?: { tagsChanged?: boolean }) => void;
   onAnnotationCountChange?: (itemId: string, count: number) => void;
   onOpenCompare?: (item: GalleryItem) => void;
   record: RecordChanges;
@@ -579,12 +579,18 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
     setSaveError("");
   }, [item.id]);
 
+  const lastAnnotationItemIdRef = useRef<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setRegionAnnotations([]);
-    setAnnotating(false);
-    setHighlightedAnnotationId(null);
-    if (!imagePreview) return;
+    const itemChanged = lastAnnotationItemIdRef.current !== item.id;
+    lastAnnotationItemIdRef.current = item.id;
+    if (itemChanged || !imagePreview) {
+      setRegionAnnotations([]);
+      setAnnotating(false);
+      setHighlightedAnnotationId(null);
+    }
+    if (!imagePreview || item.annotationCount === 0) return () => controller.abort();
+    if (!itemChanged && regionAnnotationsRef.current.length > 0) return () => controller.abort();
     void fetchRegionAnnotations(item.id, controller.signal)
       .then((list) => {
         if (!controller.signal.aborted) setRegionAnnotations((current) => [
@@ -596,7 +602,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
         if (!controller.signal.aborted) setNativePreviewMessage("区域批注加载失败，请重新打开预览");
       });
     return () => controller.abort();
-  }, [imagePreview, item.id]);
+  }, [imagePreview, item.annotationCount, item.id]);
 
   const { timelineBookmarks, handleCreateTimelineBookmark, handleUpdateTimelineBookmark, handleDeleteTimelineBookmark } = useTimelineBookmarks(item.id, supportsTimelineBookmarks, setNativePreviewMessage);
 
@@ -702,7 +708,7 @@ export function Lightbox({ item, currentIndex, itemCount, hasMoreItems, hasPrevi
         setSavedAt(Date.now());
         if (patch.rating && (advance || review.active) && (hasNext || hasMoreItems) && lightboxRef.current && !document.querySelector("dialog[open]")) onNext();
       }
-      onItemUpdated?.(updated);
+      onItemUpdated?.(updated, { tagsChanged: patch.tags !== undefined });
     } catch (error) {
       if (activeItemIdRef.current === targetId) {
         setSaveError(error instanceof Error ? error.message : "保存失败");

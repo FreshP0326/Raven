@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { linkLabels, type LinkBatch, type LinkTask } from "../../server/links";
 import { api } from "../api";
+import { createResilientPoller } from "../resilient-poll";
 import type { CollectionReceipt } from "../import/useMediaImport";
 
 interface Props {
@@ -39,12 +40,13 @@ export function LinkProgress({ profileId, revision, history, busy, onBookmarks, 
   useEffect(() => { callback.current = onComplete; }, [onComplete]);
   useEffect(() => {
     if (retrying) return;
-    let stopped = false;
-    let timer: number;
-    async function poll() {
-      try {
-        const rows = await api<LinkBatch[]>("/api/admin/links");
-        if (stopped) return;
+    const poller = createResilientPoller({
+      initialDelayMs: revision === 0 && update === 0 ? 1_000 : 0,
+      baseBackoffMs: 2_000,
+      maxBackoffMs: 60_000,
+      async poll(signal) {
+        const rows = await api<LinkBatch[]>("/api/admin/links", { signal });
+        if (signal.aborted) return null;
         const current = rows.filter(row => row.profileId === profileId);
         setBatches(current);
         setOffline(false);
@@ -55,19 +57,15 @@ export function LinkProgress({ profileId, revision, history, busy, onBookmarks, 
             callback.current(batch);
           }
         }
-        if (current.some(row => !row.finished)) timer = window.setTimeout(poll, 800);
-      } catch {
-        if (stopped) return;
+        return current.some(row => !row.finished) ? 800 : null;
+      },
+      onError() {
         setOffline(true);
-        timer = window.setTimeout(poll, 5000);
-      }
-    }
-    if (revision === 0 && update === 0) {
-      timer = window.setTimeout(() => void poll(), 1_000);
-    } else {
-      void poll();
-    }
-    return () => { stopped = true; window.clearTimeout(timer); };
+      },
+    });
+    return () => {
+      poller.stop();
+    };
   }, [profileId, revision, update, retrying]);
 
   async function act(batch: LinkBatch, action: "retry" | "cancel" | "dismiss", index?: number, url?: string) {

@@ -3597,6 +3597,20 @@ export class VaultApplicationService {
     annotation?: string;
     annotationMode?: "replace" | "append";
     sourceEdit?: SourceEdit;
+    includePrevious?: boolean;
+    expectedRating?: number;
+    expectedTags?: string[];
+    expectedHasTags?: string[];
+    expectedMissingTags?: string[];
+    updates?: Array<{
+      id: string;
+      rating?: number;
+      setTags?: string[];
+      addTags?: string[];
+      removeTags?: string[];
+      expectedRating?: number;
+      expectedTags?: string[];
+    }>;
   }): Promise<{
     updated: number;
     skipped: number;
@@ -3610,13 +3624,37 @@ export class VaultApplicationService {
       rating: number;
       star: boolean;
       modificationTime: number;
+      previous?: {
+        rating: number;
+        star: boolean;
+        tags: string[];
+        annotation?: string;
+        sourceUrl?: string;
+      };
     }>;
   }> {
     this.assertRunning();
-    const uniqueIds = [...new Set(input.itemIds)];
+    const includePrevious = input.includePrevious !== false;
+    const sameTagList = (a: readonly string[], b: readonly string[]) =>
+      a.length === b.length && a.every((tag, index) => tag === b[index]);
+    const hasAllTagsNorm = (curTags: readonly string[], expected: readonly string[]) => {
+      if (expected.length === 0) return true;
+      const present = new Set(curTags.map((t) => truncateCodePoints(normalizeSearchText(t.trim()), 100)).filter(Boolean));
+      return expected.every((t) => present.has(truncateCodePoints(normalizeSearchText(t.trim()), 100)));
+    };
+    const hasNoneTagsNorm = (curTags: readonly string[], missing: readonly string[]) => {
+      if (missing.length === 0) return true;
+      const present = new Set(curTags.map((t) => truncateCodePoints(normalizeSearchText(t.trim()), 100)).filter(Boolean));
+      return missing.every((t) => !present.has(truncateCodePoints(normalizeSearchText(t.trim()), 100)));
+    };
+
+    const uniqueUpdates = Array.isArray(input.updates)
+      ? [...new Map(input.updates.map((u) => [u.id, u])).values()]
+      : null;
+    const uniqueIds = uniqueUpdates ? uniqueUpdates.map((u) => u.id) : [...new Set(input.itemIds)];
     if (uniqueIds.length === 0) return { updated: 0, skipped: 0, failed: 0, items: [] };
     const now = Date.now();
-    const removeSet = new Set((input.removeTags ?? []).map((t) => t.toLowerCase()));
+    const defaultRemoveSet = new Set((input.removeTags ?? []).map((t) => t.toLowerCase()));
     const allItems: Array<{
       id: string;
       tags: string[];
@@ -3626,13 +3664,22 @@ export class VaultApplicationService {
       rating: number;
       star: boolean;
       modificationTime: number;
+      previous?: {
+        rating: number;
+        star: boolean;
+        tags: string[];
+        annotation?: string;
+        sourceUrl?: string;
+      };
     }> = [];
     let skipped = 0;
     let failed = 0;
     const touchedUids: string[] = [];
 
     for (let offset = 0; offset < uniqueIds.length; offset += VaultWriterGateway.MAX_ITEMS_PER_TX) {
-      const slice = uniqueIds.slice(offset, offset + VaultWriterGateway.MAX_ITEMS_PER_TX);
+      const slice = uniqueUpdates
+        ? uniqueUpdates.slice(offset, offset + VaultWriterGateway.MAX_ITEMS_PER_TX)
+        : uniqueIds.slice(offset, offset + VaultWriterGateway.MAX_ITEMS_PER_TX).map((id) => ({ id }));
       const res = await this.writer!.execute(
         (db) => {
           const readAsset = db.prepare(
@@ -3664,7 +3711,9 @@ export class VaultApplicationService {
           const sliceItems: typeof allItems = [];
           const sliceTouched: string[] = [];
 
-          for (const uid of slice) {
+          for (const spec of slice) {
+            const uid = spec.id;
+            const perItem = uniqueUpdates ? (spec as NonNullable<typeof input.updates>[number]) : null;
             const row = readAsset.get(uid) as
               | {
                   rowid_pk: number;
@@ -3683,39 +3732,74 @@ export class VaultApplicationService {
             const curAnnRow = readAnn.get(row.rowid_pk) as { annotation: string; annotation_norm: string } | undefined;
             const curTags = (readTags.pluck().all(row.rowid_pk) as string[]).map(String);
 
+            const expectedRating = perItem ? perItem.expectedRating : input.expectedRating;
+            const expectedTags = perItem ? perItem.expectedTags : input.expectedTags;
+            if (expectedRating !== undefined && row.star !== expectedRating) {
+              sliceSkipped += 1;
+              continue;
+            }
+            if (expectedTags !== undefined && !sameTagList(curTags, expectedTags)) {
+              sliceSkipped += 1;
+              continue;
+            }
+            if (!perItem) {
+              if (input.expectedHasTags !== undefined && !hasAllTagsNorm(curTags, input.expectedHasTags)) {
+                sliceSkipped += 1;
+                continue;
+              }
+              if (input.expectedMissingTags !== undefined && !hasNoneTagsNorm(curTags, input.expectedMissingTags)) {
+                sliceSkipped += 1;
+                continue;
+              }
+            }
+
+            const prevRating = row.star;
+            const prevTags = curTags;
+            const prevAnnotation = curAnnRow?.annotation ?? "";
+            const prevSourceUrl = /^https?:\/\//i.test(row.source_url) ? row.source_url : "";
+
+            const itemSetTags = perItem ? perItem.setTags : input.setTags;
+            const itemAddTags = perItem ? perItem.addTags : input.addTags;
+            const itemRemoveTags = perItem ? perItem.removeTags : input.removeTags;
+            const itemRating = perItem ? perItem.rating : input.rating;
+            const itemAnnotation = perItem ? undefined : input.annotation;
+            const itemSourceEdit = perItem ? undefined : input.sourceEdit;
+
             let nextTags: string[] | undefined;
-            if (Array.isArray(input.setTags)) {
-              nextTags = input.setTags;
-            } else if (Array.isArray(input.addTags) || Array.isArray(input.removeTags)) {
+            if (Array.isArray(itemSetTags)) {
+              nextTags = itemSetTags;
+            } else if (Array.isArray(itemAddTags) || Array.isArray(itemRemoveTags)) {
+              const removeSet = perItem
+                ? new Set((itemRemoveTags ?? []).map((t) => t.toLowerCase()))
+                : defaultRemoveSet;
               const merged = curTags.filter((t) => !removeSet.has(t.toLowerCase()));
-              for (const t of input.addTags ?? []) {
+              for (const t of itemAddTags ?? []) {
                 if (!merged.some((m) => m.toLowerCase() === t.toLowerCase())) merged.push(t);
               }
               nextTags = merged;
             }
 
             let nextAnnotation: string | undefined;
-            if (input.annotation !== undefined) {
-              const prevAnn = curAnnRow?.annotation ?? "";
+            if (itemAnnotation !== undefined) {
               nextAnnotation =
-                input.annotationMode === "append" && prevAnn
-                  ? `${prevAnn}\n${input.annotation}`
-                  : input.annotation;
+                input.annotationMode === "append" && prevAnnotation
+                  ? `${prevAnnotation}\n${itemAnnotation}`
+                  : itemAnnotation;
             }
 
             let finalSourceUrl = row.source_url;
             let finalProvenanceJson = row.provenance_json;
             let finalStar = row.star;
             let finalMod = row.modification_time;
-            let finalAnnotation = curAnnRow?.annotation ?? "";
+            let finalAnnotation = prevAnnotation;
 
-            if (input.sourceEdit !== undefined) {
-              const merged = mergeSource(row.source_url, row.provenance_json, input.sourceEdit);
+            if (itemSourceEdit !== undefined) {
+              const merged = mergeSource(row.source_url, row.provenance_json, itemSourceEdit);
               if (
                 !merged.changed &&
-                input.sourceEdit.strategy &&
+                itemSourceEdit.strategy &&
                 nextTags === undefined &&
-                input.rating === undefined &&
+                itemRating === undefined &&
                 nextAnnotation === undefined
               ) {
                 sliceSkipped += 1;
@@ -3730,8 +3814,8 @@ export class VaultApplicationService {
               }
             }
 
-            if (input.rating !== undefined) {
-              finalStar = Math.max(0, Math.min(5, Math.trunc(input.rating)));
+            if (itemRating !== undefined) {
+              finalStar = Math.max(0, Math.min(5, Math.trunc(itemRating)));
               finalMod = now;
               updStar.run(finalStar, now, row.rowid_pk);
             }
@@ -3751,8 +3835,6 @@ export class VaultApplicationService {
             if (nextTags !== undefined) {
               tagsDirty = true;
               delTags.run(row.rowid_pk);
-              const insertedNames: string[] = [];
-              const seenNorm = new Set<string>();
               for (const rawTag of nextTags) {
                 const trimmed = rawTag.trim();
                 if (!trimmed) continue;
@@ -3767,12 +3849,9 @@ export class VaultApplicationService {
                   tagCache.set(norm, tagId);
                 }
                 linkT.run(row.rowid_pk, tagId);
-                if (!seenNorm.has(norm)) {
-                  seenNorm.add(norm);
-                  insertedNames.push(truncateCodePoints(trimmed, 100));
-                }
               }
-              finalTags = insertedNames;
+              // Match readTags COLLATE NOCASE ordering so client undo guards stay consistent with GET /api/items/:id.
+              finalTags = (readTags.pluck().all(row.rowid_pk) as string[]).map(String);
             }
 
             dirty = true;
@@ -3786,6 +3865,17 @@ export class VaultApplicationService {
               rating: finalStar,
               star: finalStar > 0,
               modificationTime: finalMod,
+              ...(includePrevious
+                ? {
+                    previous: {
+                      rating: prevRating,
+                      star: prevRating > 0,
+                      tags: prevTags,
+                      ...(itemAnnotation !== undefined ? { annotation: prevAnnotation } : {}),
+                      ...(itemSourceEdit !== undefined ? { sourceUrl: prevSourceUrl } : {}),
+                    },
+                  }
+                : {}),
             });
           }
 

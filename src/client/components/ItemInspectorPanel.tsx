@@ -29,8 +29,8 @@ interface ItemInspectorPanelProps {
   onSelectTag: (tag: string) => void;
   record: RecordChanges;
   onEditing: (busy: boolean) => void;
-  onSingleUpdated: (updated: ItemDetails) => void;
-  onBatchUpdated: (updated: BatchMetadataUpdateItem[]) => void;
+  onSingleUpdated: (updated: ItemDetails, meta?: { tagsChanged?: boolean }) => void;
+  onBatchUpdated: (updated: BatchMetadataUpdateItem[], meta?: { tagsChanged?: boolean }) => void;
   onNotify: (kind: "success" | "error", message: string) => void;
 }
 
@@ -154,7 +154,7 @@ export function ItemInspectorPanel({
         setAnnotationDraft(updated.annotation);
         setSavedAt(Date.now());
       }
-      onSingleUpdated(updated);
+      onSingleUpdated(updated, { tagsChanged: patch.tags !== undefined });
       return true;
     } catch (error) {
       if (activeSingleIdRef.current === targetId) {
@@ -187,7 +187,13 @@ export function ItemInspectorPanel({
         ...payload,
       }, record);
       if (response.items.length > 0) {
-        onBatchUpdated(response.items);
+        onBatchUpdated(response.items, {
+          tagsChanged: Boolean(
+            payload.addTags?.length ||
+            payload.removeTags?.length ||
+            payload.setTags !== undefined,
+          ),
+        });
       }
       if (payload.strategy) {
         const message = [`已更新 ${response.updated} 项素材的来源信息`,
