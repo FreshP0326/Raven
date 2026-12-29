@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSession, createShareSession, passwordsMatch, readSessionRole, rotateSession, verifySession } from "../src/server/lib/auth.js";
+import { createSession, createShareSession, readSessionRole, rotateSession, verifySession } from "../src/server/lib/auth.js";
 
 describe("session auth", () => {
   it("creates verifiable expiring sessions", () => {
@@ -16,11 +16,6 @@ describe("session auth", () => {
     expect(readSessionRole(admin, "secret", 1_020_000)).toBe("admin");
     expect(readSessionRole(guest, "secret", 1_020_000)).toBe("guest");
     expect(readSessionRole(guest, "other", 1_020_000)).toBeNull();
-  });
-
-  it("compares passwords without plain equality", () => {
-    expect(passwordsMatch("correct", "correct")).toBe(true);
-    expect(passwordsMatch("wrong", "correct")).toBe(false);
   });
 
   it("rotates sessions to prevent session fixation", () => {

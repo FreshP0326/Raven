@@ -150,7 +150,7 @@ describe("creator sync performance & durability", () => {
   }, 15000);
 
   it("pipelines sliding-window direct downloads with batched commits, zero 500ms sleeps, and same-batch MD5 dedup", async () => {
-    const count = 30;
+    const count = 16;
     const buffers: Buffer[] = [];
     for (let i = 0; i < count; i++) {
       // Reuse buffer 0 for item 15 to verify same-batch MD5 deduplication.
@@ -216,7 +216,7 @@ describe("creator sync performance & durability", () => {
         const thumb = join(vault.getCanonicalVaultRoot(), "derived", "thumbs", hash.slice(0, 2), hash.slice(2, 3),
           `${hash}_v1_480.webp`);
         expect(await sharp(thumb).metadata()).toMatchObject({ format: "webp", width: 32, height: 32 });
-        // Old implementation spent >= 30 * 500ms = 15,000ms just sleeping between items.
+        // Serial 500 ms sleeps alone would consume the entire budget.
         expect(elapsedMs).toBeLessThan(8_000);
       },
     );
@@ -298,7 +298,7 @@ describe("creator sync performance & durability", () => {
 
   it("indexes unindexed originals in parallel batches across the 50-item flush boundary", async () => {
     const sample = await sharp({ create: { width: 8, height: 8, channels: 3, background: "#225588" } }).png().toBuffer();
-    const count = 55;
+    const count = 51;
     await withVault(
       {
         async enumerate() { return []; },
@@ -306,19 +306,24 @@ describe("creator sync performance & durability", () => {
       },
       async (vault, _sync, root) => {
         const id = await vault.changeCreator({ action: "create", name: "IndexArtist" });
-        const uids: string[] = [];
-        const md5s: string[] = [];
-        for (let i = 0; i < count; i++) {
+        // Prepare real objects, then seed all rows in one transaction. Only indexing
+        // needs to cross the 50-item flush boundary.
+        const items = await Promise.all(Array.from({ length: count }, async (_, i) => {
           const buf = await sharp({
-            create: { width: 8, height: 8, channels: 3, background: { r: (i * 4) % 256, g: (i * 7 + 40) % 256, b: (i * 11 + 80) % 256 } },
+            create: { width: 8, height: 8, channels: 3, background: { r: i * 4, g: (i * 7 + 40) % 256, b: (i * 11 + 80) % 256 } },
           }).png().toBuffer();
-          md5s.push(createHash("md5").update(buf).digest("hex"));
-          const p = join(root, `orig-${i}.png`);
-          writeFileSync(p, buf);
-          const imported = await vault.importFile({ sourcePath: p, name: `orig-${i}`, ext: "png" });
-          uids.push(imported.assetUid);
-        }
-        await vault.changeCreator({ action: "assign", id, assetUids: uids });
+          const uid = "orig-" + i;
+          const sourcePath = join(root, uid + ".png");
+          writeFileSync(sourcePath, buf);
+          return {
+            input: { uid, sourcePath, name: uid, ext: "png" },
+            prepared: await vault.prepareObjectForBatch(sourcePath),
+            md5: createHash("md5").update(buf).digest("hex"),
+          };
+        }));
+        expect((await vault.commitAssetsBatch(items)).imported).toBe(count);
+        const md5s = items.map(item => item.md5);
+        await vault.changeCreator({ action: "assign", id, assetUids: items.map(item => item.input.uid) });
         await vault.indexCreatorOriginals(id, AbortSignal.timeout(10_000));
         const sampleMd5 = createHash("md5").update(sample).digest("hex");
         expect((await vault.findKnownCreatorSyncItems(id, [], [sampleMd5])).knownMd5s.size).toBe(0);

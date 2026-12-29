@@ -1,3 +1,4 @@
+import { offlineEagle } from "./offline-eagle";
 import { listenForFetch } from "./listen-for-fetch";
 import * as fs from "node:fs/promises";
 import { mkdir, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
@@ -50,20 +51,6 @@ async function refusedUrl(): Promise<string> {
   const port = address.port;
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   return `http://127.0.0.1:${port}`;
-}
-
-// Keep one real refused connection test. Repeated Windows TCP retries otherwise
-// dominate the filesystem and job-control scenarios.
-function offlineEagle(): string {
-  const origin = "http://offline-eagle.invalid";
-  const original = globalThis.fetch;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    if (String(input).startsWith(origin + "/")) {
-      throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } });
-    }
-    return original(input, init);
-  });
-  return origin;
 }
 
 afterEach(async () => {

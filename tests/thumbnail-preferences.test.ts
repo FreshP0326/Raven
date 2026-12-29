@@ -9,7 +9,6 @@ import {
   parseThumbnailBackground,
   setCachedThumbnailContent,
   thumbnailBackgroundColor,
-  THUMBNAIL_BACKGROUNDS,
 } from "../src/client/thumbnail-preferences";
 
 beforeEach(() => {
@@ -17,27 +16,22 @@ beforeEach(() => {
 });
 
 describe("thumbnail background preference", () => {
-  it("defaults missing or invalid values to automatic", () => {
+  it("reads saved background choices and resets invalid preferences", () => {
+    for (const value of ["theme", "black", "gray", "white", "grid"]) {
+      expect(parseThumbnailBackground(value), value).toBe(value);
+    }
     expect(parseThumbnailBackground(null)).toBe("auto");
     expect(parseThumbnailBackground("unknown")).toBe("auto");
-  });
-
-  it("accepts each supported background", () => {
-    for (const background of THUMBNAIL_BACKGROUNDS) {
-      expect(parseThumbnailBackground(background)).toBe(background);
-    }
   });
 });
 
 describe("transparent thumbnail contrast", () => {
-  it.each([
-    [0, 255, "#fff"],
-    [255, 255, "#111"],
-    [255, 32, "#111"],
-  ] as const)("contrasts gray level %i at alpha %i", (gray, alpha, expected) => {
-    const content = classifyThumbnail(new Uint8ClampedArray([gray, gray, gray, alpha, 0, 0, 0, 0]));
-    expect(thumbnailBackgroundColor("auto", content, "#000")).toBe(expected);
-    expect(thumbnailBackgroundColor("gray", content, null)).toBe("#777");
+  it("contrasts transparent icons and respects an explicit gray background", () => {
+    for (const [gray, alpha, expected] of [[0, 255, "#fff"], [255, 255, "#111"], [255, 32, "#111"]] as const) {
+      const content = classifyThumbnail(new Uint8ClampedArray([gray, gray, gray, alpha, 0, 0, 0, 0]));
+      expect(thumbnailBackgroundColor("auto", content, "#000"), [gray, alpha].join("/")).toBe(expected);
+    }
+    expect(thumbnailBackgroundColor("gray", "dark", null)).toBe("#777");
   });
 
   it("keeps the palette for opaque images and the theme for colorful icons", () => {

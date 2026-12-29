@@ -155,6 +155,8 @@ it("preserves wraparound collision chains and swapped slots across heavy delete/
   const db = new Database(file);
   const registry = new DbConnectionRegistry();
   try {
+    // This disposable fixture checks visibility across connections, not crash durability.
+    db.pragma("synchronous = OFF");
     db.exec(`CREATE TABLE meta(key TEXT PRIMARY KEY, value INTEGER);
       INSERT INTO meta VALUES('color_revision',0);
       CREATE TABLE blob_color_tombstones(rev INTEGER,blob_id INTEGER);

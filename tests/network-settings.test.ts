@@ -88,12 +88,16 @@ describe("network settings", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    { proxyUrl: "http://user:secret@127.0.0.1:7890", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2 },
-    { proxyUrl: "ftp://127.0.0.1:1080", maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2 },
-    { proxyUrl: "", maxFileSizeBytes: 1024, downloads: 3, requestsPerSecond: 2 },
-  ])("rejects unsafe or invalid settings", async value => {
-    await expect(saveNetworkSettings(await directory(), value)).rejects.toThrow();
+  it("rejects proxy credentials, unsupported protocols and undersized file limits", async () => {
+    const dataDir = await directory();
+    const defaults = { maxFileSizeBytes: 1024 ** 3, downloads: 3, requestsPerSecond: 2 };
+    for (const value of [
+      { ...defaults, proxyUrl: "http://user:secret@127.0.0.1:7890" },
+      { ...defaults, proxyUrl: "ftp://127.0.0.1:1080" },
+      { ...defaults, proxyUrl: "", maxFileSizeBytes: 1024 },
+    ]) {
+      await expect(saveNetworkSettings(dataDir, value), value.proxyUrl || "file limit").rejects.toThrow();
+    }
   });
 
   it("accepts HTTP, HTTPS and SOCKS5 proxy endpoints", async () => {

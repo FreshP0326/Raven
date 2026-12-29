@@ -18,31 +18,18 @@ const healthConfig = {
 };
 
 describe("entry mode service discovery", () => {
-  it("recognizes the unauthenticated Eagle health payload", () => {
-    const payload = {
-      ok: true,
-      authenticated: false,
-      eagleConnected: false,
-      index: { phase: "idle" },
+  it("recognizes Raven with Eagle online or offline and rejects incomplete health responses", async () => {
+    const health = { ok: true, authenticated: false, eagleConnected: false, index: { phase: "idle" } };
+    const probe = (payload: unknown) => {
+      vi.stubGlobal("fetch", async () => Response.json(payload));
+      return readHealth(healthConfig);
     };
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 })));
-    return expect(readHealth(healthConfig)).resolves.toEqual(payload);
-  });
-
-  it("recognizes the viewer when Eagle is connected", () => {
-    const payload = {
-      ok: true,
-      authenticated: false,
-      eagleConnected: true,
-      index: { phase: "ready" },
-    };
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 })));
-    return expect(readHealth(healthConfig)).resolves.toEqual(payload);
-  });
-
-  it("does not mistake a generic healthy HTTP response for Raven", () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })));
-    return expect(readHealth(healthConfig)).resolves.toBeNull();
+    await expect(probe(health)).resolves.toEqual(health);
+    const connected = { ...health, eagleConnected: true, index: { phase: "ready" } };
+    await expect(probe(connected)).resolves.toEqual(connected);
+    for (const field of Object.keys(health)) {
+      await expect(probe({ ...health, [field]: undefined }), field).resolves.toBeNull();
+    }
   });
 
   it("lists loopback, public, and LAN addresses without duplicates", () => {

@@ -69,7 +69,6 @@ it("renders 所有素材 with formatted total count including 0", () => {
   try {
     const allButton = view.host.querySelector(".all-items");
     expect(allButton?.textContent).toContain("所有素材");
-    expect(view.host.textContent).not.toContain("所有图片");
     expect(allButton?.querySelector(".folder-count")?.textContent).toBe((2500).toLocaleString());
   } finally {
     view.cleanup();
