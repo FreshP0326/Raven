@@ -1070,7 +1070,7 @@ export function registerVaultHttpServer(
       ? "updated"
       : q.sort === "oldest"
         ? "updated"
-        : q.sort === "btime" || q.sort === "name" || q.sort === "size" || q.sort === "rating" || q.sort === "ext" || q.sort === "random"
+        : q.sort === "published" || q.sort === "btime" || q.sort === "name" || q.sort === "size" || q.sort === "rating" || q.sort === "ext" || q.sort === "random"
           ? q.sort
           : "updated";
     const sortOrder: VaultSearchQuery["sortOrder"] = q.workId
@@ -1191,6 +1191,19 @@ export function registerVaultHttpServer(
     }
     const folderUid = wantDeleted ? undefined : (q.folder || q.folderId || undefined);
     const includeSubfolders = !wantDeleted && (q.includeSubfolders === "true" || q.includeSubfolders === "1");
+    const shapeRevision = vault.getShapeCountsRevision();
+    const etagValue = createHash("sha256")
+      .update(`${shapeRevision}:${access.role}:${access.shareId ?? ""}:${access.rootFolderUid ?? ""}:${access.targetKind ?? ""}:${request.url}`)
+      .digest("base64url")
+      .slice(0, 24);
+    const etag = `W/"${etagValue}"`;
+    reply.header("ETag", etag);
+    reply.header("Vary", "Cookie, Accept-Encoding");
+    reply.header("Cache-Control", "private, no-cache");
+    const ifNoneMatch = request.headers["if-none-match"];
+    if (typeof ifNoneMatch === "string" && ifNoneMatch.split(",").some((tag) => tag.trim() === etag)) {
+      return reply.code(304).send();
+    }
     const counts = await vault.getShapeCounts({
       ...creatorQuery(q, access.role === "admin"),
       folderUid,

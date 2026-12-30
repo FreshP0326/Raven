@@ -522,6 +522,10 @@ export class VaultApplicationService {
     contentRevision: string;
     promise: Promise<Array<{ id: number; name: string; count: number }>>;
   } | null = null;
+  private static readonly SHAPE_COUNTS_CACHE_MAX = 256;
+  private shapeCountsCacheRev = "";
+  private readonly shapeCountsCache = new Map<string, Record<string, number>>();
+  private readonly shapeCountsInFlight = new Map<string, Promise<Record<string, number>>>();
   private emptyTrashPromise: Promise<{ affected: number }> | null = null;
 
   private ownerLock: VaultOwnerLock | null = null;
@@ -858,6 +862,7 @@ export class VaultApplicationService {
   private invalidateCreatorsCache(): void {
     this.creatorsCacheVersion += 1;
     this.creatorsCache = null;
+    this.shapeCountsCache.clear();
   }
 
   private async recreateClientsAfterRestore(): Promise<void> {
@@ -1981,6 +1986,9 @@ export class VaultApplicationService {
     this.statsLoadingPromise = null;
     this.tagsCache = null;
     this.tagsLoadingPromise = null;
+    this.shapeCountsCacheRev = "";
+    this.shapeCountsCache.clear();
+    this.shapeCountsInFlight.clear();
     this.thumbnailAssets.clear();
     this.avatarBlobCache.clear();
     this.creatorsCache = null;
@@ -2116,6 +2124,11 @@ export class VaultApplicationService {
     return this.readPool!.getShareByTokenHash(tokenHash, Date.now());
   }
 
+  getShapeCountsRevision(): string {
+    this.assertRunning();
+    return `${this.getTreeRevision()}:${this.creatorsCacheVersion}`;
+  }
+
   async getShapeCounts(
     opts?: Pick<
       VaultSearchQuery,
@@ -2123,7 +2136,58 @@ export class VaultApplicationService {
     >,
   ): Promise<Record<string, number>> {
     this.assertRunning();
-    return this.readPool!.getShapeCounts(opts);
+    const revision = this.getShapeCountsRevision();
+    if (revision !== this.shapeCountsCacheRev) {
+      this.shapeCountsCache.clear();
+      this.shapeCountsCacheRev = revision;
+    }
+    const creatorIds = opts?.creatorIds?.length ? [...opts.creatorIds].sort() : undefined;
+    const key = JSON.stringify({
+      revision,
+      assetUid: opts?.assetUid ?? null,
+      folderRootUid: opts?.folderRootUid ?? null,
+      folderUid: opts?.folderUid ?? null,
+      includeSubfolders: Boolean(opts?.includeSubfolders),
+      isDeleted: Boolean(opts?.isDeleted),
+      creatorIds: creatorIds ?? null,
+      creatorScope: opts?.creatorScope ?? null,
+      creatorGroup: opts?.creatorGroup ?? null,
+    });
+    const hit = this.shapeCountsCache.get(key);
+    if (hit) {
+      this.shapeCountsCache.delete(key);
+      this.shapeCountsCache.set(key, hit);
+      return { ...hit };
+    }
+    const existing = this.shapeCountsInFlight.get(key);
+    if (existing) {
+      return { ...(await existing) };
+    }
+    const pool = this.readPool!;
+    const promise = pool
+      .getShapeCounts(opts)
+      .then((counts) => {
+        if (
+          pool === this.readPool &&
+          this.lifecycleState === "RUNNING" &&
+          this.getShapeCountsRevision() === revision
+        ) {
+          this.shapeCountsCache.delete(key);
+          if (this.shapeCountsCache.size >= VaultApplicationService.SHAPE_COUNTS_CACHE_MAX) {
+            const oldest = this.shapeCountsCache.keys().next().value;
+            if (oldest !== undefined) this.shapeCountsCache.delete(oldest);
+          }
+          this.shapeCountsCache.set(key, { ...counts });
+        }
+        return counts;
+      })
+      .finally(() => {
+        if (this.shapeCountsInFlight.get(key) === promise) {
+          this.shapeCountsInFlight.delete(key);
+        }
+      });
+    this.shapeCountsInFlight.set(key, promise);
+    return { ...(await promise) };
   }
 
   async listTagGroups(): Promise<
