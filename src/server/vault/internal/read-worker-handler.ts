@@ -81,8 +81,9 @@ interface SearchPayload extends Pick<import("./read-pool.js").VaultSearchQuery, 
   limit?: number;
   colorFilter?: {
     expectedColorRevision: number;
-    matchedBlobIds: Int32Array;
+    matchedBlobIds: Int32Array | null;
     wideHit: boolean;
+    colorCacheKey?: string;
   } | null;
 }
 
@@ -221,17 +222,56 @@ function appendAssetScope(whereClauses: string[], params: unknown[], payload: Se
   }
 }
 
-// One synchronous query runs at a time in a process. Never retain the IPC payload between requests.
-let wideHitSet: Set<number> | undefined;
-function colorHit(id: number) { return Number(wideHitSet?.has(id)); }
+interface HandlerColorCacheState {
+  wideHitCache: { key: string; set: Set<number> } | null;
+}
 
-function handleSearch(db: Database.Database, payload: SearchPayload): Record<string, unknown> {
+// One synchronous query runs at a time per worker process; cache keys are tracked per Database handle.
+const colorHitsCacheKey = new WeakMap<Database.Database, string>();
+const colorHitsTableReady = new WeakSet<Database.Database>();
+const registeredColorHitDbs = new WeakSet<Database.Database>();
+let activeWideHitSet: Set<number> | undefined;
+function colorHit(id: number) { return Number(activeWideHitSet?.has(id)); }
+
+const COLOR_HIT_BATCH_SIZE = 128;
+const COLOR_HIT_BATCH_SQL = `INSERT OR IGNORE INTO _color_hits (blob_id) VALUES ${Array.from({ length: COLOR_HIT_BATCH_SIZE }, () => "(?)").join(",")}`;
+
+function populateColorHits(db: Database.Database, matchedBlobIds: Int32Array): void {
+  const len = matchedBlobIds.length;
+  if (len === 0) return;
+  let offset = 0;
+  if (len >= COLOR_HIT_BATCH_SIZE) {
+    const batchStmt = db.prepare(COLOR_HIT_BATCH_SQL);
+    const chunk = new Array<number>(COLOR_HIT_BATCH_SIZE);
+    while (offset + COLOR_HIT_BATCH_SIZE <= len) {
+      for (let j = 0; j < COLOR_HIT_BATCH_SIZE; j++) {
+        chunk[j] = matchedBlobIds[offset + j];
+      }
+      batchStmt.run(chunk);
+      offset += COLOR_HIT_BATCH_SIZE;
+    }
+  }
+  if (offset < len) {
+    const ins = db.prepare("INSERT OR IGNORE INTO _color_hits (blob_id) VALUES (?)");
+    for (; offset < len; offset++) {
+      ins.run(matchedBlobIds[offset]);
+    }
+  }
+}
+
+function handleSearch(
+  db: Database.Database,
+  payload: SearchPayload,
+  colorCacheState: HandlerColorCacheState,
+): Record<string, unknown> {
   const isDeleted = payload.isDeleted ? 1 : 0;
   const limit = Math.max(1, Math.min(200, Math.trunc(payload.limit ?? 50)));
   const sort = payload.sort ?? "updated";
   const randomSeed = Math.trunc(payload.randomSeed ?? 0);
+  const colorCacheKey = payload.colorFilter?.colorCacheKey;
 
   let usedTempTable = false;
+  let populatedColorKey: string | undefined;
   const tx = db.transaction(() => {
     const revRow = db.prepare("SELECT value FROM meta WHERE key = 'color_revision'").get() as { value: string };
     const snapshotColorRev = Number(revRow.value);
@@ -260,12 +300,25 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
     }
 
     if (payload.colorFilter && (!payload.colorFilter.wideHit || payload.grouped)) {
-      db.exec("DELETE FROM _color_hits");
-      const ins = db.prepare("INSERT OR IGNORE INTO _color_hits (blob_id) VALUES (?)");
-      for (const bid of payload.colorFilter.matchedBlobIds) {
-        ins.run(bid);
+      if (!colorHitsTableReady.has(db)) {
+        db.exec("CREATE TEMP TABLE IF NOT EXISTS _color_hits (blob_id INTEGER PRIMARY KEY)");
+        colorHitsTableReady.add(db);
       }
-      usedTempTable = true;
+      if (colorCacheKey && colorHitsCacheKey.get(db) === colorCacheKey) {
+        usedTempTable = true;
+      } else if (!payload.colorFilter.matchedBlobIds) {
+        return {
+          revisionMismatch: false,
+          colorCacheMiss: true,
+          snapshotColorRev,
+        };
+      } else {
+        colorHitsCacheKey.delete(db);
+        db.exec("DELETE FROM _color_hits");
+        populateColorHits(db, payload.colorFilter.matchedBlobIds);
+        populatedColorKey = colorCacheKey;
+        usedTempTable = true;
+      }
       whereClauses.push("a.blob_id IN (SELECT blob_id FROM _color_hits)");
     }
 
@@ -368,8 +421,25 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
     let orderBySql = `${sortColumn} ${direction}, a.rowid_pk ${direction}`;
     // SQLite advances its sorted cursor until LIMIT matching rows, including across random wrap.
     if (payload.colorFilter?.wideHit && !payload.grouped) {
-      wideHitSet = new Set(payload.colorFilter.matchedBlobIds);
-      db.function("color_hit", colorHit);
+      if (colorCacheKey && colorCacheState.wideHitCache?.key === colorCacheKey) {
+        activeWideHitSet = colorCacheState.wideHitCache.set;
+      } else if (!payload.colorFilter.matchedBlobIds) {
+        return {
+          revisionMismatch: false,
+          colorCacheMiss: true,
+          snapshotColorRev,
+        };
+      } else {
+        const set = new Set(payload.colorFilter.matchedBlobIds);
+        if (colorCacheKey) {
+          colorCacheState.wideHitCache = { key: colorCacheKey, set };
+        }
+        activeWideHitSet = set;
+      }
+      if (!registeredColorHitDbs.has(db)) {
+        db.function("color_hit", colorHit);
+        registeredColorHitDbs.add(db);
+      }
       whereClauses.push("color_hit(a.blob_id)");
     }
     if (payload.workId) {
@@ -489,10 +559,25 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
   });
 
   try {
-    return tx();
-  } finally {
-    wideHitSet = undefined;
+    const result = tx();
+    if (populatedColorKey && !result.revisionMismatch && !result.colorCacheMiss) {
+      colorHitsCacheKey.set(db, populatedColorKey);
+    }
+    return result;
+  } catch (error) {
     if (usedTempTable) {
+      colorHitsCacheKey.delete(db);
+      try {
+        db.exec("DELETE FROM _color_hits");
+      } catch {
+        // ignore cleanup errors while unwinding query failure
+      }
+    }
+    throw error;
+  } finally {
+    activeWideHitSet = undefined;
+    if (usedTempTable && !colorCacheKey) {
+      colorHitsCacheKey.delete(db);
       db.exec("DELETE FROM _color_hits");
     }
   }
@@ -519,11 +604,19 @@ export function createReadWorkerHandler(
     classifyMediaType,
   } = deps;
   const allowTestSql = Boolean(options?.allowTestSql || process.env.VAULT_ALLOW_TEST_SQL === "1");
+  const colorCacheState: HandlerColorCacheState = { wideHitCache: null };
 
   return (msg: ReadWorkerMessage): unknown => {
     const indexPath = msg.skipIndex ? undefined : configuredIndex;
     if (msg.op === "releaseQueryIndex") {
       releaseQueryIndex();
+      colorCacheState.wideHitCache = null;
+      colorHitsCacheKey.delete(db);
+      try {
+        db.exec("DELETE FROM _color_hits");
+      } catch {
+        // _color_hits may not exist yet on a fresh handle
+      }
       return { released: true };
     }
 
@@ -557,7 +650,7 @@ export function createReadWorkerHandler(
       const creatorFilter = payload.grouped || payload.workId || payload.creatorScope || payload.creatorGroup || payload.creatorIds?.length;
       const result = indexedRead(db, creatorFilter ? undefined : indexPath, (reader, indexed) => {
         if (indexed && payload.colorFilter) reader.exec("CREATE TEMP TABLE IF NOT EXISTS _color_hits (blob_id INTEGER PRIMARY KEY)");
-        return handleSearch(reader, payload);
+        return handleSearch(reader, payload, colorCacheState);
       });
       const items = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : [];
       if (items.length > 0) {
