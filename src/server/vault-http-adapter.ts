@@ -823,6 +823,7 @@ export function registerVaultHttpServer(
       : stats, null);
     return {
       engine: "vault-v1" as const,
+      capabilities: { batchUpdatePrevious: true },
       contentRevision: stats?.contentRevision ?? vault.getContentRevision(),
       itemCount,
       trashCount: access.role === "admin" ? stats?.trash : undefined,
@@ -1003,25 +1004,42 @@ export function registerVaultHttpServer(
     return vault.getFolderCovers(ids, access.rootFolderUid);
   });
 
-  app.get<{ Querystring: { limit?: string; skipFolders?: string; deferCovers?: string } }>("/api/bootstrap", async (request, reply) => {
+  app.get<{ Querystring: Record<string, string | undefined> }>("/api/bootstrap", async (request, reply) => {
     const access = await resolveAccess(request);
     if (!access) return reply.code(401).send({ error: "需要登录" });
     if (access.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
     const vault = await requireRunningVault(reply);
     if (!vault) return;
     const rawLimit = Number(request.query.limit);
-    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(60, Math.max(12, Math.trunc(rawLimit))) : 60;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(120, Math.max(12, Math.trunc(rawLimit))) : 60;
     const skipFolders = request.query.skipFolders === "1";
     const deferCovers = request.query.deferCovers !== "0" && request.query.deferCovers !== "false";
+
+    let bootstrapQuery: VaultSearchQuery;
+    try {
+      const built = buildVaultSearchQueryFromRequest(
+        { ...request.query, limit: String(limit) },
+        access,
+        { allowTrash: false, maxLimit: 120 },
+      );
+      bootstrapQuery = built.searchQuery;
+    } catch {
+      bootstrapQuery = {
+        ...scopedQuery(access.targetKind, access.rootFolderUid),
+        limit,
+      };
+    }
 
     const [health, library, page] = await Promise.all([
       // The initial gallery must not wait for whole-library counts on spinning disks.
       buildHealthPayload(access),
       buildLibraryPayload(vault, access, skipFolders, deferCovers),
-      vault.searchAssets({
-        ...scopedQuery(access.targetKind, access.rootFolderUid),
-        limit,
-      }),
+      vault.searchAssets(bootstrapQuery).catch(() =>
+        vault.searchAssets({
+          ...scopedQuery(access.targetKind, access.rootFolderUid),
+          limit,
+        }),
+      ),
     ]);
 
     return {
@@ -1093,15 +1111,11 @@ export function registerVaultHttpServer(
     };
   }
 
-  // ---- Items Query, Shapes, Suggestions & Detail ----
-  app.get<{ Querystring: Record<string, string | undefined> }>("/api/items", async (request, reply) => {
-    const access = await resolveAccess(request);
-    if (!access) return reply.code(401).send({ error: "需要登录" });
-    if (access.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
-    const vault = await requireRunningVault(reply);
-    if (!vault) return;
-
-    const q = request.query;
+  function buildVaultSearchQueryFromRequest(
+    q: Record<string, string | undefined>,
+    access: VaultAccessContext,
+    options: { allowTrash: boolean; maxLimit: number },
+  ): { searchQuery: VaultSearchQuery; sort: VaultSearchQuery["sort"] } {
     const rawQuery = (q.query ?? q.q ?? "").trim();
     const terms: string[] = [];
     const excludedTerms: string[] = [];
@@ -1135,9 +1149,9 @@ export function registerVaultHttpServer(
       }
     }
 
-    const wantDeleted = q.trash === "1" || q.trash === "true" || q.deleted === "1" || q.deleted === "true";
+    const wantDeleted = options.allowTrash && (q.trash === "1" || q.trash === "true" || q.deleted === "1" || q.deleted === "true");
     if (wantDeleted && access.role !== "admin") {
-      return reply.code(403).send({ error: "仅管理员可访问回收站" });
+      throw Object.assign(new Error("仅管理员可访问回收站"), { statusCode: 403 });
     }
 
     const grayscaleOnly = q.grayscale === "1" || q.grayscale === "true" || q.color === "gray";
@@ -1161,9 +1175,11 @@ export function registerVaultHttpServer(
 
     const width = Number(q.shapeWidth);
     const height = Number(q.shapeHeight);
+    const parsedLimit = q.limit ? Number(q.limit) : 60;
+    const limit = Number.isFinite(parsedLimit) ? Math.min(options.maxLimit, Math.max(1, Math.trunc(parsedLimit))) : 60;
     const searchQuery: VaultSearchQuery = {
       ...creatorQuery(q, access.role === "admin"),
-      shapes: typeof q.shape === "string" ? q.shape.split(",") : undefined,
+      shapes: typeof q.shape === "string" && q.shape ? q.shape.split(",") : undefined,
       customRatio: [width, height].every((n) => Number.isInteger(n) && n > 0 && n <= 100000)
         ? [width, height]
         : undefined,
@@ -1184,12 +1200,31 @@ export function registerVaultHttpServer(
       sortOrder,
       randomSeed: rawSeed ? Number(rawSeed) : undefined,
       cursor: q.cursor || null,
-      limit: q.limit ? Math.min(200, Math.max(1, Number(q.limit))) : 60,
+      limit,
       color:
         rgb || grayscaleOnly
           ? { targetRgb: rgb, accuracy: q.colorAccuracy ? Number(q.colorAccuracy) : undefined, grayscaleOnly }
           : undefined,
     };
+    return { searchQuery, sort };
+  }
+
+  // ---- Items Query, Shapes, Suggestions & Detail ----
+  app.get<{ Querystring: Record<string, string | undefined> }>("/api/items", async (request, reply) => {
+    const access = await resolveAccess(request);
+    if (!access) return reply.code(401).send({ error: "需要登录" });
+    if (access.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
+    const vault = await requireRunningVault(reply);
+    if (!vault) return;
+
+    let built: { searchQuery: VaultSearchQuery; sort: VaultSearchQuery["sort"] };
+    try {
+      built = buildVaultSearchQueryFromRequest(request.query, access, { allowTrash: true, maxLimit: 200 });
+    } catch (error) {
+      const status = Number((error as { statusCode?: number }).statusCode ?? 400);
+      return reply.code(status).send({ error: error instanceof Error ? error.message : "筛选条件无效" });
+    }
+    const { searchQuery, sort } = built;
 
     const contentRevision = vault.getContentRevision();
     const mediaAccess = mediaAccessFor(access);
@@ -1492,6 +1527,12 @@ export function registerVaultHttpServer(
       sourceUrl?: string;
       provenance?: unknown;
       strategy?: "fill" | "overwrite";
+      includePrevious?: boolean;
+      expectedRating?: number;
+      expectedTags?: string[];
+      expectedHasTags?: string[];
+      expectedMissingTags?: string[];
+      updates?: unknown;
     };
   }>("/api/admin/items/batch-update", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
@@ -1499,6 +1540,68 @@ export function registerVaultHttpServer(
     if (!vault) return;
     if (!validEdit({ sourceUrl: request.body?.sourceUrl, provenance: request.body?.provenance, strategy: request.body?.strategy }))
       return reply.code(400).send({ error: "来源或授权信息无效" });
+
+    const isRatingInt = (v: unknown): v is number =>
+      typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 5;
+    const isStringArray = (v: unknown): v is string[] =>
+      Array.isArray(v) && v.every((entry) => typeof entry === "string");
+
+    const rawExpectedRating = request.body?.expectedRating;
+    if (rawExpectedRating !== undefined && !isRatingInt(rawExpectedRating)) {
+      return reply.code(400).send({ error: "预期星级必须是 0 到 5 的整数" });
+    }
+    for (const field of ["expectedTags", "expectedHasTags", "expectedMissingTags"] as const) {
+      const value = request.body?.[field];
+      if (value !== undefined && !isStringArray(value)) {
+        return reply.code(400).send({ error: "预期标签格式无效" });
+      }
+    }
+
+    let parsedUpdates: Array<{
+      id: string;
+      rating?: number;
+      setTags?: string[];
+      addTags?: string[];
+      removeTags?: string[];
+      expectedRating?: number;
+      expectedTags?: string[];
+    }> | undefined;
+    if (request.body?.updates !== undefined) {
+      if (!Array.isArray(request.body.updates) || request.body.updates.length === 0) {
+        return reply.code(400).send({ error: "批量更新条目无效" });
+      }
+      parsedUpdates = [];
+      for (const rawEntry of request.body.updates) {
+        if (!rawEntry || typeof rawEntry !== "object") {
+          return reply.code(400).send({ error: "批量更新条目格式无效" });
+        }
+        const entry = rawEntry as Record<string, unknown>;
+        if (typeof entry.id !== "string" || !entry.id) {
+          return reply.code(400).send({ error: "批量更新素材 ID 无效" });
+        }
+        if (entry.rating !== undefined && !isRatingInt(entry.rating)) {
+          return reply.code(400).send({ error: "星级必须是 0 到 5 的整数" });
+        }
+        if (entry.expectedRating !== undefined && !isRatingInt(entry.expectedRating)) {
+          return reply.code(400).send({ error: "预期星级必须是 0 到 5 的整数" });
+        }
+        for (const tagField of ["setTags", "addTags", "removeTags", "expectedTags"] as const) {
+          if (entry[tagField] !== undefined && !isStringArray(entry[tagField])) {
+            return reply.code(400).send({ error: "标签格式无效" });
+          }
+        }
+        parsedUpdates.push({
+          id: entry.id,
+          rating: entry.rating as number | undefined,
+          setTags: entry.setTags as string[] | undefined,
+          addTags: entry.addTags as string[] | undefined,
+          removeTags: entry.removeTags as string[] | undefined,
+          expectedRating: entry.expectedRating as number | undefined,
+          expectedTags: entry.expectedTags as string[] | undefined,
+        });
+      }
+    }
+
     const ids = Array.isArray(request.body?.itemIds) ? request.body.itemIds : [];
 
     const { sourceUrl, provenance, strategy } = request.body;
@@ -1515,6 +1618,12 @@ export function registerVaultHttpServer(
       annotation: request.body?.annotation,
       annotationMode: request.body?.annotationMode,
       sourceEdit,
+      includePrevious: request.body?.includePrevious,
+      expectedRating: rawExpectedRating,
+      expectedTags: request.body?.expectedTags,
+      expectedHasTags: request.body?.expectedHasTags,
+      expectedMissingTags: request.body?.expectedMissingTags,
+      updates: parsedUpdates,
     });
     const updatedItems = result.items.map(({ provenance_json, ...item }) => ({
       ...item,

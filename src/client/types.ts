@@ -202,6 +202,7 @@ export interface AuthSessionSummary {
 
 export interface LibraryResponse {
   tagCount?: number;
+  capabilities?: { batchUpdatePrevious?: boolean };
   engine: LibraryEngineKind;
   contentRevision: string;
   itemCount?: number;
@@ -409,6 +410,14 @@ export interface TagsOverviewResponse {
   totalUntaggedItems: number;
 }
 
+export interface BatchMetadataUpdatePrevious {
+  rating: number;
+  star: boolean;
+  tags: string[];
+  annotation?: string;
+  sourceUrl?: string;
+}
+
 export interface BatchMetadataUpdateItem {
   id: string;
   tags: string[];
@@ -419,6 +428,7 @@ export interface BatchMetadataUpdateItem {
   rating: number;
   star: boolean;
   modificationTime: number;
+  previous?: BatchMetadataUpdatePrevious;
 }
 
 export interface BatchMetadataUpdateResponse {

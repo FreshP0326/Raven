@@ -803,6 +803,8 @@ async function libraryPayload(access: AccessContext, initial = false, waitForFre
   return {
     payload: {
       engine: "eagle" as const,
+      capabilities: { batchUpdatePrevious: true },
+      tagCount: access.kind === "admin" ? db.countTags(root?.id) : undefined,
       name: root?.name ?? (libraryPath ? libraryPath.replace(/[\\/]$/, "").split(/[\\/]/).at(-1)?.replace(/\.library$/i, "") ?? activeLibraryProfile.name : activeLibraryProfile.name),
       profileId: config.activeLibraryProfileId,
       contentRevision: db.getContentRevision(),
@@ -855,26 +857,83 @@ app.get("/api/library", async (request, reply) => {
   return library.payload;
 });
 
-app.get<{ Querystring: { limit?: string; tier?: string; skipFolders?: string } }>("/api/bootstrap", async (request, reply) => {
+app.get<{ Querystring: Record<string, string | undefined> }>("/api/bootstrap", async (request, reply) => {
   const access = accessContext(request);
   if (!access) return reply.code(401).send({ error: "需要登录" });
   if (access.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
-  const tier = parseMediaTier(request.query.tier);
-  const rawLimit = Number(request.query.limit);
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(60, Math.max(12, Math.trunc(rawLimit))) : 60;
-  const skipFolders = request.query.skipFolders === "1";
+  const q = request.query;
+  const tier = parseMediaTier(q.tier);
+  const rawLimit = Number(q.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(120, Math.max(12, Math.trunc(rawLimit))) : 60;
+  const skipFolders = q.skipFolders === "1";
   const library = await libraryPayload(access, true);
   if (!library) return reply.code(503).send({ error: "共享文件夹不存在" });
   if (access.rootFolderId) await indexer.ensureFolderScopeReady();
   const mediaAccess = library.payload.mediaAccess;
-  const page = db.queryItems({
+  const defaultQuery = {
     limit,
-    sort: "newest",
+    sort: "newest" as const,
     imagesOnly: !sharedItemId(access),
     sharedItemId: sharedItemId(access),
     folder: sharedItemId(access) ? undefined : access.rootFolderId ?? undefined,
     includeSubfolders: Boolean(access.rootFolderId),
-  });
+  };
+  let page: ReturnType<typeof db.queryItems>;
+  try {
+    const query = q.query ?? q.q ?? "";
+    const search = parseSearchQuery(query);
+    if (searchUsesMetadataBackfill(search) && indexer.getStatus().metadata.state !== "ready") {
+      throw new Error("METADATA_INDEXING");
+    }
+    let folder = q.folder || undefined;
+    let includeSubfolders = q.includeSubfolders === "true" || q.includeSubfolders === "1";
+    if (sharedItemId(access)) {
+      folder = undefined;
+      includeSubfolders = false;
+    } else if (access.rootFolderId) {
+      if (folder && !db.isFolderWithin(access.rootFolderId, folder)) {
+        folder = access.rootFolderId;
+        includeSubfolders = true;
+      } else if (!folder) {
+        folder = access.rootFolderId;
+        includeSubfolders = true;
+      }
+    }
+    const sortValue = q.sort;
+    const sort = sortValue === "oldest" || sortValue === "btime" || sortValue === "name" || sortValue === "size" || sortValue === "rating" || sortValue === "ext" || sortValue === "random"
+      ? sortValue
+      : "newest";
+    const order = q.order === "asc" || q.order === "desc" ? q.order : undefined;
+    const requestedRandomSeed = Number(q.randomSeed);
+    const noteRoot = indexer.getLibraryPath();
+    if (noteRoot && search.textTerms.length) await db.indexNotes(async id => (await readNote(await eagleNotePath(noteRoot, id))).text);
+    if (sort === "random") await indexer.ensureRandomKeysReady();
+    if (folder && includeSubfolders) await indexer.ensureFolderScopeReady();
+    if (folder) {
+      const scope = db.getFolderScope(folder, includeSubfolders);
+      if (scope.length <= 24) await Promise.all(scope.map((folderId) => indexer.ensureFolderIndexed(folderId)));
+    }
+    page = db.queryItems({
+      sharedItemId: sharedItemId(access),
+      limit,
+      query,
+      search,
+      folder,
+      includeSubfolders,
+      sort,
+      order,
+      imagesOnly: !sharedItemId(access) && q.type !== "all" && !search.requiresAllMedia,
+      randomSeed: Number.isFinite(requestedRandomSeed) ? requestedRandomSeed : undefined,
+      shapes: parseShapeFilters(q.shape),
+      customShapeWidth: parseShapeDimension(q.shapeWidth),
+      customShapeHeight: parseShapeDimension(q.shapeHeight),
+      color: parseHexColor(q.color),
+      colorAccuracy: parseColorAccuracy(q.colorAccuracy),
+      grayscale: q.color === "gray",
+    });
+  } catch {
+    page = db.queryItems(defaultQuery);
+  }
   scheduleThumbnailWarm(page.items.slice(0, tier === "compact" ? 12 : 16).map((item) => item.id), tier);
   reply.header("Cache-Control", "private, no-store");
   reply.header("Vary", "Cookie, Accept-Encoding");
