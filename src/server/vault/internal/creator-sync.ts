@@ -427,53 +427,7 @@ export function checkpointSync(db:Database.Database, plan:SyncPlan, done:boolean
   db.prepare("DELETE FROM creator_sync_jobs WHERE creator_id=?").run(plan.creatorId);
 }
 
-export function findKnownSyncItems(
-  db: Database.Database,
-  creatorId: string,
-  keys: readonly string[],
-  md5s: readonly string[],
-  full = false,
-): { knownKeys: Set<string>; knownMd5s: Set<string> } {
-  const knownKeys = new Set<string>();
-  const knownMd5s = new Set<string>();
-  const CHUNK = 400;
-
-  const uniqueKeys = [...new Set(keys.filter(Boolean))];
-  for (let i = 0; i < uniqueKeys.length; i += CHUNK) {
-    const slice = uniqueKeys.slice(i, i + CHUNK);
-    const placeholders = slice.map(() => "?").join(",");
-    const keySql = full
-      ? `SELECT s.source_key FROM creator_sync_items s
-         JOIN assets a ON a.rowid_pk=s.asset_id
-         WHERE s.asset_id IS NOT NULL AND a.is_deleted=0 AND s.source_key IN (${placeholders})`
-      : `SELECT source_key FROM creator_sync_items WHERE source_key IN (${placeholders})`;
-    for (const row of db.prepare(keySql).pluck().all(...slice)) {
-      knownKeys.add(String(row));
-    }
-  }
-
-  const uniqueMd5s = [...new Set(md5s.filter(Boolean))];
-  for (let i = 0; i < uniqueMd5s.length; i += CHUNK) {
-    const slice = uniqueMd5s.slice(i, i + CHUNK);
-    const placeholders = slice.map(() => "?").join(",");
-    const md5Sql = full
-      ? `SELECT s.md5 FROM creator_sync_items s
-         JOIN assets a ON a.rowid_pk=s.asset_id
-         WHERE s.asset_id IS NOT NULL AND a.is_deleted=0 AND s.md5 IN (${placeholders})`
-      : `SELECT md5 FROM creator_sync_items WHERE md5 IN (${placeholders})`;
-    for (const row of db.prepare(md5Sql).pluck().all(...slice)) {
-      knownMd5s.add(String(row));
-    }
-    for (const row of db.prepare(`SELECT s.md5 FROM creator_image_signatures s
-      JOIN assets a ON a.rowid_pk=s.asset_id AND a.blob_id=s.blob_id
-      JOIN asset_creators ac ON ac.asset_id=s.asset_id
-      WHERE ac.creator_id=? AND a.is_deleted=0 AND s.md5 IN (${placeholders})`).pluck().all(creatorId, ...slice)) {
-      knownMd5s.add(String(row));
-    }
-  }
-
-  return { knownKeys, knownMd5s };
-}
+export { findKnownSyncItems } from "./creator-worker-reads.js";
 
 export interface ZeroUpdateSyncItem {
   taskId: number;

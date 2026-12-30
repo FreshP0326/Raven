@@ -1088,12 +1088,13 @@ describe("creator sync performance & durability", () => {
           direct.close();
         }
 
-        const summary0 = await vault.listCreatorsSummary();
+        const [summary0, dir0] = await Promise.all([
+          vault.listCreatorsSummary(),
+          vault.listCreators(),
+        ]);
         expect(summary0.countsReady).toBe(false);
         expect(summary0.partial).toBe(true);
         expect(summary0.creators.some((c) => c.id === creatorId)).toBe(true);
-
-        const dir0 = await vault.listCreators();
         expect(dir0.countsReady).toBe(false);
         expect(dir0.partial).toBe(false);
         expect(dir0.creators.some((c) => c.id === creatorId)).toBe(true);

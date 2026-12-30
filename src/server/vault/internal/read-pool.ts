@@ -918,14 +918,6 @@ export class VaultReadPool {
     return this.dispatch<ReturnType<typeof readCreatorAvatarBlobBytesFromDb>>("readCreatorAvatarBlobBytes", { hash }, 15_000);
   }
 
-  async getFolderTree(mode: "full" | "structure" = "full"): Promise<Array<Record<string, unknown>>> {
-    return this.dispatch("getFolderTree", mode, this.opts?.defaultTimeoutMs ?? 60_000);
-  }
-
-  getFolderCovers(ids: string[], root: string | null): Promise<Array<{ uid: string; cover: string | null }>> {
-    return this.dispatch("getFolderCovers", { ids, root });
-  }
-
   resolveMediaAccess(req: Parameters<typeof resolveMediaAccess>[1]): Promise<ReturnType<typeof resolveMediaAccess>> {
     return this.dispatch("resolveMediaAccess", req);
   }

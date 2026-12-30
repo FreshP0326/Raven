@@ -6,7 +6,7 @@ import { appendFile } from "node:fs/promises";
 import { constants as zlibConstants } from "node:zlib";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { activeLibraryProfile, config, enforceSecureConfig, libraryProfiles, validateConfig } from "./config.js";
-import type { StoredShare, ItemQuery, ShapeCounts, ShapeFilterKey } from "./db.js";
+import type { StoredShare, ShapeFilterKey } from "./db.js";
 import type { AccessFallbackEnv } from "./access-settings.js";
 import type { AccessFolderOption } from "./access-routes.js";
 import type { SessionRole } from "./lib/auth.js";
@@ -272,7 +272,7 @@ const [
   { registerSimilarityRoutes },
   { registerOnlineGalleryRoutes },
   { readSimilarityThumbnailBuffer, SimilarityCleanupService },
-  { getAutostartStatus, isLocalAutostartRequest, resolveProjectRoot, setAutostartEnabled },
+  { registerAutostartRoutes },
   { registerVaultRoutes },
   { PhashPrecomputeService },
 ] = await Promise.all([

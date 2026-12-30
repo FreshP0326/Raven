@@ -3,8 +3,7 @@ import Database from "better-sqlite3";
 // Workers run directly from TypeScript in tests and compiled JavaScript in production.
 const suffix = import.meta.url.endsWith(".ts") ? "ts" : "js";
 const [
-  { findKnownSyncItems },
-  { taskActivity },
+  { findKnownSyncItems, taskActivity },
   { indexedRead, refreshIndex, releaseQueryIndex, folderSql },
   { listCreators, listCreatorsSummary, creatorSortStats, computeCreatorUsage, creatorPreviews, creatorDetail, readCreatorAvatarBlobBytesFromDb, resolveCreatorAvatarFromDb },
   { parseSocialAvatarUrl },
@@ -13,8 +12,7 @@ const [
   { classifyMediaType },
   { createReadWorkerHandler },
 ]: [
-  typeof import("./creator-sync.js"),
-  typeof import("./creator-tasks.js"),
+  typeof import("./creator-worker-reads.js"),
   typeof import("./query-index.js"),
   typeof import("./creators.js"),
   typeof import("../../avatar-sites.js"),
@@ -23,8 +21,7 @@ const [
   typeof import("../../media-types.js"),
   typeof import("./read-worker-handler.js"),
 ] = await Promise.all([
-  import(`./creator-sync.${suffix}`),
-  import(`./creator-tasks.${suffix}`),
+  import(`./creator-worker-reads.${suffix}`),
   import(`./query-index.${suffix}`),
   import(`./creators.${suffix}`),
   import(`../../avatar-sites.${suffix}`),

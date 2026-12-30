@@ -400,6 +400,9 @@ export default function App() {
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const loadedLibrarySyncAt = useRef<number | null | undefined>(undefined);
   const skipNextInitialLoad = useRef(false);
+  const libraryTreeLoaded = useRef(false);
+  const libraryTreeRequested = useRef(false);
+  const itemsEditRevRef = useRef(0);
   const [treeState, setTreeState] = useState<"idle" | "loading" | "waiting" | "retry" | "failed" | "ready">("idle");
   const [shareDialog, setShareDialog] = useState<{ target: ShareTarget; quick: boolean } | null>(null);
   const [shareFilter, setShareFilter] = useState<ShareTarget>();

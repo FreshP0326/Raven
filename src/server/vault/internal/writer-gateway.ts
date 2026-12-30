@@ -160,10 +160,6 @@ export class VaultWriterGateway {
     return this.writeSeq;
   }
 
-  isCreatorUsageReady(): boolean {
-    return this.db?.prepare<[], string>("SELECT value FROM meta WHERE key = 'creator_usage_ready'").pluck().get() === "1";
-  }
-
   getTagCount(): number | undefined {
     return this.db?.prepare<[], number>("SELECT tag_count FROM library_stats WHERE id=1 AND tags_ready=1").pluck().get();
   }

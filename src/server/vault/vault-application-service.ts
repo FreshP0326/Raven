@@ -1103,94 +1103,11 @@ export class VaultApplicationService {
     return detail;
   }
 
-  private scheduleCreatorUsageBackfill(): void {
-    if (
-      this.lifecycleState !== "RUNNING" ||
-      !this.writer ||
-      !this.readPool ||
-      this.writer.isCreatorUsageReady() ||
-      this.creatorUsageBackfillPromise
-    ) {
-      return;
-    }
-    const pool = this.readPool;
-    const writer = this.writer;
-    const promise = (async () => {
-      const limit = VaultWriterGateway.MAX_ITEMS_PER_TX;
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (this.lifecycleState !== "RUNNING" || writer !== this.writer || pool !== this.readPool) return;
-        if (writer.isCreatorUsageReady()) return;
-        const revBefore = writer.getCommittedContentRev();
-        const rows = await pool.computeCreatorUsage(180_000);
-        if (this.lifecycleState !== "RUNNING" || writer !== this.writer || pool !== this.readPool) return;
-        let completed = true;
-        for (let offset = 0; offset === 0 || offset < rows.length; offset += limit) {
-          if (this.lifecycleState !== "RUNNING" || writer !== this.writer) return;
-          const batch = rows.slice(offset, offset + limit);
-          const isLast = offset + limit >= rows.length;
-          const applied = await writer.execute(
-            (db) => {
-              if (writer.getCommittedContentRev() !== revBefore) return false;
-              const upsert = db.prepare("INSERT OR REPLACE INTO creator_usage(creator_id, n, updated) VALUES (?, ?, ?)");
-              for (const row of batch) upsert.run(row.id, row.count, row.updated);
-              if (isLast) {
-                db.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('creator_usage_ready', '1')").run();
-              }
-              return true;
-            },
-            { priority: "P2", estimatedItems: batch.length, label: "seed-creator-usage" },
-          );
-          if (!applied) {
-            completed = false;
-            break;
-          }
-          if (!isLast) await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-        if (completed) {
-          this.invalidateCreatorsCache();
-          return;
-        }
-        if (attempt < 2) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 500));
-        }
-      }
-    })()
-      .catch((error) => {
-        console.warn("Creator statistics backfill deferred", error);
-      })
-      .finally(() => {
-        if (this.creatorUsageBackfillPromise === promise) this.creatorUsageBackfillPromise = null;
-      });
-    this.creatorUsageBackfillPromise = promise;
-  }
-
   async creatorPreviews(creatorIds: readonly string[]): Promise<Record<string, CreatorPreview[]>> {
     this.assertRunning();
     const unique = [...new Set(creatorIds.filter((id): id is string => typeof id === "string" && id.length > 0))].slice(0, 100);
     if (!unique.length) return {};
     return this.readPool!.creatorPreviews(unique);
-  }
-
-  async creatorSortStats() {
-    this.assertRunning();
-    return this.readPool!.creatorSortStats();
-  }
-
-  async listCreatorsSummary(): Promise<ReturnType<typeof listCreatorsSummaryFromDb>> {
-    this.assertRunning();
-    const key = `${this.contentRevision}:${this.creatorsCacheVersion}`;
-    if (this.creatorsCache?.key === key) return this.creatorsCache.data;
-    if (this.creatorsSummaryCache?.key === key) return this.creatorsSummaryCache.data;
-    const pool = this.readPool!;
-    const data = await pool.listCreatorsSummary();
-    if (pool !== this.readPool) return data;
-    if (!data.countsReady) {
-      this.scheduleCreatorUsageBackfill();
-    }
-    if (`${this.contentRevision}:${this.creatorsCacheVersion}` === key) {
-      this.creatorsSummaryCache = { key, data };
-    }
-    return data;
   }
 
   private scheduleCreatorUsageBackfill(): void {

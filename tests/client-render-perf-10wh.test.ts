@@ -556,17 +556,14 @@ describe("memoized folder options and virtualized lists", () => {
       act(() => {
         host.querySelector<HTMLButtonElement>(".online-gallery-tile-open")!.click();
       });
-      act(() => {
-        host.querySelector<HTMLButtonElement>(".online-import-button")!.click();
-      });
-      const select = host.querySelector<HTMLSelectElement>(".online-target-dialog select")!;
+      const select = host.querySelector<HTMLSelectElement>(".online-single select")!;
       expect(select.querySelectorAll("option")).toHaveLength(3_043);
       act(() => {
         select.value = "f-10-b";
         select.dispatchEvent(new Event("change", { bubbles: true }));
       });
       expect(select.value).toBe("f-10-b");
-      const creatorCheckbox = host.querySelector<HTMLInputElement>('.online-target-dialog input[type="checkbox"]')!;
+      const creatorCheckbox = host.querySelector<HTMLInputElement>('.online-gallery-detail input[type="checkbox"]')!;
       act(() => {
         creatorCheckbox.click();
       });

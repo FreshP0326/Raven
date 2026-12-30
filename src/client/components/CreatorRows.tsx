@@ -16,6 +16,8 @@ import {
   Link,
   Pause,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Sparkles,
@@ -229,7 +231,7 @@ export function CreatorRows({
       >
         设置所属分组…
       </Row>
-      <Row icon={pinned ? I.PinOff : I.Pin} run={() => change({
+      <Row icon={pinned ? PinOff : Pin} run={() => change({
         pins: pinned ? order.pins.filter(pin => pin !== id) : [...order.pins, id],
       })}>
         {pinned ? "取消置顶" : "置顶"}
