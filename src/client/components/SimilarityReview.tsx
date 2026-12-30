@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeNonZeroRect } from "../virtual-rect";
 import { Check, TriangleAlert, X } from "lucide-react";
 import type { SimilarityItem, SimilarityScanResult } from "../../server/similarity-cleanup";
 import { api } from "../api";
@@ -6,6 +8,9 @@ import { mediaUrl } from "../media";
 import { formatBytes } from "../format";
 import type { ItemDetails, MediaAccess } from "../types";
 import "./similarity-review.css";
+
+const observeVerticalNavRect = observeNonZeroRect<HTMLElement, Element>({ width: 260, height: 640 });
+const observeHorizontalNavRect = observeNonZeroRect<HTMLElement, Element>({ width: 640, height: 60 });
 
 interface Props {
   result: SimilarityScanResult;
@@ -93,6 +98,59 @@ export function SimilarityReview({ result, mediaAccess, onClose, onMerged }: Pro
       score: items.reduce((min, item) => Math.min(min, item.score), 100).toFixed(1) }];
   }), [choices, result, threshold]);
   const current = groups.find(group => group.id === focus) ?? groups[0];
+  const hasCurrent = Boolean(current);
+  const currentIndex = current ? groups.indexOf(current) : -1;
+  const navRef = useRef<HTMLElement>(null);
+  const [isHorizontalNav, setIsHorizontalNav] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 860px)").matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(max-width: 860px)");
+    const onChange = (event: MediaQueryListEvent) => setIsHorizontalNav(event.matches);
+    setIsHorizontalNav(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  const navVirtualizer = useVirtualizer({
+    enabled: hasCurrent,
+    count: groups.length,
+    getScrollElement: () => navRef.current,
+    observeElementRect: isHorizontalNav ? observeHorizontalNavRect : observeVerticalNavRect,
+    getItemKey: (index) => groups[index]?.id ?? index,
+    horizontal: isHorizontalNav,
+    estimateSize: () => (isHorizontalNav ? 176 : 82),
+    measureElement: (el) => {
+      const rect = el.getBoundingClientRect();
+      const size = isHorizontalNav ? rect.width : rect.height;
+      return size > 0 ? size : isHorizontalNav ? 176 : 82;
+    },
+    overscan: 5,
+    initialRect: isHorizontalNav ? { width: 640, height: 60 } : { width: 260, height: 640 },
+  });
+  const navVirtualizerRef = useRef(navVirtualizer);
+  navVirtualizerRef.current = navVirtualizer;
+  useLayoutEffect(() => {
+    if (hasCurrent) navVirtualizerRef.current.measure();
+  }, [hasCurrent, isHorizontalNav]);
+  useEffect(() => {
+    const el = navRef.current;
+    if (!el || !groups.length) return;
+    const total = navVirtualizerRef.current.getTotalSize();
+    if (isHorizontalNav ? el.scrollLeft > total : el.scrollTop > total) {
+      if (isHorizontalNav) el.scrollLeft = 0;
+      else el.scrollTop = 0;
+      navVirtualizerRef.current.scrollToOffset(0);
+    } else if (currentIndex >= 0) {
+      try {
+        navVirtualizerRef.current.scrollToIndex(currentIndex, { align: "auto" });
+      } catch {
+        // Ignore layout scroll failures in non-visual environments.
+      }
+    }
+  }, [currentIndex, groups.length, isHorizontalNav]);
   const selected = groups.filter(group => !group.skipped);
   const total = selected.reduce((n, group) => n + group.items.length, 0);
   const count = selected.reduce((n, group) => n + group.copies.length, 0);
@@ -151,20 +209,58 @@ export function SimilarityReview({ result, mediaAccess, onClose, onMerged }: Pro
       <button aria-label="关闭" onClick={onClose}><X size={16}/></button>
     </header>
     {current ? <div className="sr-layout">
-      <nav aria-label="相似组">
+      <nav ref={navRef} aria-label="相似组">
         <div className="sr-select"><button onClick={() => {
           const skipped = selected.length > 0;
           setChoices(old => ({ ...old, ...Object.fromEntries(groups.map(g => [g.id, { ...g.choice, skipped: skipped || g.rated.length > 1 }])) }));
         }}>{selected.length ? "全不选" : "选择无冲突组"}</button></div>
-        {groups.map(g => <div key={g.id} className={`sr-entry ${current === g ? "active" : ""} ${g.skipped ? "skip" : ""}`}>
-          <input type="checkbox" aria-label={`合并第 ${g.number} 组`} checked={!g.skipped} disabled={!g.copies.length}
-            onChange={() => update(g.id, { skipped: !g.skipped })}/>
-          <button onClick={() => switchGroup(g.id)}>
-            <img loading="lazy" src={mediaUrl(g.keep.id, g.keep.modificationTime, "thumbnail", mediaAccess)} alt=""/>
-            <span>第 {g.number} 组<small>{g.items.length} 张 · {g.score}%{g.skipped && " · 已跳过"}</small></span>
-            {!!g.rated.length && <span className="sr-gold">★{g.rated.length > 1 && " 多项"}</span>}
-          </button>
-        </div>)}
+        <div
+          className="sr-nav-list"
+          style={
+            isHorizontalNav
+              ? { position: "relative", width: navVirtualizer.getTotalSize(), height: 60, flex: "none" }
+              : { position: "relative", height: navVirtualizer.getTotalSize(), width: "100%", flex: "none" }
+          }
+        >
+          {navVirtualizer.getVirtualItems().map((vRow) => {
+            const g = groups[vRow.index];
+            if (!g) return null;
+            return (
+              <div
+                key={vRow.key}
+                data-index={vRow.index}
+                ref={navVirtualizer.measureElement}
+                className={`sr-entry ${current === g ? "active" : ""} ${g.skipped ? "skip" : ""}`}
+                style={
+                  isHorizontalNav
+                    ? {
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: 176,
+                        height: "100%",
+                        transform: `translateX(${vRow.start}px)`,
+                      }
+                    : {
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        transform: `translateY(${vRow.start}px)`,
+                      }
+                }
+              >
+                <input type="checkbox" aria-label={`合并第 ${g.number} 组`} checked={!g.skipped} disabled={!g.copies.length}
+                  onChange={() => update(g.id, { skipped: !g.skipped })}/>
+                <button onClick={() => switchGroup(g.id)}>
+                  <img loading="lazy" src={mediaUrl(g.keep.id, g.keep.modificationTime, "thumbnail", mediaAccess)} alt=""/>
+                  <span>第 {g.number} 组<small>{g.items.length} 张 · {g.score}%{g.skipped && " · 已跳过"}</small></span>
+                  {!!g.rated.length && <span className="sr-gold">★{g.rated.length > 1 && " 多项"}</span>}
+                </button>
+              </div>
+            );
+          })}
+        </div>
       </nav>
       <div className="sr-center">
         <div className="sr-head">

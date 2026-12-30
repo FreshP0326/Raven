@@ -1,7 +1,9 @@
 import { SyncProgressCard } from "./SyncProgressCard";
 import type { MediaAccess } from "../types";
 import { sites } from "../../server/subscription";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeNonZeroRect } from "../virtual-rect";
 import { CreatorAvatar } from "./CreatorAvatar";
 import { ChevronDown, ChevronRight, RefreshCw, Search } from "lucide-react";
 import type { CreatorTaskList, TaskState } from "../../server/vault/index";
@@ -123,6 +125,12 @@ function SourceHold({task,busy,run}:Actions & {task:Task}) {
   </div>;
 }
 
+const observeBatchPanelRect = observeNonZeroRect<HTMLDivElement, Element>({ width: 640, height: 480 });
+
+type BatchPanelRow =
+  | { kind: "task"; key: string; task: Task; matched: boolean }
+  | { kind: "success-toggle"; key: string };
+
 function SyncBatch({batch, items, query, renderTask, busy, run, showConversions}: Actions & {
   batch: string;
   items: Task[];
@@ -132,9 +140,9 @@ function SyncBatch({batch, items, query, renderTask, busy, run, showConversions}
 }) {
   const [open,setOpen] = useState(!!query || showConversions);
   const [successOpen,setSuccessOpen] = useState<boolean>();
-  const done = items.filter(t=>t.state==="completed");
-  const failed = items.filter(t=>t.state==="failed");
-  const rest = items.filter(t=>t.state!=="completed" && t.state!=="failed");
+  const done = useMemo(() => items.filter(t=>t.state==="completed"), [items]);
+  const failed = useMemo(() => items.filter(t=>t.state==="failed"), [items]);
+  const rest = useMemo(() => items.filter(t=>t.state!=="completed" && t.state!=="failed"), [items]);
   const current = rest.find(t=>t.state==="running");
   const active = !!current || rest.some(t=>t.state==="queued");
   const remaining = rest.filter(t=>t.state!=="cancelled").length;
@@ -168,10 +176,54 @@ function SyncBatch({batch, items, query, renderTask, busy, run, showConversions}
     done.length===total ? done.slice(0,3).map(t=>t.title).join("、")+(total>3?" 等":"") : done.length && done.length+" 成功",
     failed.length && failed.length+" 失败", waiting && waiting+" 待同步", remaining>waiting && (remaining-waiting)+" 暂停", cancelled && cancelled+" 取消", "新增 "+added+" 张"
   ];
-  const hit = (t:Task)=>!!query && t.title.toLowerCase().includes(query);
-  const successes = successOpen ?? (showConversions || done.some(hit));
-  const rows = (list:Task[])=>(query ? list.sort((a,b)=>Number(hit(b))-Number(hit(a))) : list).map(t=>
-    <div key={t.id} className="sync-batch-item" data-match={hit(t)}>{renderTask(t)}</div>);
+  const successes = useMemo(
+    () => successOpen ?? (showConversions || (!!query && done.some(t => t.title.toLowerCase().includes(query)))),
+    [done, query, showConversions, successOpen],
+  );
+  const panelRows = useMemo<BatchPanelRow[]>(() => {
+    if (!open) return [];
+    const hit = (t: Task) => !!query && t.title.toLowerCase().includes(query);
+    const pushList = (target: BatchPanelRow[], list: Task[]) => {
+      const ordered = query ? list.slice().sort((a, b) => Number(hit(b)) - Number(hit(a))) : list;
+      for (const task of ordered) {
+        target.push({ kind: "task", key: `t:${task.id}`, task, matched: hit(task) });
+      }
+    };
+    const out: BatchPanelRow[] = [];
+    pushList(out, failed);
+    pushList(out, rest);
+    if (done.length) {
+      out.push({ kind: "success-toggle", key: "success-toggle" });
+      if (successes) pushList(out, done);
+    }
+    return out;
+  }, [done, failed, open, query, rest, successes]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const rowVirtualizer = useVirtualizer({
+    enabled: open,
+    count: panelRows.length,
+    getScrollElement: () => panelRef.current,
+    observeElementRect: observeBatchPanelRect,
+    getItemKey: (index) => panelRows[index]?.key ?? index,
+    estimateSize: () => 42,
+    measureElement: (el) => {
+      const height = el.getBoundingClientRect().height;
+      return height > 0 ? height : 42;
+    },
+    overscan: 6,
+    initialRect: { width: 640, height: 480 },
+  });
+  const rowVirtualizerRef = useRef(rowVirtualizer);
+  rowVirtualizerRef.current = rowVirtualizer;
+  useEffect(() => {
+    const el = panelRef.current;
+    if (!el) return;
+    const totalHeight = rowVirtualizerRef.current.getTotalSize();
+    if (el.scrollTop > totalHeight) {
+      el.scrollTop = 0;
+      rowVirtualizerRef.current.scrollToOffset(0);
+    }
+  }, [panelRows.length]);
   return <section className="sc-record sync-batch">
     <div className="batch-head">
       <button className="batch-toggle" aria-expanded={open} onClick={()=>setOpen(!open)}>
@@ -197,12 +249,38 @@ function SyncBatch({batch, items, query, renderTask, busy, run, showConversions}
     {rest.map(t=>t.recovery).filter(r=>r && r.current<r.limit).map(r=>r &&
       <div className="log-convert" key={r.provider}>{sites[r.provider]} 正在恢复 · 下载并发 {r.current}/{r.limit}</div>)}
     {open && <div className="batch-panel">
-      {rows(failed)}{rows(rest)}
-      {!!done.length && <button className="batch-success" aria-expanded={successes} onClick={()=>setSuccessOpen(!successes)}>
-        ✓ {done.length<total?"其余 ":""}{done.length} 位{importing?"导入":"同步"}成功 · 新增 {successAdded} 张
-        {successes?<ChevronDown size={14}/>:<ChevronRight size={14}/>}
-      </button>}
-      {successes && rows(done)}
+      <div ref={panelRef} className="batch-panel-scroll">
+        <div style={{ position: "relative", height: rowVirtualizer.getTotalSize(), width: "100%" }}>
+          {rowVirtualizer.getVirtualItems().map((vRow) => {
+            const row = panelRows[vRow.index];
+            if (!row) return null;
+            return (
+              <div
+                key={vRow.key}
+                data-index={vRow.index}
+                ref={rowVirtualizer.measureElement}
+                className="batch-virtual-row"
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  width: "100%",
+                  transform: `translateY(${vRow.start}px)`,
+                }}
+              >
+                {row.kind === "success-toggle" ? (
+                  <button className="batch-success" aria-expanded={successes} onClick={()=>setSuccessOpen(!successes)}>
+                    ✓ {done.length<total?"其余 ":""}{done.length} 位{importing?"导入":"同步"}成功 · 新增 {successAdded} 张
+                    {successes?<ChevronDown size={14}/>:<ChevronRight size={14}/>}
+                  </button>
+                ) : (
+                  <div className="sync-batch-item" data-match={row.matched}>{renderTask(row.task)}</div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </div>}
   </section>;
 }

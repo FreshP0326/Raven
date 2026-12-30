@@ -7,6 +7,7 @@ export function TagRows({tag,filter,remove}:{tag:string;filter:(tag:string)=>voi
 }
 import { Plus, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
+import { getTagIndex, matchTopTags, normalizeTagKey } from "../tag-index";
 import type { TagSummary } from "../types";
 
 interface TagChipsEditorProps {
@@ -19,10 +20,6 @@ interface TagChipsEditorProps {
   allowRemoval?:boolean;
   onSelectTag?: (tag: string) => void;
   onChange?: (nextTags: string[]) => void;
-}
-
-function normalizeTagKey(value: string): string {
-  return value.normalize("NFKC").trim().toLocaleLowerCase();
 }
 
 export function TagChipsEditor({
@@ -46,24 +43,16 @@ export function TagChipsEditor({
     [tags],
   );
 
-  const prenormalizedTags = useMemo(
-    () => allTags.map((entry) => ({ entry, key: normalizeTagKey(entry.tag) })),
-    [allTags],
-  );
+  const tagIndex = useMemo(() => getTagIndex(allTags), [allTags]);
 
   const suggestions = useMemo(() => {
     if (!editable) return [];
-    const needle = normalizeTagKey(draft);
-    const out: TagSummary[] = [];
-    for (let i = 0; i < prenormalizedTags.length; i += 1) {
-      const { entry, key } = prenormalizedTags[i];
-      if (existingKeys.has(key)) continue;
-      if (needle && !key.includes(needle)) continue;
-      out.push(entry);
-      if (out.length >= 8) break;
-    }
-    return out;
-  }, [draft, editable, existingKeys, prenormalizedTags]);
+    return matchTopTags(tagIndex, draft, {
+      mode: "includes",
+      limit: 8,
+      excludeKeys: existingKeys,
+    });
+  }, [draft, editable, existingKeys, tagIndex]);
 
   const addTags = (values: string[]): void => {
     const keys = new Set(existingKeys);
