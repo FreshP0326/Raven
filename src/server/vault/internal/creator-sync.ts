@@ -5,7 +5,7 @@ import type { Subscription } from "../../subscription.js";
 import { syncPolicy } from "./sync-settings.js";
 import { randomUUID } from "node:crypto";
 import { CreatorInputError, NoDownloadSite, isRecord } from "./creators.js";
-import { postKey, type Post, type Provider, type Source } from "../../creator-gallery.js";
+import { postKey, type Post, type Provider, type Source } from "../../creator-keys.js";
 
 export interface SyncPlan {
   id: string;

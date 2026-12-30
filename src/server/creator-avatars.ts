@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
-import sharp from "sharp";
+import { loadSharp } from "./lib/lazy-sharp.js";
 import {
   MASTODON_AVATAR_HOSTS,
   type CreatorAvatarRef,
@@ -157,6 +157,7 @@ async function downloadAndNormalizeAvatar(
     return { status: "error", error: `下载头像失败 (${response.status})` };
   }
   const rawBytes = await readResponseBytes(response, MAX_AVATAR_BYTES);
+  const sharp = await loadSharp();
   const pipeline = sharp(rawBytes, { pages: 1 });
   const meta = await pipeline.metadata();
   if (!meta.format || !SUPPORTED_FORMATS.has(meta.format)) {

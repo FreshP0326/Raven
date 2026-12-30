@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { type VaultApplicationService, conversionOptions, type CreatorTask, CreatorInputError } from "./vault/index.js";
-import sharp from "sharp";
+import { loadSharp } from "./lib/lazy-sharp.js";
 
 export async function convertAsset(vault:VaultApplicationService, task:CreatorTask & {options:Record<string,unknown>}, signal:AbortSignal) {
   const opts = conversionOptions(task.options);
@@ -11,6 +11,7 @@ export async function convertAsset(vault:VaultApplicationService, task:CreatorTa
   const source = await vault.openMediaStream({assetUid:task.target,role:"admin",kind:"original"});
   try {
     if (source.contentHash !== task.options.hash || source.size>256*1024**2) throw new CreatorInputError("原件已变化或超过 256 MiB");
+    const sharp = await loadSharp();
     const image = sharp({limitInputPixels:100_000_000});
     source.stream.on("error",e=>image.destroy(e)).pipe(image);
     const meta = await image.metadata();

@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { postKey, type Post, type Source } from "../../creator-gallery.js";
+import { postKey, type Post, type Source } from "../../creator-keys.js";
 
 export interface ScanState {
   signature: string;

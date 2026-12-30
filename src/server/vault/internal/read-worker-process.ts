@@ -2,13 +2,31 @@ import Database from "better-sqlite3";
 
 // Workers run directly from TypeScript in tests and compiled JavaScript in production.
 const suffix = import.meta.url.endsWith(".ts") ? "ts" : "js";
-const { indexedRead, refreshIndex, releaseQueryIndex, folderSql }: typeof import("./query-index.js") = await import(`./query-index.${suffix}`);
-const { listCreators, listCreatorsSummary, creatorSortStats, computeCreatorUsage, creatorDetail, readCreatorAvatarBlobFromDb, resolveCreatorAvatarFromDb }: typeof import("./creators.js") = await import(`./creators.${suffix}`);
-const { parseSocialAvatarUrl }: typeof import("../../avatar-sites.js") = await import(`../../avatar-sites.${suffix}`);
-const { resolveMediaAccess }: typeof import("./media-access.js") = await import(`./media-access.${suffix}`);
-const { scanAnchor }: typeof import("../../similarity-anchor.js") = await import(`../../similarity-anchor.${suffix}`);
-const { classifyMediaType }: typeof import("../../media-types.js") = await import(`../../media-types.${suffix}`);
-const { createReadWorkerHandler }: typeof import("./read-worker-handler.js") = await import(`./read-worker-handler.${suffix}`);
+const [
+  { indexedRead, refreshIndex, releaseQueryIndex, folderSql },
+  { listCreators, listCreatorsSummary, creatorSortStats, computeCreatorUsage, creatorDetail, readCreatorAvatarBlobFromDb, resolveCreatorAvatarFromDb },
+  { parseSocialAvatarUrl },
+  { resolveMediaAccess },
+  { scanAnchor },
+  { classifyMediaType },
+  { createReadWorkerHandler },
+]: [
+  typeof import("./query-index.js"),
+  typeof import("./creators.js"),
+  typeof import("../../avatar-sites.js"),
+  typeof import("./media-access.js"),
+  typeof import("../../similarity-anchor.js"),
+  typeof import("../../media-types.js"),
+  typeof import("./read-worker-handler.js"),
+] = await Promise.all([
+  import(`./query-index.${suffix}`),
+  import(`./creators.${suffix}`),
+  import(`../../avatar-sites.${suffix}`),
+  import(`./media-access.${suffix}`),
+  import(`../../similarity-anchor.${suffix}`),
+  import(`../../media-types.${suffix}`),
+  import(`./read-worker-handler.${suffix}`),
+]);
 
 const configuredIndex = process.argv[3];
 const dbPath = process.argv[2];

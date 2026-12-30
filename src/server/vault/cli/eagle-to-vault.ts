@@ -3,7 +3,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { cpus } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
-import sharp from "sharp";
+import { loadSharp } from "../../lib/lazy-sharp.js";
 import { classifyMediaType, normalizeSourceDomain } from "../../media-types.js";
 import type { PreparedBatchAsset } from "../internal/object-store.js";
 import { createVaultDirectory, VaultApplicationService } from "../vault-application-service.js";
@@ -576,6 +576,7 @@ export async function migrateEagleToVault(opts: MigrationOptions): Promise<Migra
                 let width = 0;
                 let height = 0;
                 try {
+                  const sharp = await loadSharp();
                   const dim = await sharp(fallbackPath).metadata();
                   width = dim.width ?? 0;
                   height = dim.height ?? 0;

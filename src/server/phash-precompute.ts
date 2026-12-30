@@ -1,5 +1,5 @@
 import { availableParallelism } from "node:os";
-import sharp from "sharp";
+import { loadSharp } from "./lib/lazy-sharp.js";
 import type { SimilarityCachedPhash, SimilaritySourceItem } from "./types.js";
 import { computePhashBits } from "./similarity-cleanup.js";
 
@@ -83,6 +83,7 @@ export class PhashPrecomputeService {
           const buffer = await source.readThumbnail(item);
           if (!buffer) return { ...entry, failed: true, hashHi: 0, hashLo: 0 };
           try {
+            const sharp = await loadSharp();
             const gray = await sharp(buffer, { sequentialRead: true })
               .resize(32, 32, { fit: "fill" }).greyscale().raw().toBuffer();
             const bits = computePhashBits(gray);
