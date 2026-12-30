@@ -27,6 +27,9 @@ export interface ReadWorkerDeps {
   releaseQueryIndex: typeof import("./query-index.js").releaseQueryIndex;
   folderSql: typeof import("./query-index.js").folderSql;
   listCreators: typeof import("./creators.js").listCreators;
+  listCreatorsSummary: typeof import("./creators.js").listCreatorsSummary;
+  creatorSortStats: typeof import("./creators.js").creatorSortStats;
+  computeCreatorUsage: typeof import("./creators.js").computeCreatorUsage;
   creatorDetail: typeof import("./creators.js").creatorDetail;
   readCreatorAvatarBlobFromDb: typeof import("./creators.js").readCreatorAvatarBlobFromDb;
   resolveCreatorAvatarFromDb: typeof import("./creators.js").resolveCreatorAvatarFromDb;
@@ -1000,6 +1003,9 @@ export function createReadWorkerHandler(
     releaseQueryIndex,
     folderSql,
     listCreators,
+    listCreatorsSummary,
+    creatorSortStats,
+    computeCreatorUsage,
     creatorDetail,
     readCreatorAvatarBlobFromDb,
     resolveCreatorAvatarFromDb,
@@ -1043,6 +1049,18 @@ export function createReadWorkerHandler(
 
     if (msg.op === "listCreators") {
       return db.transaction(() => listCreators(db))();
+    }
+
+    if (msg.op === "listCreatorsSummary") {
+      return db.transaction(() => listCreatorsSummary(db))();
+    }
+
+    if (msg.op === "creatorSortStats") {
+      return db.transaction(() => creatorSortStats(db))();
+    }
+
+    if (msg.op === "computeCreatorUsage") {
+      return db.transaction(() => computeCreatorUsage(db))();
     }
 
     if (msg.op === "readCreatorAvatarBlob") {
@@ -1279,9 +1297,15 @@ export function createReadWorkerHandler(
     }
 
     if (msg.op === "getFolderTree") {
+      if (msg.payload === "structure") return db.prepare(folderSql.structure).all() as FolderNodeRow[];
       const rows = indexedRead(db, indexPath, (reader, indexed) =>
-        reader.prepare(indexed ? "SELECT * FROM folder_tree ORDER BY rowid" : folderSql).all() as FolderNodeRow[]);
+        reader.prepare(indexed ? "SELECT * FROM folder_tree ORDER BY rowid" : folderSql.full).all() as FolderNodeRow[]);
       return rows;
+    }
+
+    if (msg.op === "getFolderCovers") {
+      const { ids, root } = msg.payload as { ids: string[]; root: string | null };
+      return db.prepare(folderSql.covers).all({ ids: JSON.stringify(ids), root });
     }
 
     if (msg.op === "resolveMediaAccess") {

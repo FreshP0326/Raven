@@ -3,7 +3,7 @@ import Database from "better-sqlite3";
 // Workers run directly from TypeScript in tests and compiled JavaScript in production.
 const suffix = import.meta.url.endsWith(".ts") ? "ts" : "js";
 const { indexedRead, refreshIndex, releaseQueryIndex, folderSql }: typeof import("./query-index.js") = await import(`./query-index.${suffix}`);
-const { listCreators, creatorDetail, readCreatorAvatarBlobFromDb, resolveCreatorAvatarFromDb }: typeof import("./creators.js") = await import(`./creators.${suffix}`);
+const { listCreators, listCreatorsSummary, creatorSortStats, computeCreatorUsage, creatorDetail, readCreatorAvatarBlobFromDb, resolveCreatorAvatarFromDb }: typeof import("./creators.js") = await import(`./creators.${suffix}`);
 const { parseSocialAvatarUrl }: typeof import("../../avatar-sites.js") = await import(`../../avatar-sites.${suffix}`);
 const { resolveMediaAccess }: typeof import("./media-access.js") = await import(`./media-access.${suffix}`);
 const { scanAnchor }: typeof import("../../similarity-anchor.js") = await import(`../../similarity-anchor.${suffix}`);
@@ -31,6 +31,9 @@ const handleMessage = createReadWorkerHandler(db, configuredIndex, {
   releaseQueryIndex,
   folderSql,
   listCreators,
+  listCreatorsSummary,
+  creatorSortStats,
+  computeCreatorUsage,
   creatorDetail,
   readCreatorAvatarBlobFromDb,
   resolveCreatorAvatarFromDb,

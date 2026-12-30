@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { makeWeakEtag, matchesIfNoneMatch, RevisionJsonCache, sendCachedJson } from "./lib/http-cache.js";
 import type { VaultApplicationService } from "./vault/index.js";
 
 interface WorkspaceAccess {
@@ -8,6 +9,7 @@ interface WorkspaceAccess {
 }
 
 export function registerVaultWorkspaceRoutes(app: FastifyInstance, { requireAdmin, requireRunningVault, resolveAccess }: WorkspaceAccess) {
+  const tagsJsonCache = new RevisionJsonCache(4);
   // ---- Folders & Tags ----
   app.post<{ Body: { name?: string; parentId?: string | null } }>("/api/folders", async (request, reply) => {
     if (!(await requireAdmin(request, reply))) return;
@@ -114,24 +116,45 @@ export function registerVaultWorkspaceRoutes(app: FastifyInstance, { requireAdmi
     if (access.role === "share") return { tags: [], groups: [], totalTaggedItems: 0, totalUntaggedItems: 0 };
     const vault = await requireRunningVault(reply);
     if (!vault) return;
-    // Finish the small interactive read before starting either cold scan on HDD.
-    const rawGroups = await vault.listTagGroups();
-    const rawTags = await vault.listTags();
-    const stats = await vault.countStats();
-    const tags = rawTags.map((t) => ({ tag: t.name, count: t.count }));
-    const groups = rawGroups.map((g) => ({
-      id: g.id,
-      name: g.name,
-      tags: g.tags,
-      color: g.color ?? undefined,
-    }));
-    const taggedEstimate = rawTags.reduce((acc, t) => Math.max(acc, t.count), 0);
-    return {
-      tags,
-      groups,
-      totalTaggedItems: taggedEstimate,
-      totalUntaggedItems: Math.max(0, stats.total - taggedEstimate),
+    const health = vault.getHealth();
+    const tagsRevision = vault.getTagsRevision();
+    const cachedStats = vault.getCachedStats();
+    const buildPayload = async (statsTotal: number) => {
+      // Finish the small interactive read before starting either cold scan on HDD.
+      const rawGroups = await vault.listTagGroups();
+      const rawTags = await vault.listTags();
+      const tags = rawTags.map((t) => ({ tag: t.name, count: t.count }));
+      const groups = rawGroups.map((g) => ({
+        id: g.id,
+        name: g.name,
+        tags: g.tags,
+        color: g.color ?? undefined,
+      }));
+      const taggedEstimate = rawTags.reduce((acc, t) => Math.max(acc, t.count), 0);
+      return {
+        tags,
+        groups,
+        totalTaggedItems: taggedEstimate,
+        totalUntaggedItems: Math.max(0, statsTotal - taggedEstimate),
+      };
     };
+    if (cachedStats) {
+      const key = `${health.vaultId ?? ""}:${health.mountGeneration}:${tagsRevision}:${cachedStats.total}`;
+      return sendCachedJson(request, reply, tagsJsonCache, "tags", "vault-tags", key, () =>
+        buildPayload(cachedStats.total),
+      );
+    }
+    const stats = await vault.countStats();
+    const key = `${health.vaultId ?? ""}:${health.mountGeneration}:${vault.getTagsRevision()}:${stats.total}`;
+    const etag = makeWeakEtag("vault-tags", key);
+    reply.header("ETag", etag);
+    reply.header("Vary", "Cookie, Accept-Encoding");
+    reply.header("Cache-Control", "private, no-cache");
+    if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
+      return reply.code(304).send();
+    }
+    const entry = await tagsJsonCache.getOrBuild("tags", "vault-tags", key, () => buildPayload(stats.total));
+    return reply.type("application/json; charset=utf-8").send(entry.body);
   });
 
   const handleRenameTag = async (

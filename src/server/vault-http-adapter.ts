@@ -33,6 +33,7 @@ import { createShareToken, hashSharePassword, hashShareToken, verifySharePasswor
 import { AuthService } from "./lib/auth-service.js";
 import type { PersistentSession } from "./lib/session-store.js";
 import { createMediaAccess, readMediaAccess } from "./lib/media-access.js";
+import { RevisionJsonCache, sendCachedJson } from "./lib/http-cache.js";
 import type { LibraryEngineManager } from "./library-engine-manager.js";
 import { compareLibraryIdentity, type LibraryProfileStore } from "./library-profiles.js";
 import { classifyMediaType, isRenderedPreview, previewCapabilityFor } from "./media-types.js";
@@ -75,7 +76,7 @@ export interface VaultServerConfig {
   onScheduleRestart?: () => void;
 }
 
-import type { ShareTargetKind } from "./vault/internal/media-access.js";
+import type { ShareTargetKind } from "./vault/index.js";
 
 function targetKindOf(row: Record<string, unknown>): ShareTargetKind {
   const kind = row.target_kind;
@@ -376,21 +377,44 @@ export function registerVaultHttpServer(
     guestPassword: cfg.guestPassword,
     guestFolderName: cfg.guestFolderName,
   });
+  const libraryJsonCache = new RevisionJsonCache(16);
+  const creatorsJsonCache = new RevisionJsonCache(8);
+  let suggestionTagsCache: { key: string; tags: Array<{ name: string; lower: string; count: number }> } | null = null;
+  let guestFolderCache: { key: string; folder: { id: string; name: string; path: string } | null } | null = null;
+  let guestFolderLoading: {
+    key: string;
+    promise: Promise<{ id: string; name: string; path: string } | null>;
+  } | null = null;
   const resolveVaultGuestFolder = async (
     vault: VaultApplicationService,
     profileId: string,
   ): Promise<{ id: string; name: string; path: string } | null> => {
     const policy = accessStore.getGuestPolicy(profileId, accessFallback());
-    const rows = (await vault.getFolderTree().catch(() => [])) as unknown as FolderRow[];
-    if (policy.configuredFolderId) {
-      const hit = rows.find((r) => r.uid === policy.configuredFolderId);
-      return hit ? { id: hit.uid, name: hit.name, path: hit.full_path } : null;
-    }
-    if (!policy.hasCustomFile && cfg.guestFolderName) {
-      const match = rows.find((r) => r.name === cfg.guestFolderName);
-      return match ? { id: match.uid, name: match.name, path: match.full_path } : null;
-    }
-    return null;
+    const health = vault.getHealth();
+    const cacheKey = `${health.vaultId ?? ""}:${health.mountGeneration}:${profileId}:${vault.getFolderStructureRevision()}:${policy.configuredFolderId ?? ""}:${policy.hasCustomFile ? "1" : "0"}:${cfg.guestFolderName ?? ""}`;
+    if (guestFolderCache?.key === cacheKey) return guestFolderCache.folder;
+    if (guestFolderLoading?.key === cacheKey) return guestFolderLoading.promise;
+    const promise = vault
+      .getFolderTree("structure")
+      .then((rows) => {
+        const typedRows = rows as unknown as FolderRow[];
+        let folder: { id: string; name: string; path: string } | null = null;
+        if (policy.configuredFolderId) {
+          const hit = typedRows.find((r) => r.uid === policy.configuredFolderId);
+          folder = hit ? { id: hit.uid, name: hit.name, path: hit.full_path } : null;
+        } else if (!policy.hasCustomFile && cfg.guestFolderName) {
+          const match = typedRows.find((r) => r.name === cfg.guestFolderName);
+          folder = match ? { id: match.uid, name: match.name, path: match.full_path } : null;
+        }
+        guestFolderCache = { key: cacheKey, folder };
+        return folder;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (guestFolderLoading?.promise === promise) guestFolderLoading = null;
+      });
+    guestFolderLoading = { key: cacheKey, promise };
+    return promise;
   };
   const flattenVaultFolders = (nodes: HierarchicalFolderNode[], depth = 0): AccessFolderOption[] =>
     nodes.flatMap((n) => [
@@ -765,10 +789,12 @@ export function registerVaultHttpServer(
     vault: VaultApplicationService,
     access: VaultAccessContext,
     skipFolders = false,
+    deferCovers = false,
+    mediaAccess = mediaAccessFor(access),
   ) => {
     const { targetKind } = access;
     const nonFolder = targetKind === "file" || targetKind === "creator";
-    const rawFolderRows = skipFolders || nonFolder ? [] : await vault.getFolderTree();
+    const rawFolderRows = skipFolders || nonFolder ? [] : await vault.getFolderTree(deferCovers ? "structure" : "full");
     const stats = vault.getCachedStats();
     const folderRows = rawFolderRows as unknown as FolderRow[];
     const active = engineManager.getActiveProfile();
@@ -805,6 +831,7 @@ export function registerVaultHttpServer(
       profileId: active.id,
       source: index.source,
       folders,
+      deferredCovers: deferCovers || undefined,
       index,
       role: access.role,
       access:
@@ -817,7 +844,7 @@ export function registerVaultHttpServer(
               allowOriginalDownload: access.allowOriginalDownload,
             }
           : { role: access.role, allowOriginalDownload: access.allowOriginalDownload },
-      mediaAccess: mediaAccessFor(access),
+      mediaAccess,
     };
   };
 
@@ -915,16 +942,68 @@ export function registerVaultHttpServer(
     return buildHealthPayload(access);
   });
 
-  app.get("/api/library", async (request, reply) => {
+  app.get<{ Querystring: { covers?: string } }>("/api/library", async (request, reply) => {
     const access = await resolveAccess(request);
     if (!access) return reply.code(401).send({ error: "需要登录" });
     if (access.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
     const vault = await requireRunningVault(reply);
     if (!vault) return;
-    return buildLibraryPayload(vault, access, false);
+    const deferCovers = request.query.covers === "defer";
+    const health = vault.getHealth();
+    const active = engineManager.getActiveProfile();
+    const stats = vault.getCachedStats();
+    const mediaAccess = mediaAccessFor(access);
+    const folderRev = deferCovers ? vault.getFolderStructureRevision() : vault.getTreeRevision();
+    const contentRev = stats?.contentRevision ?? vault.getContentRevision();
+    const statsKey = stats ? `${stats.total}:${stats.trash}:${stats.blobs}` : "cold";
+    const tagCount = access.role === "admin" ? (vault.getTagCount() ?? "pending") : "notags";
+    const cacheKey = [
+      health.vaultId ?? "",
+      health.mountGeneration,
+      active.id,
+      active.name,
+      deferCovers ? "defer" : "full",
+      folderRev,
+      contentRev,
+      statsKey,
+      tagCount,
+      access.kind,
+      access.role,
+      access.targetKind ?? "",
+      access.rootFolderUid ?? "",
+      access.shareId ?? "",
+      access.shareName ?? "",
+      access.allowOriginalDownload ? "1" : "0",
+      access.expiresAt ?? "",
+      mediaAccess?.token ?? "",
+    ].join("|");
+    const slot = `library:${active.id}:${deferCovers ? "defer" : "full"}:${access.kind}:${access.shareId ?? ""}:${access.rootFolderUid ?? ""}`;
+    return sendCachedJson(request, reply, libraryJsonCache, slot, "vault-library", cacheKey, () =>
+      buildLibraryPayload(vault, access, false, deferCovers, mediaAccess),
+    );
   });
 
-  app.get<{ Querystring: { limit?: string; skipFolders?: string } }>("/api/bootstrap", async (request, reply) => {
+  app.get<{ Querystring: { id?: string | string[] } }>("/api/folder-covers", async (request, reply) => {
+    const access = await resolveAccess(request);
+    if (!access) return reply.code(401).send({ error: "需要登录" });
+    if (
+      access.guestUnauthorized ||
+      (access.kind !== "admin" && !access.rootFolderUid) ||
+      (access.targetKind && access.targetKind !== "folder")
+    ) {
+      return reply.code(403).send({ error: "无权访问文件夹" });
+    }
+    const ids = [request.query.id].flat();
+    if (ids.length === 0 || ids.length > 32 || !ids.every((id): id is string => typeof id === "string" && id.length > 0 && id.length <= 128)) {
+      return reply.code(400).send({ error: "每次查询 1 至 32 个文件夹" });
+    }
+    const vault = await requireRunningVault(reply);
+    if (!vault) return;
+    reply.header("Cache-Control", "private, no-store");
+    return vault.getFolderCovers(ids, access.rootFolderUid);
+  });
+
+  app.get<{ Querystring: { limit?: string; skipFolders?: string; deferCovers?: string } }>("/api/bootstrap", async (request, reply) => {
     const access = await resolveAccess(request);
     if (!access) return reply.code(401).send({ error: "需要登录" });
     if (access.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
@@ -933,11 +1012,12 @@ export function registerVaultHttpServer(
     const rawLimit = Number(request.query.limit);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(60, Math.max(12, Math.trunc(rawLimit))) : 60;
     const skipFolders = request.query.skipFolders === "1";
+    const deferCovers = request.query.deferCovers !== "0" && request.query.deferCovers !== "false";
 
     const [health, library, page] = await Promise.all([
       // The initial gallery must not wait for whole-library counts on spinning disks.
       buildHealthPayload(access),
-      buildLibraryPayload(vault, access, skipFolders),
+      buildLibraryPayload(vault, access, skipFolders, deferCovers),
       vault.searchAssets({
         ...scopedQuery(access.targetKind, access.rootFolderUid),
         limit,
@@ -1235,12 +1315,23 @@ export function registerVaultHttpServer(
       insertText: string;
       count: number | null;
     }> = [];
+    const loadSuggestionTags = async () => {
+      const health = vault.getHealth();
+      const key = `${health.vaultId ?? ""}:${health.mountGeneration}:${vault.getTagsRevision()}`;
+      if (suggestionTagsCache?.key === key) return suggestionTagsCache.tags;
+      const rawTags = await vault.listTags();
+      const next = rawTags.map((t) => ({ name: t.name, lower: t.name.toLowerCase(), count: t.count }));
+      if (vault.getTagsRevision() === key.slice(key.lastIndexOf(":") + 1)) {
+        suggestionTagsCache = { key, tags: next };
+      }
+      return next;
+    };
     if (access.kind === "share") return { replace: { start: tokenStart, end: caret }, suggestions };
     if (lower.startsWith("tag:")) {
       const prefix = lower.slice(4);
-      const tags = await vault.listTags();
+      const tags = await loadSuggestionTags();
       for (const t of tags) {
-        if (!prefix || t.name.toLowerCase().includes(prefix)) {
+        if (!prefix || t.lower.includes(prefix)) {
           suggestions.push({ kind: "value", label: t.name, insertText: `tag:${t.name} `, count: t.count });
           if (suggestions.length >= 12) break;
         }
@@ -1252,9 +1343,9 @@ export function registerVaultHttpServer(
         }
       }
       if (lower.length > 0) {
-        const tags = await vault.listTags();
+        const tags = await loadSuggestionTags();
         for (const t of tags) {
-          if (t.name.toLowerCase().includes(lower)) {
+          if (t.lower.includes(lower)) {
             suggestions.push({ kind: "value", label: `#${t.name}`, insertText: `tag:${t.name} `, count: t.count });
             if (suggestions.length >= 16) break;
           }
@@ -1315,9 +1406,9 @@ export function registerVaultHttpServer(
     if (!access) return reply.code(401).send({ error: "需要登录" });
     const vault = await requireRunningVault(reply);
     if (!vault) return;
-    if (!await canReadItem(vault, access, request.params.id)) return reply.code(403).send({ error: "无权访问该素材" });
-    const detail = await vault.getAssetDetail(request.params.id);
-    if (!detail) return reply.code(404).send({ error: "素材不存在" });
+    const status = await vault.getAssetStatusInfo(request.params.id, access);
+    if (status.status === "forbidden") return reply.code(403).send({ error: "无权访问该素材" });
+    if (status.status === "not_found") return reply.code(404).send({ error: "素材不存在" });
     return { state: "ready", pollAfterMs: null, message: null };
   });
 
@@ -1326,11 +1417,11 @@ export function registerVaultHttpServer(
     if (!access) return reply.code(401).send({ error: "需要登录" });
     const vault = await requireRunningVault(reply);
     if (!vault) return;
-    if (!await canReadItem(vault, access, request.params.id)) return reply.code(403).send({ error: "无权访问该素材" });
-    const detail = await vault.getAssetDetail(request.params.id);
-    if (!detail) return reply.code(404).send({ error: "素材不存在" });
+    const status = await vault.getAssetStatusInfo(request.params.id, access);
+    if (status.status === "forbidden") return reply.code(403).send({ error: "无权访问该素材" });
+    if (status.status === "not_found") return reply.code(404).send({ error: "素材不存在" });
     const encoded = encodeURIComponent(request.params.id);
-    const capability = previewCapabilityFor(String(detail.ext ?? ""));
+    const capability = previewCapabilityFor(status.ext);
     const design = isRenderedPreview(capability);
     const version = design ? "?design=1" : "";
     return {
@@ -1858,7 +1949,7 @@ export function registerVaultHttpServer(
     listFolderOptions: async () => {
       const vault = engineManager.getVaultService();
       if (!vault || vault.getHealth().lifecycleState !== "RUNNING") return [];
-      const rows = (await vault.getFolderTree().catch(() => [])) as unknown as FolderRow[];
+      const rows = (await vault.getFolderTree("structure").catch(() => [])) as unknown as FolderRow[];
       return flattenVaultFolders(buildFolderHierarchy(rows));
     },
     resolveGuestFolder: async (profileId) => {
@@ -1869,7 +1960,7 @@ export function registerVaultHttpServer(
     folderExists: async (folderId) => {
       const vault = engineManager.getVaultService();
       if (!vault || vault.getHealth().lifecycleState !== "RUNNING") return false;
-      const rows = (await vault.getFolderTree().catch(() => [])) as unknown as FolderRow[];
+      const rows = (await vault.getFolderTree("structure").catch(() => [])) as unknown as FolderRow[];
       return rows.some((r) => r.uid === folderId);
     },
     buildPreview: async (shareId) => {
@@ -2014,7 +2105,7 @@ export function registerVaultHttpServer(
   registerLinkQueue(app, requireAdmin, {
     root: libraryProfiles.storagePaths(startupProfile).previewCacheDir,
     active: () => engineManager.getActiveProfile().id,
-    folderExists: async (id) => !!(await getStartupVault()?.getFolderTree())?.some((row) => row.uid === id),
+    folderExists: async (id) => !!(await getStartupVault()?.getFolderTree("structure"))?.some((row) => row.uid === id),
     async save(batch, path, name, url) {
       const vault = getStartupVault();
       if (!vault || batch.profileId !== startupProfile.id) throw new ConfirmedFailure("活动图库已切换");
@@ -2066,7 +2157,7 @@ export function registerVaultHttpServer(
           if (segments.length > 2) throw new Error("仅支持一级创作者目录");
           const error = validateImportPath(name, relative);
           if (error || !Buffer.isBuffer(request.body) || !request.body.length) throw new Error(error || "文件为空");
-          if (folderId && !(await vault.getFolderTree()).some((row) => row.uid === folderId))
+          if (folderId && !(await vault.getFolderTree("structure")).some((row) => row.uid === folderId))
             throw new Error("目标文件夹不存在");
           const sourceUrl = readSourceUrl(request);
           await writeFile(temp, request.body, { flag: "wx" });
@@ -2244,15 +2335,26 @@ export function registerVaultHttpServer(
     }
   });
 
-  app.get<{ Querystring: { profileId?: string; creatorId?: string } }>(
+  app.get<{ Querystring: { profileId?: string; creatorId?: string; view?: string } }>(
     "/api/admin/creators",
     async (request, reply) => {
       if (!(await requireAdmin(request, reply))) return;
       if (!request.query.profileId) return reply.code(400).send({ error: "缺少图库 ID" });
       const vault = await requireRunningVault(reply, request.query.profileId);
       if (!vault) return;
-      const { creatorId } = request.query;
-      if (creatorId === undefined) return vault.listCreators();
+      const { creatorId, view } = request.query;
+      if (creatorId === undefined) {
+        const mode = view === "sortStats" ? "sortStats" : view === "sidebar" ? "sidebar" : "full";
+        const key = `${request.query.profileId}:${mode}:${vault.getCreatorsRevision()}`;
+        const slot = `creators:${request.query.profileId}:${mode}`;
+        return sendCachedJson(request, reply, creatorsJsonCache, slot, "vault-creators", key, () =>
+          mode === "sortStats"
+            ? vault.creatorSortStats()
+            : mode === "sidebar"
+              ? vault.listCreatorsSummary()
+              : vault.listCreators(),
+        );
+      }
       if (typeof creatorId !== "string" || !creatorId) return reply.code(400).send({ error: "缺少创作者 ID" });
       return vault.creatorDetail(creatorId);
     },
@@ -2375,6 +2477,7 @@ export function registerVaultHttpServer(
       Querystring: { deleted?: string; access?: string; tier?: string; width?: string };
     }>(
       route,
+      { compress: false },
       async (request, reply) => {
         const signed =
           kind === "thumb" || kind === "preview" ? await resolveSignedMediaAccess(request.query.access) : null;
@@ -2506,8 +2609,8 @@ export function registerVaultHttpServer(
     reply.header("Content-Length", String(blob.bytes.byteLength));
     return reply.send(blob.bytes);
   };
-  app.get("/media/creator-avatar/:hash.webp", handleCreatorAvatarMedia);
-  app.get("/media/creator-avatar/:hash", handleCreatorAvatarMedia);
+  app.get("/media/creator-avatar/:hash.webp", { compress: false }, handleCreatorAvatarMedia);
+  app.get("/media/creator-avatar/:hash", { compress: false }, handleCreatorAvatarMedia);
 
   registerMediaKind("/media/:id/thumbnail", "thumb");
   registerMediaKind("/media/:id/thumbnail.webp", "thumb");

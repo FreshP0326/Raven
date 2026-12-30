@@ -55,6 +55,7 @@ export type {
   VaultSearchQuery,
 } from "./internal/read-pool.js";
 export type { SnapshotKind, SnapshotRecord, ExternalBackupResult } from "./internal/protection-catalog.js";
+export type { ShareTargetKind } from "./internal/media-access.js";
 export type { EpochStorePort, RestoreResult, VaultLifecycleState } from "./internal/recovery-coordinator.js";
 export type { AuditReport } from "./internal/audit-service.js";
 export type {
@@ -89,6 +90,7 @@ export { effectiveSyncProvider } from "./internal/creator-tasks.js";
 export type { Probe, Finding } from "./internal/creator-maintenance.js";
 export type CreatorDetail = ReturnType<typeof import("./internal/creators.js").creatorDetail>;
 export type CreatorDirectory = ReturnType<typeof import("./internal/creators.js").listCreators>;
+export type { CreatorSortStats } from "./internal/creators.js";
 export type CreatorMaintenanceView = ReturnType<typeof import("./internal/creator-maintenance.js").maintenanceView>;
 export type SyncSettings = ReturnType<typeof import("./internal/sync-settings.js").syncSettings>;
 export type CreatorReviews = ReturnType<typeof import("./internal/creator-review.js").reviewInbox>;
