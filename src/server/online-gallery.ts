@@ -1,4 +1,8 @@
-import { fileTypeFromBuffer, fileTypeFromFile } from "file-type";
+let fileTypeModulePromise: Promise<typeof import("file-type")> | null = null;
+function loadFileType(): Promise<typeof import("file-type")> {
+  fileTypeModulePromise ??= import("file-type");
+  return fileTypeModulePromise;
+}
 import { checkLocalGallery, configuredGallerySites, disconnected, setDisconnected } from "./local-gallery.js";
 import { PixivGallery } from "./pixiv-gallery.js";
 import { stat } from "node:fs/promises";
@@ -6,7 +10,7 @@ import { createTagDictionary, getTagDictionaryStatus, type TagMatch } from "./ga
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { findArtistCandidates } from "./creator-lookup.js";
 import { isRecord } from "./vault/index.js";
-import sharp from "sharp";
+import { loadSharp } from "./lib/lazy-sharp.js";
 import { siteFetch, readNetworkSettings, readSystemProxy, clearSystemProxyCache, resolveEffectiveProxy, stageImage, FileLimitError, saveNetworkSettings } from "./network-settings.js";
 import {
   clearSiteAccount,
@@ -468,6 +472,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       chunks.push(value);
     }
     let data: Buffer = Buffer.concat(chunks, length);
+    const { fileTypeFromBuffer } = await loadFileType();
     const type = await fileTypeFromBuffer(data).catch(() => undefined);
     if (!type || !["image/jpeg", "image/png", "image/gif", "image/webp", ...(pixiv ? [] : ["image/tiff", "video/mp4", "video/webm"])].includes(type.mime)) {
       reply.code(415).send({ error: "不支持的图片格式" });
@@ -475,6 +480,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
     }
     let mime: string = type.mime;
     if (mime === "image/tiff") {
+      const sharp = await loadSharp();
       data = await sharp(data).png().toBuffer();
       mime = "image/png";
     }
@@ -707,7 +713,8 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
         if (!response) return reply;
         const file = await stageImage(response, maxFileSizeBytes);
         try {
-          const detected = await fileTypeFromFile(file.path).catch(() => undefined);
+          const { fileTypeFromFile } = await loadFileType();
+        const detected = await fileTypeFromFile(file.path).catch(() => undefined);
           if (!detected || !["image/jpeg", "image/png", "image/gif", "image/webp"].includes(detected.mime)) throw new Error();
           const ext = detected.ext === "jpg" ? "jpg" : detected.ext;
           reply.header("Cache-Control", isInline ? "private, max-age=300" : "private, no-store").type(detected.mime);
@@ -951,6 +958,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
         }
         const staged = await stageImage(response, Math.min(network.maxFileSizeBytes, 20 * 1024 * 1024));
         try {
+          const sharp = await loadSharp();
           const meta = await sharp(staged.path).metadata();
           const { size } = await stat(staged.path);
           if (!meta.format) throw new Error("不支持的图片格式");
@@ -1201,6 +1209,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
       if (!response) return reply;
       const file = await stageImage(response, maxFileSizeBytes);
       try {
+        const { fileTypeFromFile } = await loadFileType();
         const detected = await fileTypeFromFile(file.path).catch(() => undefined);
         if (!detected || !["image/jpeg", "image/png", "image/gif", "image/webp", "image/tiff", "video/mp4", "video/webm"].includes(detected.mime)) {
           await file.cleanup();
@@ -1209,6 +1218,7 @@ export function registerOnlineGalleryRoutes(app: FastifyInstance, requireAdmin: 
         if (request.query.inline === "1" && request.query.download !== "1") {
           reply.header("Cache-Control", "private, max-age=300").header("Content-Disposition", "inline");
           if (detected.mime === "image/tiff") {
+            const sharp = await loadSharp();
             const png = await sharp(file.path).png().toBuffer();
             await file.cleanup();
             return reply.type("image/png").send(png);

@@ -250,7 +250,7 @@ async function makeIcon() {
 
 try {
   const electron = require("electron");
-  const scriptNames = ["raven-maintenance.mjs", "raven-clipboard.mjs", "raven-open-original.mjs", "raven-site-login.mjs", "pixiv-gallery.py", "gallery_local.py", "raven-desktop-links.mjs", "raven-desktop.mjs", "raven-desktop-preload.cjs", "raven-service.mjs", "needs-build.mjs", "splash", "windows/main.mjs", "windows/verify-user.ps1", "windows/settings.mjs"];
+  const scriptNames = ["raven-maintenance.mjs", "raven-clipboard.mjs", "raven-open-original.mjs", "raven-site-login.mjs", "pixiv-gallery.py", "gallery_local.py", "raven-desktop-links.mjs", "raven-desktop.mjs", "raven-desktop-preload.cjs", "raven-service.mjs", "win-proc-cmdline.vbs", "needs-build.mjs", "splash", "windows/main.mjs", "windows/verify-user.ps1", "windows/settings.mjs"];
 
   process.env.VITE_NATIVE_NOTICES = process.env.RAVEN_NATIVE_BUNDLE ? "1" : "0";
   // Phase A: run independent downloads, asset copies, builds, and prod dependency staging in parallel.

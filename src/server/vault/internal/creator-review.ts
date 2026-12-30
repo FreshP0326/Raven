@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
-import { postKey, postUrl } from "../../creator-gallery.js";
-import { CreatorInputError } from "./creators.js";
+import { postKey, resolvePostUrl } from "../../creator-keys.js";
+import { CreatorInputError, validateGalleryUrl } from "./creators.js";
 import { checkpointSync, readSyncBinding, savedSync, type SyncPlan } from "./creator-sync.js";
 import { syncPolicy } from "./sync-settings.js";
 import { accountChoices, type Finding } from "./creator-maintenance.js";
@@ -15,7 +15,12 @@ export function reviewInbox(db: Db) {
     const plan = JSON.parse(raw) as SyncPlan;
     return {id:plan.creatorId, planId:plan.id, posts:plan.posts.map(post=>{
       let url = "";
-      try { url = postUrl(post); } catch { /* A custom host may have been disabled since the preview. */ }
+      try {
+        url = resolvePostUrl(post, {
+          validateGalleryUrl,
+          createInputError: (message) => new CreatorInputError(message),
+        });
+      } catch { /* A custom host may have been disabled since the preview. */ }
       return {key:postKey(post),tags:post.tags.slice(0,5),url};
     })};
   });

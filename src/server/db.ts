@@ -1073,6 +1073,30 @@ export class ViewerDatabase {
     return rows.map((row) => row.id);
   }
 
+  countTags(rootFolderId?: string | null): number {
+    if (rootFolderId) {
+      const row = this.db.prepare(`
+        SELECT COUNT(DISTINCT it.tag_normalized) AS count
+        FROM item_tags it
+        JOIN items i ON i.id = it.item_id
+        JOIN item_folder_scope s ON s.item_id = i.id AND s.folder_id = ?
+        WHERE i.is_deleted = 0
+      `).get(rootFolderId) as { count: number };
+      return Number(row.count);
+    }
+    if (this.countDeletedItems() === 0) {
+      const row = this.db.prepare("SELECT COUNT(DISTINCT tag_normalized) AS count FROM item_tags").get() as { count: number };
+      return Number(row.count);
+    }
+    const row = this.db.prepare(`
+      SELECT COUNT(DISTINCT it.tag_normalized) AS count
+      FROM item_tags it
+      JOIN items i ON i.id = it.item_id
+      WHERE i.is_deleted = 0
+    `).get() as { count: number };
+    return Number(row.count);
+  }
+
   listTagsOverview(rootFolderId?: string | null): {
     tags: Array<{ tag: string; count: number }>;
     totalTaggedItems: number;

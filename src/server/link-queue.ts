@@ -5,8 +5,6 @@ import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { fileTypeFromFile } from "file-type";
-import { bookmark } from "./bookmarks.js";
 import { remoteResponse, webUrl } from "./collect-routes.js";
 import { IMPORT_MAX_FILE_BYTES, validateImportPath } from "./import-service.js";
 import { linkLabels, linkName, videoSource, type LinkBatch, type LinkInput, type LinkTask } from "./links.js";
@@ -44,6 +42,7 @@ async function downloadFile(task: LinkTask, path: string, cancel: AbortSignal) {
     },
   }), createWriteStream(path, { flags: "wx" }), { signal });
   if (!task.received || (task.total && task.total !== task.received)) throw new Error("文件为空或下载不完整");
+  const { fileTypeFromFile } = await import("file-type");
   const detected = await fileTypeFromFile(path);
   if (!detected) throw new Error("未识别到文件，请检查直链或改存书签");
   const ext = detected.mime === "video/x-ms-asf" ? "wmv" : detected.ext;
@@ -77,7 +76,9 @@ export function registerLinkQueue(app: FastifyInstance, admin: (req: FastifyRequ
       await mkdir(root, { recursive: true });
       dir = await mkdtemp(join(root, "incoming-"));
       const path = join(dir, "source");
-      const page = task.kind === "bookmark" || task.kind === "video" ? await bookmark(task, control.signal) : null;
+      const page = task.kind === "bookmark" || task.kind === "video"
+        ? await (await import("./bookmarks.js")).bookmark(task, control.signal)
+        : null;
       let name: string;
       if (page) {
         name = linkName(new URL(task.url), page.info.title) + ".url";

@@ -7,7 +7,7 @@ import Database from "better-sqlite3";
 import { findKnownSyncItems } from "./creator-sync.js";
 import { taskActivity, type LiveSync } from "./creator-tasks.js";
 import { parseSocialAvatarUrl } from "../../avatar-sites.js";
-import type { RgbTuple } from "../color-core.js";
+import { clampAccuracy, type RgbTuple } from "../color-core.js";
 import type { ColorScanEngine } from "./color-scan-worker.js";
 import {
   creatorSortStats,
@@ -240,6 +240,24 @@ interface WorkerSlot {
   ready: boolean;
   activeJob: { job: PendingJob; timer: NodeJS.Timeout } | null;
   queue: PendingJob[];
+  lastColorCache: { key: string; mode: "temp_table" | "wide_set" } | null;
+}
+
+interface CachedColorScan {
+  appliedRev: number;
+  liveBlobCount: number;
+  matchedBlobIds: Int32Array;
+  wideHit: boolean;
+}
+
+function buildColorCacheKey(appliedRev: number, color: NonNullable<VaultSearchQuery["color"]>): string {
+  const rgbPart = color.grayscaleOnly
+    ? "gray"
+    : color.targetRgb
+      ? `${color.targetRgb[0]},${color.targetRgb[1]},${color.targetRgb[2]}`
+      : "none";
+  const accPart = color.grayscaleOnly ? "" : String(clampAccuracy(color.accuracy));
+  return `${appliedRev}:${rgbPart}:${accPart}:${color.grayscaleOnly ? 1 : 0}`;
 }
 
 function normalizeWorkerError(error: unknown): Error {
@@ -266,6 +284,7 @@ function resolveWorkerEntryPath(): string {
  */
 export class VaultReadPool {
   static readonly MAX_QUEUE_PER_WORKER = 64;
+  static readonly COLOR_SCAN_CACHE_MAX = 8;
   private readonly slots: WorkerSlot[] = [];
   private readonly dyingChildren = new Set<ChildProcess>();
   private readonly tmpDir: string;
@@ -273,6 +292,9 @@ export class VaultReadPool {
   private inlineDb: Database.Database | null = null;
   private inlineHandler: ((msg: ReadWorkerMessage) => unknown) | null = null;
   private inlineActive = 0;
+  private inlineLastColorCache: { key: string; mode: "temp_table" | "wide_set" } | null = null;
+  private cachedColorRev = -1;
+  private readonly colorScanCache = new Map<string, CachedColorScan>();
   private nextReqId = 1;
   private closed = false;
   private publishing = false;
@@ -302,7 +324,7 @@ export class VaultReadPool {
       // An idle rebuild may take minutes. Its lazy worker never accepts user requests.
       const capacity = count + (opts?.indexPath ? 1 : 0);
       for (let i = 0; i < capacity; i++) {
-        this.slots.push({ index: i, child: null, ready: false, activeJob: null, queue: [] });
+        this.slots.push({ index: i, child: null, ready: false, activeJob: null, queue: [], lastColorCache: null });
       }
     }
     this.unregisterClient = this.registry.register({
@@ -384,6 +406,7 @@ export class VaultReadPool {
       ready: false,
       activeJob: null,
       queue,
+      lastColorCache: null,
     };
 
     child.stderr?.setEncoding("utf8");
@@ -607,6 +630,144 @@ export class VaultReadPool {
     return this.dispatch("ping", {});
   }
 
+  private getCachedColorScan(appliedRev: number, key: string): CachedColorScan | undefined {
+    if (this.cachedColorRev !== appliedRev) {
+      this.colorScanCache.clear();
+      this.cachedColorRev = appliedRev;
+      return undefined;
+    }
+    const existing = this.colorScanCache.get(key);
+    if (!existing) return undefined;
+    // Promote LRU entry
+    this.colorScanCache.delete(key);
+    this.colorScanCache.set(key, existing);
+    return existing;
+  }
+
+  private putCachedColorScan(appliedRev: number, key: string, entry: CachedColorScan): void {
+    if (this.cachedColorRev !== appliedRev) {
+      this.colorScanCache.clear();
+      this.cachedColorRev = appliedRev;
+    }
+    this.colorScanCache.delete(key);
+    while (this.colorScanCache.size >= VaultReadPool.COLOR_SCAN_CACHE_MAX) {
+      const oldest = this.colorScanCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.colorScanCache.delete(oldest);
+    }
+    this.colorScanCache.set(key, entry);
+  }
+
+  private invalidateColorScanCache(): void {
+    this.colorScanCache.clear();
+    this.cachedColorRev = -1;
+    this.inlineLastColorCache = null;
+    for (const slot of this.slots) {
+      slot.lastColorCache = null;
+    }
+  }
+
+  private chooseSearchSlot(preferredColorCache?: { key: string; mode: "temp_table" | "wide_set" }): WorkerSlot {
+    const readers = this.opts?.indexPath ? this.slots.slice(0, -1) : this.slots;
+    if (preferredColorCache) {
+      const warmIdle = readers.find(
+        (s) =>
+          s.ready &&
+          !s.activeJob &&
+          s.queue.length === 0 &&
+          s.lastColorCache?.key === preferredColorCache.key &&
+          s.lastColorCache?.mode === preferredColorCache.mode,
+      );
+      if (warmIdle) return warmIdle;
+    }
+    const slotLoad = (slot: WorkerSlot) => {
+      if (slot.activeJob?.job.background) return VaultReadPool.MAX_QUEUE_PER_WORKER + slot.queue.length;
+      return Number(Boolean(slot.activeJob)) + slot.queue.length + (slot.ready ? 0 : 0.5);
+    };
+    let chosen = readers[0];
+    for (const s of readers) {
+      if (slotLoad(s) < slotLoad(chosen)) chosen = s;
+    }
+    return chosen;
+  }
+
+  private async dispatchColorSearch(
+    query: VaultSearchQuery,
+    decodedCursor: VaultCursorPayload | null,
+    colorCacheKey: string,
+    scanEntry: CachedColorScan,
+    timeoutMs: number,
+  ): Promise<{
+    revisionMismatch: boolean;
+    colorCacheMiss?: boolean;
+    snapshotColorRev: number;
+    items?: VaultAssetSummary[];
+    nextCursor?: VaultCursorPayload | null;
+  }> {
+    const mode: "temp_table" | "wide_set" = scanEntry.wideHit && !query.grouped ? "wide_set" : "temp_table";
+    const target = this.useInline ? undefined : this.chooseSearchSlot({ key: colorCacheKey, mode });
+    const slotIndex = target?.index;
+    const setSlotCache = (value: { key: string; mode: "temp_table" | "wide_set" } | null) => {
+      if (this.useInline) {
+        this.inlineLastColorCache = value;
+      } else if (slotIndex !== undefined && this.slots[slotIndex]) {
+        this.slots[slotIndex].lastColorCache = value;
+      }
+    };
+    const getSlotCache = () =>
+      this.useInline ? this.inlineLastColorCache : slotIndex !== undefined ? this.slots[slotIndex]?.lastColorCache : null;
+    const currentCache = getSlotCache();
+    const hasWarmCache = currentCache?.key === colorCacheKey && currentCache?.mode === mode;
+
+    const sendSearch = async (includeIds: boolean) => {
+      if (includeIds) {
+        setSlotCache({ key: colorCacheKey, mode });
+      }
+      try {
+        const result = await this.dispatch<{
+          revisionMismatch: boolean;
+          colorCacheMiss?: boolean;
+          snapshotColorRev: number;
+          items?: VaultAssetSummary[];
+          nextCursor?: VaultCursorPayload | null;
+        }>(
+          "search",
+          {
+            ...query,
+            cursor: decodedCursor,
+            colorFilter: {
+              expectedColorRevision: scanEntry.appliedRev,
+              matchedBlobIds: includeIds ? scanEntry.matchedBlobIds : null,
+              wideHit: scanEntry.wideHit,
+              colorCacheKey,
+            },
+          },
+          timeoutMs,
+          target,
+        );
+        if (result.revisionMismatch || result.colorCacheMiss) {
+          setSlotCache(null);
+        } else if (includeIds) {
+          // Re-apply after dispatch because lazy spawn replaces `this.slots[slotIndex]`.
+          setSlotCache({ key: colorCacheKey, mode });
+        }
+        return result;
+      } catch (err) {
+        setSlotCache(null);
+        throw err;
+      }
+    };
+
+    const res = await sendSearch(!hasWarmCache);
+    if (res.colorCacheMiss && !hasWarmCache) {
+      return res;
+    }
+    if (res.colorCacheMiss) {
+      return sendSearch(true);
+    }
+    return res;
+  }
+
   async searchAssets(query: VaultSearchQuery, timeoutMs?: number): Promise<VaultPage<VaultAssetSummary>> {
     const decodedCursor = decodeVaultCursor(query.cursor);
 
@@ -619,47 +780,53 @@ export class VaultReadPool {
       return { items: res.items, nextCursor: encodeVaultCursor(res.nextCursor) };
     }
 
+    const effectiveTimeout = timeoutMs ?? this.opts?.defaultTimeoutMs ?? 10_000;
+    const deadlineAt = Date.now() + effectiveTimeout;
+
     // WAL-free color_revision handshake (max 1 retry with re-wait; NEVER silently return stale revision!)
     let targetRev = this.getCommittedColorRev();
     for (let attempt = 0; attempt < 2; attempt++) {
-      const caughtUp = await this.colorEngine.waitForRevision(targetRev, 50);
+      const waitCap =
+        attempt === 0
+          ? Math.max(5_000, Math.floor(effectiveTimeout * 0.7))
+          : Math.max(2_000, Math.floor(effectiveTimeout * 0.25));
+      const waitBudget = Math.min(waitCap, Math.max(50, deadlineAt - Date.now()));
+      const caughtUp = await this.colorEngine.waitForRevision(targetRev, waitBudget);
       if (!caughtUp) {
         targetRev = Math.max(targetRev, this.getCommittedColorRev());
         continue;
       }
       const requiredRev = Math.max(targetRev, this.colorEngine.getAppliedRev());
-      const scanRes = this.colorEngine.scan({
-        requiredRevision: requiredRev,
-        targetRgb: query.color.targetRgb,
-        accuracy: query.color.accuracy,
-        grayscaleOnly: query.color.grayscaleOnly,
-      });
-      if (!scanRes.ok) {
-        targetRev = Math.max(targetRev, this.getCommittedColorRev());
-        continue;
+      const colorCacheKey = buildColorCacheKey(requiredRev, query.color);
+      let cached = this.getCachedColorScan(requiredRev, colorCacheKey);
+
+      if (!cached) {
+        const scanRes = await this.colorEngine.scanAsync({
+          requiredRevision: requiredRev,
+          targetRgb: query.color.targetRgb,
+          accuracy: query.color.accuracy,
+          grayscaleOnly: query.color.grayscaleOnly,
+        });
+        if (!scanRes.ok) {
+          this.invalidateColorScanCache();
+          targetRev = Math.max(targetRev, this.getCommittedColorRev());
+          continue;
+        }
+        const wideThreshold = Math.max(100_000, Math.floor(scanRes.liveBlobCount * 0.35));
+        const wideHit = scanRes.matchedBlobIds.length > wideThreshold;
+        cached = {
+          appliedRev: scanRes.appliedRev,
+          liveBlobCount: scanRes.liveBlobCount,
+          matchedBlobIds: scanRes.matchedBlobIds,
+          wideHit,
+        };
+        const resolvedKey = buildColorCacheKey(scanRes.appliedRev, query.color);
+        this.putCachedColorScan(scanRes.appliedRev, resolvedKey, cached);
       }
 
-      const wideThreshold = Math.max(100_000, Math.floor(scanRes.liveBlobCount * 0.35));
-      const wideHit = scanRes.matchedBlobIds.length > wideThreshold;
-
-      const res = await this.dispatch<{
-        revisionMismatch: boolean;
-        snapshotColorRev: number;
-        items?: VaultAssetSummary[];
-        nextCursor?: VaultCursorPayload | null;
-      }>(
-        "search",
-        {
-          ...query,
-          cursor: decodedCursor,
-          colorFilter: {
-            expectedColorRevision: scanRes.appliedRev,
-            matchedBlobIds: scanRes.matchedBlobIds,
-            wideHit,
-          },
-        },
-        timeoutMs,
-      );
+      const resolvedKey = buildColorCacheKey(cached.appliedRev, query.color);
+      const remainingTimeout = Math.max(50, deadlineAt - Date.now());
+      const res = await this.dispatchColorSearch(query, decodedCursor, resolvedKey, cached, remainingTimeout);
 
       if (!res.revisionMismatch) {
         return {
@@ -667,7 +834,8 @@ export class VaultReadPool {
           nextCursor: encodeVaultCursor(res.nextCursor ?? null),
         };
       }
-      // Snapshot saw a newer/different color_revision -> close old snapshot (already closed in child), re-wait & retry once!
+      // Snapshot saw a newer/different color_revision -> invalidate cache, re-wait & retry once!
+      this.invalidateColorScanCache();
       targetRev = Math.max(res.snapshotColorRev, this.getCommittedColorRev());
     }
 
@@ -678,6 +846,7 @@ export class VaultReadPool {
     return this.dispatch("getAssetDetail", { assetUid });
   }
 
+  /** `afterId` accepts the opaque `blob:<phashVersion>:<blobId>` cursor returned by `nextCursor`. */
   async getPendingPhashItems(afterId: string | null, limit: number, version: number, imageExtensions: readonly string[]): Promise<VaultPage<VaultPhashCandidate>> {
     return this.dispatch("listPendingPhashItems", { afterId, limit, version, imageExtensions });
   }
@@ -711,16 +880,24 @@ export class VaultReadPool {
     }>("creatorDetail", { creatorId }, 60_000);
   }
 
-  listCreators(timeoutMs = 30_000) {
+  listCreators(timeoutMs = 60_000) {
     return this.dispatch<ReturnType<typeof import("./creators.js").listCreators>>("listCreators", {}, timeoutMs);
   }
 
-  creatorSortStats() {
-    return this.dispatch<ReturnType<typeof creatorSortStats>>("creatorSortStats", {}, 30_000);
+  listCreatorsSummary(timeoutMs = 60_000) {
+    return this.dispatch<ReturnType<typeof import("./creators.js").listCreatorsSummary>>("listCreatorsSummary", {}, timeoutMs);
   }
 
-  listCreatorsSummary() {
-    return this.dispatch<ReturnType<typeof listCreatorsSummary>>("listCreatorsSummary", {}, 30_000);
+  creatorSortStats(timeoutMs = 60_000) {
+    return this.dispatch<ReturnType<typeof import("./creators.js").creatorSortStats>>("creatorSortStats", {}, timeoutMs);
+  }
+
+  async getFolderTree(mode: "full" | "structure" = "full"): Promise<Array<Record<string, unknown>>> {
+    return this.dispatch("getFolderTree", mode, this.opts?.defaultTimeoutMs ?? 60_000);
+  }
+
+  async getFolderCovers(ids: string[], root: string | null): Promise<Array<{ uid: string; cover: string | null }>> {
+    return this.dispatch("getFolderCovers", { ids, root }, this.opts?.defaultTimeoutMs ?? 30_000);
   }
 
   pendingCreatorOriginals(id: string) {
@@ -795,9 +972,12 @@ export class VaultReadPool {
     try {
       if (this.useInline) {
         await this.dispatch("releaseQueryIndex", {}, 10_000);
+        this.inlineLastColorCache = null;
       } else {
         await Promise.all(this.slots.slice(0, -1).filter(slot => slot.child)
-          .map(slot => this.dispatch("releaseQueryIndex", {}, 10_000, slot)));
+          .map(slot => this.dispatch("releaseQueryIndex", {}, 10_000, slot).finally(() => {
+            slot.lastColorCache = null;
+          })));
       }
       if (this.closed) return "stale";
       renameSync(tmp, path);
@@ -846,6 +1026,7 @@ export class VaultReadPool {
    */
   async stopAndJoin(gracefulMs = 5_000, hardTimeoutMs = 10_000): Promise<void> {
     this.closed = true;
+    this.invalidateColorScanCache();
     if (this.inlineDb) {
       try {
         releaseQueryIndex();
@@ -918,6 +1099,17 @@ export class VaultReadPool {
     }
 
     await Promise.all(exitPromises);
+    if (this.opts?.indexPath) {
+      const tmp = this.opts.indexPath + ".building";
+      try {
+        rmSync(tmp, { force: true });
+        rmSync(`${tmp}-journal`, { force: true });
+        rmSync(`${tmp}-wal`, { force: true });
+        rmSync(`${tmp}-shm`, { force: true });
+      } catch {
+        // Ignore cleanup races during shutdown.
+      }
+    }
     if (this.unregisterClient) {
       this.unregisterClient();
       this.unregisterClient = null;

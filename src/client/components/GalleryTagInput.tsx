@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Tag, X } from "lucide-react";
 import { api } from "../api";
-import type { TagsOverviewResponse } from "../types";
+import { getTagIndex, matchTopTags } from "../tag-index";
+import type { TagSummary, TagsOverviewResponse } from "../types";
 import type { TagMatch } from "../../server/gallery-tag-dictionary";
 import type { OnlineGallerySource } from "../../server/online-gallery";
 
@@ -40,16 +41,20 @@ interface Props {
 
 export function GalleryTagInput({ source, label, query, onChange, fuzzy = false, suggestions = { online: true, local: true, dictionary: true } }: Props) {
   const input = useRef<HTMLInputElement>(null);
-  const [library, setLibrary] = useState<Result>("loading");
+  const [library, setLibrary] = useState<TagSummary[] | "loading" | "failed">("loading");
   const [caret, setCaret] = useState(0);
   const [active, setActive] = useState("");
   const [open, setOpen] = useState(false);
   const [composing, setComposing] = useState(false);
   useEffect(() => {
     void api<TagsOverviewResponse>("/api/tags")
-      .then(({ tags }) => setLibrary(tags.map(({ tag, count }) => ({ tag, count, translation: null }))))
+      .then(({ tags }) => setLibrary(tags))
       .catch(() => setLibrary("failed"));
   }, []);
+  const libraryIndex = useMemo(
+    () => (Array.isArray(library) ? getTagIndex(library) : null),
+    [library],
+  );
 
   const before = query.slice(0, caret).match(/[^\s,，]*$/u)?.[0] ?? "";
   const start = caret - before.length + (/^[-~]/.test(before) ? 1 : 0);
@@ -61,11 +66,13 @@ export function GalleryTagInput({ source, label, query, onChange, fuzzy = false,
   const rows = useMemo(() => {
     if (!q) return [];
     const key = q.toLowerCase();
-    const local = suggestions.local && Array.isArray(library) ? library.filter(item => {
-      const tag = item.tag.normalize("NFKC").toLowerCase();
-      return fuzzy ? tag.includes(key) : tag.startsWith(key);
-    })
-      .sort((a, b) => (b.count ?? 0) - (a.count ?? 0)).slice(0, 10) : [];
+    const local: TagMatch[] = suggestions.local && libraryIndex
+      ? matchTopTags(libraryIndex, q, {
+          mode: fuzzy ? "includes" : "startsWith",
+          limit: 10,
+          sortByCount: true,
+        }).map(({ tag, count }) => ({ tag, count, translation: null }))
+      : [];
     const base = Array.isArray(dictionary) ? dictionary : [];
     const remote = Array.isArray(online) ? online : [];
     const translations = new Map(base.map(item => [item.tag.toLowerCase(), item.translation]));
@@ -83,7 +90,7 @@ export function GalleryTagInput({ source, label, query, onChange, fuzzy = false,
     add(base, "BASE");
     add(local, "本地");
     return [...merged.values()].sort((a, b) => Number(b.tag.toLowerCase() === key) - Number(a.tag.toLowerCase() === key)).slice(0, 10);
-  }, [q, library, dictionary, online, label, fuzzy, suggestions.local]);
+  }, [q, libraryIndex, dictionary, online, label, fuzzy, suggestions.local]);
   const index = rows.findIndex(item => item.tag === active);
   function apply(tag: string) {
     const inserted = tag + (end === query.length ? " " : "");

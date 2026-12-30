@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, type Dirent } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, statfs, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import Database from "better-sqlite3";
@@ -317,69 +317,117 @@ export function verifyVaultEpochMonotonicity(libraryDbPath: string, epochStore?:
  * Startup Step ⑤: Recover GC `deleting` rows (checking physical object existence before reverting!),
  * reset `derived_jobs(running -> pending)`, and clean stale staging files while preserving `migration-state.sqlite*`.
  */
+function isWriterGateway(dbOrWriter: Database.Database | VaultWriterGateway): dbOrWriter is VaultWriterGateway {
+  return typeof (dbOrWriter as VaultWriterGateway).query === "function" && typeof (dbOrWriter as VaultWriterGateway).execute === "function";
+}
+
 export async function runStartupStep5Cleanup(
   canonicalVaultRoot: string,
-  db: Database.Database,
+  dbOrWriter: Database.Database | VaultWriterGateway,
   protection: ProtectionCatalog,
+  preReadStagingDirents?: readonly Dirent[],
 ): Promise<{ gcRecovered: number; derivedReset: number; stagingCleaned: number }> {
+  const runQuery = <T>(fn: (db: Database.Database) => T): T =>
+    isWriterGateway(dbOrWriter) ? dbOrWriter.query(fn) : fn(dbOrWriter);
+  const runWrite = async <T>(fn: (db: Database.Database) => T, label: string): Promise<T> =>
+    isWriterGateway(dbOrWriter)
+      ? dbOrWriter.execute(fn, { priority: "P0", isRecovery: true, label })
+      : dbOrWriter.transaction(() => fn(dbOrWriter))();
+
   let gcRecovered = 0;
   // Match the partial predicate of idx_blobs_gc so SQLite can seek directly to deleting rows.
-  const deletingBlobs = db
-    .prepare("SELECT id, content_hash, gc_generation FROM blobs WHERE gc_state IN ('pending_gc', 'deleting') AND gc_state = 'deleting'")
-    .all() as Array<{ id: number; content_hash: string; gc_generation: number }>;
+  const deletingBlobs = runQuery(
+    (db) =>
+      db
+        .prepare("SELECT id, content_hash, gc_generation FROM blobs WHERE gc_state IN ('pending_gc', 'deleting') AND gc_state = 'deleting'")
+        .all() as Array<{ id: number; content_hash: string; gc_generation: number }>,
+  );
 
-  for (const b of deletingBlobs) {
-    const objPath = objectAbsolutePath(canonicalVaultRoot, b.content_hash);
-    const existsOnDisk = existsSync(objPath);
-    const isProtected = protection.isHashProtected(b.content_hash);
-    if (isProtected && existsOnDisk) {
-      db.prepare("UPDATE blobs SET gc_state = 'pending_gc' WHERE id = ? AND gc_generation = ?").run(
-        b.id,
-        b.gc_generation,
-      );
-      gcRecovered += 1;
-    } else if (!isProtected) {
-      if (existsOnDisk) {
-        await durableUnlink(objPath, { ignoreMissing: true });
-      }
-      const colorRow = db.prepare("SELECT value FROM meta WHERE key = 'color_revision'").get() as { value: string };
-      const newRev = Number(colorRow.value) + 1;
-      const tx = db.transaction(() => {
-        const del = db.prepare("DELETE FROM blobs WHERE id = ? AND gc_generation = ?").run(b.id, b.gc_generation);
-        if (del.changes === 1) {
-          db.prepare("INSERT OR IGNORE INTO blob_color_tombstones (rev, blob_id) VALUES (?, ?)").run(newRev, b.id);
-          db.prepare("UPDATE meta SET value = ? WHERE key = 'color_revision'").run(String(newRev));
+  if (deletingBlobs.length > 0) {
+    const toRevert: Array<{ id: number; gc_generation: number }> = [];
+    const toDelete: Array<{ id: number; gc_generation: number }> = [];
+    for (const b of deletingBlobs) {
+      const objPath = objectAbsolutePath(canonicalVaultRoot, b.content_hash);
+      const existsOnDisk = existsSync(objPath);
+      const isProtected = protection.isHashProtected(b.content_hash);
+      if (isProtected && existsOnDisk) {
+        toRevert.push({ id: b.id, gc_generation: b.gc_generation });
+      } else if (!isProtected) {
+        if (existsOnDisk) {
+          await durableUnlink(objPath, { ignoreMissing: true });
         }
-      });
-      tx();
-      gcRecovered += 1;
+        toDelete.push({ id: b.id, gc_generation: b.gc_generation });
+      }
+      // Note: if isProtected && !existsOnDisk -> leave in deleting & audit reports missing protected object!
     }
-    // Note: if isProtected && !existsOnDisk -> leave in deleting & audit reports missing protected object!
+    if (toRevert.length > 0 || toDelete.length > 0) {
+      gcRecovered = await runWrite((db) => {
+        let count = 0;
+        if (toRevert.length > 0) {
+          const revertStmt = db.prepare("UPDATE blobs SET gc_state = 'pending_gc' WHERE id = ? AND gc_generation = ?");
+          for (const b of toRevert) {
+            revertStmt.run(b.id, b.gc_generation);
+            count += 1;
+          }
+        }
+        if (toDelete.length > 0) {
+          const colorRow = db.prepare("SELECT value FROM meta WHERE key = 'color_revision'").get() as { value: string };
+          let nextRev = Number(colorRow.value);
+          const deleteStmt = db.prepare("DELETE FROM blobs WHERE id = ? AND gc_generation = ?");
+          const tombstoneStmt = db.prepare("INSERT OR IGNORE INTO blob_color_tombstones (rev, blob_id) VALUES (?, ?)");
+          let bumped = false;
+          for (const b of toDelete) {
+            const del = deleteStmt.run(b.id, b.gc_generation);
+            if (del.changes === 1) {
+              nextRev += 1;
+              tombstoneStmt.run(nextRev, b.id);
+              bumped = true;
+            }
+            count += 1;
+          }
+          if (bumped) {
+            db.prepare("UPDATE meta SET value = ? WHERE key = 'color_revision'").run(String(nextRev));
+          }
+        }
+        return count;
+      }, "mount-step5-gc-recover");
+    }
   }
 
-  const derivedReset = db
-    .prepare("UPDATE derived_jobs SET status = 'pending', lease_owner = NULL, lease_expires_at = 0 WHERE status = 'running'")
-    .run().changes;
+  // Probe covering partial index idx_derived_jobs_lease first so clean mounts avoid a write transaction.
+  const hasRunningDerived = runQuery((db) =>
+    Boolean(db.prepare("SELECT 1 FROM derived_jobs WHERE status = 'running' LIMIT 1").get()),
+  );
+  const derivedReset = hasRunningDerived
+    ? await runWrite(
+        (db) =>
+          db
+            .prepare("UPDATE derived_jobs SET status = 'pending', lease_owner = NULL, lease_expires_at = 0 WHERE status = 'running'")
+            .run().changes,
+        "mount-step5-derived-reset",
+      )
+    : 0;
 
   // Clean staging/ while explicitly preserving `migration-state.sqlite*`, `quarantine/`, and `recovery-state.json`
   let stagingCleaned = 0;
   const stagingDir = join(canonicalVaultRoot, "staging");
-  if (existsSync(stagingDir)) {
-    const entries = await readdir(stagingDir);
-    for (const entry of entries) {
-      if (
-        entry === "quarantine" ||
-        entry === "recovery-state.json" ||
-        entry.startsWith("migration-state.sqlite")
-      ) {
-        continue;
-      }
-      const fullPath = join(stagingDir, entry);
-      const st = statSync(fullPath);
-      if (st.isFile()) {
-        await durableUnlink(fullPath, { ignoreMissing: true });
-        stagingCleaned += 1;
-      }
+  const dirents = preReadStagingDirents
+    ? preReadStagingDirents
+    : existsSync(stagingDir)
+      ? await readdir(stagingDir, { withFileTypes: true })
+      : [];
+  for (const entry of dirents) {
+    const name = entry.name;
+    if (
+      name === "quarantine" ||
+      name === "recovery-state.json" ||
+      name.startsWith("migration-state.sqlite")
+    ) {
+      continue;
+    }
+    if (entry.isFile()) {
+      await durableUnlink(join(stagingDir, name), { ignoreMissing: true });
+      stagingCleaned += 1;
     }
   }
 

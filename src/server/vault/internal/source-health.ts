@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { Source } from "../../creator-gallery.js";
+import type { Source } from "../../creator-keys.js";
 import { sites } from "../../subscription.js";
 
 export type SourceCheck = Pick<Source,"provider"|"tag"> & {

@@ -1,5 +1,30 @@
-import { useEffect, useState, useRef } from "react";
-import * as I from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeNonZeroRect } from "../virtual-rect";
+import {
+  ArrowUpRight,
+  Bell,
+  BellOff,
+  Check,
+  CheckCheck,
+  Copy,
+  Download,
+  Folder,
+  FolderHeart,
+  GitMerge,
+  Globe,
+  Link,
+  Pause,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Star,
+  Trash2,
+  UserRoundCog,
+  Users,
+  X,
+} from "lucide-react";
 import type { CreatorDirectory, CreatorDetail } from "../../server/vault/index";
 import { useCreatorOrder } from "../creator-order";
 import { api } from "../api";
@@ -86,17 +111,17 @@ export function CreatorRows({
     const targets = directory.creators.filter((c) => c.groups.includes(id) && c.provider).map((c) => c.id);
     return (
       <>
-        <Row icon={I.Pencil} run={() => edit({ id, name: g.name, kind: "renameGroup" })}>
+        <Row icon={Pencil} run={() => edit({ id, name: g.name, kind: "renameGroup" })}>
           重命名分组
         </Row>
-        <Row icon={I.Users} run={() => edit({ id, name: g.name, kind: "members" })}>
+        <Row icon={Users} run={() => edit({ id, name: g.name, kind: "members" })}>
           管理分组内创作者…
         </Row>
-        <Row icon={I.RefreshCw} disabled={!targets.length} run={() => sync(targets)}>
+        <Row icon={RefreshCw} disabled={!targets.length} run={() => sync(targets)}>
           一键同步组内创作者
         </Row>
         <Divider />
-        <Row danger icon={I.Trash2} run={() => removeGroup(id, g.name)}>
+        <Row danger icon={Trash2} run={() => removeGroup(id, g.name)}>
           删除分组…
         </Row>
       </>
@@ -122,14 +147,14 @@ export function CreatorRows({
       .catch(report);
   const home = (
     <Row
-      icon={I.Globe}
+      icon={Globe}
       disabled={!links.length}
       run={() => window.open(links[0]?.[1], "_blank", "noopener,noreferrer")}
       sub={
         links.length > 1 ? (
           <>
             {links.map(([label, url]) => (
-              <Row key={label} icon={I.ArrowUpRight} run={() => window.open(url, "_blank", "noopener,noreferrer")}>
+              <Row key={label} icon={ArrowUpRight} run={() => window.open(url, "_blank", "noopener,noreferrer")}>
                 {label}
               </Row>
             ))}
@@ -145,32 +170,32 @@ export function CreatorRows({
       {active ? (
         <>
           {task && (
-            <Row icon={I.Pause} run={() => control("pause")}>
+            <Row icon={Pause} run={() => control("pause")}>
               暂停同步
             </Row>
           )}
-          <Row icon={I.X} run={() => control("cancel")}>
+          <Row icon={X} run={() => control("cancel")}>
             取消同步
           </Row>
         </>
       ) : plan?.review ? (
-        <Row icon={I.CheckCheck} run={review}>
+        <Row icon={CheckCheck} run={review}>
           审核同步作品…
         </Row>
       ) : plan && !task ? (
         <Row
-          icon={I.RefreshCw}
+          icon={RefreshCw}
           run={() => request(profileId, id, "start", { planId: plan.id }).then(refresh).catch(report)}
         >
           继续同步
         </Row>
       ) : (
         <>
-          <Row icon={I.RefreshCw} disabled={!configured || !status} run={() => (resume ? control("resume") : sync([id]))}>
+          <Row icon={RefreshCw} disabled={!configured || !status} run={() => (resume ? control("resume") : sync([id]))}>
             {resume ? (task?.state === "failed" ? "重试同步" : "继续同步") : topic ? "立即同步" : "立即同步作品"}
           </Row>
           {!active && !plan && !resume && (
-            <Row icon={I.Download} disabled={!configured || !status} run={() => {
+            <Row icon={Download} disabled={!configured || !status} run={() => {
               if (window.confirm("手动全部同步将重新扫描该创作者的全部作品，并下载本地缺失的媒体（包括此前已删除的自动同步文件）。继续？")) {
                 sync([id], true);
               }
@@ -181,7 +206,7 @@ export function CreatorRows({
         </>
       )}
       <Row
-        icon={I.FolderHeart}
+        icon={FolderHeart}
         sub={
           <>
             {directory.groups.map((g) => (
@@ -189,14 +214,14 @@ export function CreatorRows({
                 keep
                 active={groups.includes(g.id)}
                 key={g.id}
-                icon={groups.includes(g.id) ? I.Check : I.Folder}
+                icon={groups.includes(g.id) ? Check : Folder}
                 run={() => mutate("group", { groupId: g.id, member: !groups.includes(g.id) })}
               >
                 {g.name}
               </Row>
             ))}
             {!!directory.groups.length && <Divider />}
-            <Row icon={I.Plus} run={() => edit({ kind: "newGroup", name: "", id })}>
+            <Row icon={Plus} run={() => edit({ kind: "newGroup", name: "", id })}>
               新建分组…
             </Row>
           </>
@@ -212,14 +237,14 @@ export function CreatorRows({
       {topic ? (
         <>
           {home}
-          <Row icon={I.Link} run={() => edit({ kind: "bind", id, name })}>
+          <Row icon={Link} run={() => edit({ kind: "bind", id, name })}>
             绑定到创作者…
           </Row>
         </>
       ) : (
         <>
           <Row
-            icon={I.UserRoundCog}
+            icon={UserRoundCog}
             disabled={!configured}
             run={async () => {
               const results = await Promise.allSettled([
@@ -233,44 +258,46 @@ export function CreatorRows({
             同步头像与资料
           </Row>
           <Row
-            icon={subscribed ? I.BellOff : I.Bell}
+            icon={subscribed ? BellOff : Bell}
             disabled={!configured && !subscribed}
             run={() => mutate("update", { subscribed: !subscribed })}
           >
             {subscribed ? "取消订阅" : "订阅"}
           </Row>
           <Divider />
-          <Row icon={I.Star} run={() => mutate("update", { favorite: !favorite })}>
+          <Row icon={Star} run={() => mutate("update", { favorite: !favorite })}>
             {favorite ? "取消收藏" : "收藏"}
           </Row>
-          <Row icon={I.CheckCheck} disabled={!detail?.unread} run={() => mutate("readCreatorFeed", {})}>
+          <Row icon={CheckCheck} disabled={!detail?.unread} run={() => mutate("readCreatorFeed", {})}>
             全部标为已读
           </Row>
           <Divider />
-          <Row icon={I.Pencil} disabled={!detail} run={() => edit({ kind: "edit", id, name, note: detail?.note })}>
+          <Row icon={Pencil} disabled={!detail} run={() => edit({ kind: "edit", id, name, note: detail?.note })}>
             编辑创作者信息…
           </Row>
           {home}
-          <Row icon={I.Copy} run={() => navigator.clipboard.writeText(name).catch(report)}>
+          <Row icon={Copy} run={() => navigator.clipboard.writeText(name).catch(report)}>
             复制名称
           </Row>
           {!topic && openShare && <ShareRow target={{ kind: "creator", id, name }} open={openShare} />}
           <Divider />
-          <Row icon={I.Sparkles} run={() => similar("creator:" + id)}>
+          <Row icon={Sparkles} run={() => similar("creator:" + id)}>
             检查相似图片
           </Row>
-          <Row icon={I.GitMerge} run={() => edit({ kind: "merge", id, name })}>
+          <Row icon={GitMerge} run={() => edit({ kind: "merge", id, name })}>
             合并到其他创作者…
           </Row>
         </>
       )}
       <Divider />
-      <Row icon={I.Trash2} danger run={() => remove(topic ? "source" : "creator", id, name)}>
+      <Row icon={Trash2} danger run={() => remove(topic ? "source" : "creator", id, name)}>
         {topic ? "删除来源…" : "删除创作者…"}
       </Row>
     </>
   );
 }
+
+const observePeopleRect = observeNonZeroRect<HTMLDivElement, Element>({ width: 320, height: 320 });
 
 export function CreatorEditor({
   value,
@@ -298,9 +325,39 @@ export function CreatorEditor({
   }, []);
   const [changes, setChanges] = useState(new Map<string, boolean>());
   const merge = kind === "merge" || kind === "bind";
-  const people = directory.creators.filter(
-    (c) => !c.topic && c.id !== id && c.name.toLowerCase().includes(filter.toLowerCase()),
+  const eligiblePeople = useMemo(
+    () =>
+      directory.creators
+        .filter((c) => !c.topic && c.id !== id)
+        .map((creator) => ({ creator, lower: creator.name.toLowerCase() })),
+    [directory.creators, id],
   );
+  const people = useMemo(() => {
+    const needle = filter.toLowerCase();
+    if (!needle) return eligiblePeople.map((entry) => entry.creator);
+    return eligiblePeople.filter((entry) => entry.lower.includes(needle)).map((entry) => entry.creator);
+  }, [eligiblePeople, filter]);
+  const listRef = useRef<HTMLDivElement>(null);
+  const peopleVirtualizer = useVirtualizer({
+    enabled: merge || kind === "members",
+    count: people.length,
+    getScrollElement: () => listRef.current,
+    observeElementRect: observePeopleRect,
+    getItemKey: (index) => people[index]?.id ?? index,
+    estimateSize: () => 32,
+    measureElement: (el) => {
+      const height = el.getBoundingClientRect().height;
+      return height > 0 ? height : 32;
+    },
+    overscan: 6,
+    initialRect: { width: 320, height: 320 },
+  });
+  const virtualizerRef = useRef(peopleVirtualizer);
+  virtualizerRef.current = peopleVirtualizer;
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+    virtualizerRef.current.scrollToOffset(0);
+  }, [filter, kind, id]);
   async function save() {
     setBusy(true);
     try {
@@ -345,17 +402,36 @@ export function CreatorEditor({
               : ""}
           </p>
           <input placeholder="搜索创作者" value={filter} onChange={(e) => setFilter(e.target.value)} />
-          <div className="ctx-people">
-            {people.map((c) => (
-              <label key={c.id}>
-                <input
-                  type={merge ? "radio" : "checkbox"}
-                  checked={merge ? target === c.id : (changes.get(c.id) ?? c.groups.includes(id))}
-                  onChange={(e) => (merge ? setTarget(c.id) : setChanges(new Map(changes).set(c.id, e.target.checked)))}
-                />
-                {c.name}
-              </label>
-            ))}
+          <div ref={listRef} className="ctx-people">
+            <div style={{ position: "relative", height: peopleVirtualizer.getTotalSize(), width: "100%" }}>
+              {peopleVirtualizer.getVirtualItems().map((vRow) => {
+                const c = people[vRow.index];
+                if (!c) return null;
+                return (
+                  <label
+                    key={c.id}
+                    data-index={vRow.index}
+                    ref={peopleVirtualizer.measureElement}
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      left: 0,
+                      width: "100%",
+                      transform: `translateY(${vRow.start}px)`,
+                    }}
+                  >
+                    <input
+                      type={merge ? "radio" : "checkbox"}
+                      checked={merge ? target === c.id : (changes.get(c.id) ?? c.groups.includes(id))}
+                      onChange={(e) =>
+                        merge ? setTarget(c.id) : setChanges(new Map(changes).set(c.id, e.target.checked))
+                      }
+                    />
+                    {c.name}
+                  </label>
+                );
+              })}
+            </div>
           </div>
         </>
       ) : (

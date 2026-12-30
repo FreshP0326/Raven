@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { Provider } from "../../creator-gallery.js";
+import type { Provider } from "../../creator-keys.js";
 
 type Binding = {
   id: string;

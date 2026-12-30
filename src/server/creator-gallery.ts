@@ -1,3 +1,5 @@
+import { isPrivateOrLocalHost, postKey, resolvePostUrl, type Post, type Source } from "./creator-keys.js";
+export { postKey, type Post, type Source } from "./creator-keys.js";
 import { type SyncSettings, CreatorInputError, isRecord, validateGalleryUrl } from "./vault/index.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -218,33 +220,6 @@ export async function writeGalleryDlTempConfig(
   }
 }
 
-export type Post = {
-  provider: Provider;
-  id: string;
-  custom?: { url: string; position: number; after?: string; postUrl?: string };
-  page?: number;
-  pages?: number;
-  md5: string;
-  rating: string;
-  tags: string[];
-  mediaUrl?: string;
-  fallbackMediaUrl?: string;
-  mediaKind?: "image" | "video";
-  postUrl?: string;
-  referer?: string;
-  createdAt?: string;
-};
-
-export type Source = {
-  probeOnly?: boolean;
-  provider: Provider;
-  tag: string;
-  after?: string;
-  afterId?: string;
-  lastPostCount?: number;
-  postCountVerifiedAt?: number;
-};
-
 export type FeedEntry = { posts: Post[]; maxId?: string; postCount?: number };
 
 /** Cursor for the next request. append persists this page before advancing. */
@@ -296,16 +271,6 @@ const GALLERY_CDN_EXACT_HOSTS = new Set([
   "downloads.fanbox.cc", "pixiv.pximg.net",
 ]);
 
-function isPrivateOrLocalHost(rawHost: string): boolean {
-  const host = rawHost.toLowerCase().replace(/\.+$/, "").replace(/^\[|\]$/g, "");
-  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan")) {
-    return true;
-  }
-  if (ipaddr.isValid(host)) {
-    return ipaddr.process(host).range() !== "unicast";
-  }
-  return false;
-}
 
 export function safeMediaUrl(provider: Provider, rawUrl: unknown, sourceUrl?: string): string | undefined {
   if (typeof rawUrl !== "string") return undefined;
@@ -433,29 +398,10 @@ export function decodeHtmlEntities(raw: string): string {
 }
 
 export function postUrl(post: Post) {
-  const { provider, id, custom } = post;
-  if (post.postUrl) {
-    let parsed: URL;
-    try { parsed = new URL(post.postUrl); } catch { throw new CreatorInputError("无效的作品地址"); }
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || isPrivateOrLocalHost(parsed.hostname)) {
-      throw new CreatorInputError("无效的作品地址");
-    }
-    return parsed.href;
-  }
-  if (provider === "gallery" && custom) return validateGalleryUrl(custom.url);
-  if (provider === "x") {
-    if (!/^\d+$/.test(id)) throw new CreatorInputError("无效的推文编号");
-    return "https://x.com/i/web/status/" + id;
-  }
-  if (provider === "bilibili") {
-    if (/^BV[A-Za-z0-9]+$/i.test(id)) return "https://www.bilibili.com/video/" + id;
-    if (/^\d+$/.test(id)) return "https://www.bilibili.com/opus/" + id;
-    throw new CreatorInputError("无效的 Bilibili 作品编号");
-  }
-  if (!/^\d+$/.test(id)) throw new CreatorInputError("无效的作品编号");
-  if (provider === "pixiv") return "https://www.pixiv.net/artworks/" + id;
-  return provider === "gelbooru" ? "https://gelbooru.com/index.php?page=post&s=view&id=" + id
-    : "https://danbooru.donmai.us/posts/" + id;
+  return resolvePostUrl(post, {
+    validateGalleryUrl,
+    createInputError: (message) => new CreatorInputError(message),
+  });
 }
 
 const galleryFields = "{category}\t{id}\t{filename}\t{num}\t{md5}\t{rating}\t{tags}\t{_url}";
@@ -512,10 +458,6 @@ export function parsePosts(provider: Provider, output: string) {
     });
   }
   return posts;
-}
-
-export function postKey(post: Post) {
-  return post.provider + ":" + post.id + (post.page === undefined ? "" : ":p" + post.page);
 }
 
 export async function pixivFollowing(id: unknown, signal: AbortSignal) {

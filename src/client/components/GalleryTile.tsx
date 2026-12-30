@@ -8,6 +8,7 @@ import { markStartup } from "../startup";
 import {
   getCachedThumbnailContent,
   mayHaveTransparency,
+  needsThumbnailInspection,
   scheduleThumbnailInspection,
   thumbnailBackgroundColor,
   type ThumbnailBackground,
@@ -170,13 +171,16 @@ export const GalleryTile = memo(function GalleryTile({
   const src = `${renderedPreview ? `${baseUrl}&design=1` : baseUrl}${thumbnailRetryVersion > 0 ? `&thumbRetry=${thumbnailRetryVersion}` : ""}`;
 
   const canBeTransparent = !isListView && mayHaveTransparency(item.ext);
+  const shouldInspect = canBeTransparent && needsThumbnailInspection(thumbnailBackground);
   const cacheKey = `${item.id}:${item.modificationTime}:${display.thumbnailQuality}:${thumbnailRetryVersion}`;
   const [thumbState, setThumbState] = useState<{ key: string; content: ThumbnailContent | undefined }>(() => ({
     key: cacheKey,
-    content: canBeTransparent ? getCachedThumbnailContent(cacheKey) : undefined,
+    content: shouldInspect ? getCachedThumbnailContent(cacheKey) : undefined,
   }));
-  const thumbContent = canBeTransparent
-    ? (thumbState.key === cacheKey ? thumbState.content : getCachedThumbnailContent(cacheKey))
+  const thumbContent = shouldInspect
+    ? (thumbState.key === cacheKey && thumbState.content !== undefined
+        ? thumbState.content
+        : getCachedThumbnailContent(cacheKey))
     : undefined;
 
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -184,7 +188,7 @@ export const GalleryTile = memo(function GalleryTile({
 
   const handleImageReady = useCallback((el: HTMLImageElement): void => {
     el.classList.add("is-loaded");
-    if (!canBeTransparent) return;
+    if (!shouldInspect) return;
     const cached = getCachedThumbnailContent(cacheKey);
     if (cached !== undefined) {
       if (cached !== "opaque") {
@@ -203,7 +207,7 @@ export const GalleryTile = memo(function GalleryTile({
         ));
       }
     });
-  }, [cacheKey, canBeTransparent]);
+  }, [cacheKey, shouldInspect]);
 
   useLayoutEffect(() => {
     const el = imgRef.current;
@@ -240,7 +244,13 @@ export const GalleryTile = memo(function GalleryTile({
               : item.mediaType === "design" ? FileImage
                 : File;
 
-  const mediaBackground = isListView ? "transparent" : thumbnailBackgroundColor(thumbnailBackground, thumbContent, item.palette);
+  const mediaBackground = isListView
+    ? "transparent"
+    : thumbnailBackgroundColor(
+        thumbnailBackground,
+        thumbContent,
+        canBeTransparent && thumbnailBackground === "theme" ? null : item.palette,
+      );
   const mediaContent = showBookmark
     ? <Bookmark key={item.id} id={item.id} name={item.name} />
     : originalsAllowed && item.previewCapability === "font-sample"

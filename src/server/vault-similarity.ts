@@ -10,9 +10,10 @@ export function vaultSimilarityKey(vault: VaultApplicationService): string | nul
   return lifecycleState === "RUNNING" ? `${vaultId}:${incarnationId}` : null;
 }
 
-async function readVaultImage(vault: VaultApplicationService, itemId: string): Promise<Buffer | null> {
+async function readVaultImage(vault: VaultApplicationService, item: SimilaritySourceItem): Promise<Buffer | null> {
   try {
-    const media = await vault.openImageForHash(itemId);
+    const hint = item.contentHash ? { contentHash: item.contentHash, ext: item.ext, name: item.name } : undefined;
+    const media = await vault.openImageForHash(item.id, hint);
     try {
       return await buffer(media.stream);
     } finally {
@@ -92,7 +93,7 @@ export function vaultSimilaritySource(vault: VaultApplicationService): Similarit
       return items;
     },
     async readThumbnail(item) {
-      return readVaultImage(vault, item.id);
+      return readVaultImage(vault, item);
     },
     getCachedPhashes(itemIds) {
       return vault.getCachedPhashes(itemIds);
@@ -109,7 +110,7 @@ export function vaultSimilaritySource(vault: VaultApplicationService): Similarit
 export function vaultPhashPrecomputeSource(vault: VaultApplicationService): PhashPrecomputeSource {
   return {
     getPendingPhashItems: (afterId, limit) => vault.getPendingPhashItems(afterId, limit),
-    readThumbnail: (item) => readVaultImage(vault, item.id),
+    readThumbnail: (item) => readVaultImage(vault, item),
     saveCachedPhashes: (entries) => vault.saveCachedPhashes(entries),
   };
 }

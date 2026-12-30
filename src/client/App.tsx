@@ -38,8 +38,17 @@ import { useClipboardImport } from "./useClipboardImport";
 import { ReadFeedButton } from "./components/ReadFeedButton";
 import { useCreatorDirectory } from "./useCreatorDirectory";
 import { creatorParams, type CreatorSelection } from "./creator-selection";
-import { editBatch, restoreChanges, snapshots } from "./organize";
+import { editBatch, patchItemDetailsCache, restoreChanges, setBatchPreviousSupport, snapshots } from "./organize";
 import { useOpenPresence, usePresence, useSlidingIndicator } from "./motion";
+import {
+  buildBootstrapSearchParams,
+  persistLastSearchKey,
+  readSavedSearchForBootstrap,
+  searchStorageKeyFor,
+  type SavedSearchState,
+} from "./bootstrap-state";
+import { createResilientPoller } from "./resilient-poll";
+import { collectSelectAllItems } from "./select-all";
 import { markStartup } from "./startup";
 import { Activity, lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FocusEvent as ReactFocusEvent } from "react";
@@ -232,19 +241,6 @@ const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
 const EMPTY_FOLDERS: Folder[] = [];
 const MAX_TRASH_SELECTION = 50_000;
 
-interface SavedSearchState {
-  query: string;
-  folder: string | null;
-  sort: GallerySort;
-  sortOrder?: GallerySortOrder;
-  includeSubfolders: boolean;
-  shapes: ShapeFilterKey[];
-  customShapeWidth: string;
-  customShapeHeight: string;
-  color: string;
-  colorAccuracy: number;
-}
-
 function randomSeed(): number {
   const values = new Uint32Array(1);
   crypto.getRandomValues(values);
@@ -327,6 +323,8 @@ export default function App() {
   const sort = selectedSort === "published" && library?.engine === "eagle" ? "newest" : selectedSort;
   const [sortOrder, setSortOrder] = useState<GallerySortOrder>("desc");
   const [shuffleSeed, setShuffleSeed] = useState(randomSeed);
+  const shuffleSeedRef = useRef(shuffleSeed);
+  shuffleSeedRef.current = shuffleSeed;
   const [galleryDisplay, setGalleryDisplay] = useState<GalleryDisplayPreferences>(() => readGalleryDisplayPreferences());
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => readBooleanFlag(INSPECTOR_OPEN_STORAGE_KEY));
   const inspectorOpenRef = useRef(inspectorOpen);
@@ -444,6 +442,9 @@ export default function App() {
   const compareOrigin = useRef<DOMRect | undefined>(undefined);
   const [compareItems, setCompareItems] = useState<GalleryItem[] | null>(null);
   const [allTags, setAllTags] = useState<TagSummary[] | null>(null);
+  const allTagsRef = useRef<TagSummary[] | null>(null);
+  allTagsRef.current = allTags;
+  const tagsLoadingRef = useRef(false);
   const tagRequest = useRef(0);
   const [mediaAccess, setMediaAccess] = useState<MediaAccess | null>(null);
   const libraryRequest = useRef(0);
@@ -467,9 +468,7 @@ export default function App() {
   const mediaAccessRefreshedAt = useRef(0);
   const searchStorageKey = useMemo(() => {
     if (!library) return null;
-    const scope =
-      library.role === "share" ? `share-${library.access?.shareId ?? "unknown"}` : (library.role ?? "anonymous");
-    return `viewer.search.v2:${library.profileId}:${scope}`;
+    return searchStorageKeyFor(library);
   }, [library]);
 
   useEffect(() => {
@@ -480,33 +479,23 @@ export default function App() {
     }
     const profileId = library.profileId;
     let since: number | undefined;
-    let timer: number | undefined;
     let finishTimer: number | undefined;
     let wasRunning = false;
-    let inFlight = false;
-    let queuedRefresh = false;
     let lastActivityJson = "";
-    const abort = new AbortController();
-    const poll = async () => {
-      if (inFlight) {
-        queuedRefresh = true;
-        return;
-      }
-      inFlight = true;
-      window.clearTimeout(timer);
-      timer = undefined;
-      let interval = 15000;
-      try {
+    const poller = createResilientPoller({
+      baseBackoffMs: 3_000,
+      maxBackoffMs: 60_000,
+      async poll(signal) {
         const activity = await api<CreatorActivity>(
           "/api/admin/creator-sync",
           {
             method: "POST",
             headers: { "x-raven-admin": "1" },
-            signal: abort.signal,
+            signal,
             body: JSON.stringify({ profileId, action: "activity", since }),
           },
         );
-        if (abort.signal.aborted) return;
+        if (signal.aborted) return null;
         const nextActivityJson = JSON.stringify(activity);
         if (nextActivityJson !== lastActivityJson) {
           lastActivityJson = nextActivityJson;
@@ -531,46 +520,20 @@ export default function App() {
           }
         }
         if (since === undefined) since = activity.updated;
-        if (liveWork) {
-          interval = document.hidden ? 5000 : 1500;
-        } else if (activity.pending > 0) {
-          interval = 3000;
-        } else {
-          if (activity.updated > since && activity.failed)
-            notify("import", "error", activity.failed + " 项同步或转换失败，可在同步记录中重试");
-          since = activity.updated;
-        }
-      } catch {
-        /* Connection failures are handled by the existing health indicator. */
-      } finally {
-        inFlight = false;
-      }
-      if (abort.signal.aborted) return;
-      if (queuedRefresh) {
-        queuedRefresh = false;
-        void poll();
-        return;
-      }
-      timer = window.setTimeout(() => void poll(), interval);
-    };
-    const triggerNow = () => {
-      if (abort.signal.aborted) return;
-      window.clearTimeout(timer);
-      timer = undefined;
-      void poll();
-    };
-    const handleVisibilityChange = () => {
-      if (!document.hidden) triggerNow();
-    };
+        if (liveWork) return 1500;
+        if (activity.pending > 0) return 3000;
+        if (activity.updated > since && activity.failed)
+          notify("import", "error", activity.failed + " 项同步或转换失败，可在同步记录中重试");
+        since = activity.updated;
+        return 15000;
+      },
+    });
+    const triggerNow = () => poller.triggerNow();
     window.addEventListener(SYNC_ACTIVITY_EVENT, triggerNow);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    void poll();
     return () => {
-      abort.abort();
-      window.clearTimeout(timer);
+      poller.stop();
       window.clearTimeout(finishTimer);
       window.removeEventListener(SYNC_ACTIVITY_EVENT, triggerNow);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [canBrowseCreators, library?.profileId, notify]);
 
@@ -939,6 +902,8 @@ export default function App() {
             if (epoch !== sessionEpoch.current || request !== libraryRequest.current) return null;
             loadedLibrarySyncAt.current = response.index.lastSyncAt;
             setTreeState("ready");
+            libraryTreeLoaded.current = true;
+            setBatchPreviousSupport(response.profileId, Boolean(response.capabilities?.batchUpdatePrevious));
             setLibrary(response);
             updateMediaAccess(response.mediaAccess);
             return response;
@@ -961,6 +926,8 @@ export default function App() {
         if (epoch !== sessionEpoch.current || request !== libraryRequest.current) return null;
         loadedLibrarySyncAt.current = response.index.lastSyncAt;
         setTreeState("ready");
+        libraryTreeLoaded.current = true;
+        setBatchPreviousSupport(response.profileId, Boolean(response.capabilities?.batchUpdatePrevious));
         setLibrary(response);
         updateMediaAccess(response.mediaAccess);
         return response;
@@ -1035,24 +1002,102 @@ export default function App() {
     setAuthenticated(null);
     try {
       const tier = detectClientMediaTier();
-      const pageLimit = tier === "compact" ? 24 : 60;
-      // Let the first page use the warm reader before the sidebar requests the tree.
-      const bootstrapParams = new URLSearchParams({ limit: String(pageLimit), tier, skipFolders: "1" });
+      const preBoot = readSavedSearchForBootstrap();
+      const preSaved = preBoot?.state ?? null;
+      const savedNormalized = normalizeSortAndOrder(preSaved?.sort, preSaved?.sortOrder);
+      let lowZoom = false;
+      if (tier !== "compact" && typeof localStorage !== "undefined") {
+        try {
+          const zoom = Number(localStorage.getItem("raven-gallery-zoom"));
+          lowZoom = Number.isFinite(zoom) && zoom > 0 && zoom <= 70;
+        } catch { /* ignore */ }
+      }
+      const pageLimit = tier === "compact" ? 24 : savedNormalized.sort === "random" ? 32 : lowZoom ? 120 : 60;
+      const skipFolders = !isWidescreenRef.current || sidebarCollapsedRef.current;
+      const bootstrapParams = buildBootstrapSearchParams(preSaved, {
+        pageLimit,
+        tier,
+        skipFolders,
+        shuffleSeed: shuffleSeedRef.current,
+      });
       const response = await api<BootstrapResponse>(`/api/bootstrap?${bootstrapParams}`);
       if (epoch !== sessionEpoch.current) return;
       markStartup("bootstrap");
       loadedLibrarySyncAt.current = response.library.index.lastSyncAt;
-      skipNextInitialLoad.current = true;
       setTreeState(response.library.folders?.length ? "ready" : "idle");
+      setBatchPreviousSupport(response.library.profileId, Boolean(response.library.capabilities?.batchUpdatePrevious));
+      const actualKey = searchStorageKeyFor(response.library);
+      persistLastSearchKey(actualKey);
+      const hasActualSaved = (() => {
+        try {
+          return typeof localStorage !== "undefined" && Boolean(localStorage.getItem(actualKey));
+        } catch {
+          return false;
+        }
+      })();
+      const bootMatchedSaved = preBoot ? preBoot.key === actualKey : !hasActualSaved;
+      if (bootMatchedSaved) {
+        restoredSearchKey.current = actualKey;
+        skipNextInitialLoad.current = true;
+        const appliedQuery = preSaved && typeof preSaved.query === "string" ? preSaved.query : "";
+        const appliedFolder = preSaved && typeof preSaved.folder === "string" ? preSaved.folder : null;
+        const appliedIncludeSubfolders = Boolean(preSaved && typeof preSaved.includeSubfolders === "boolean" ? preSaved.includeSubfolders : false);
+        const appliedShapes = preSaved && Array.isArray(preSaved.shapes) ? preSaved.shapes : [];
+        const appliedCustomW = preSaved && typeof preSaved.customShapeWidth === "string" ? preSaved.customShapeWidth : "";
+        const appliedCustomH = preSaved && typeof preSaved.customShapeHeight === "string" ? preSaved.customShapeHeight : "";
+        const appliedColorValue = preSaved && typeof preSaved.color === "string" ? preSaved.color : "";
+        const appliedColorAcc = preSaved && typeof preSaved.colorAccuracy === "number" ? preSaved.colorAccuracy : 20;
+        if (preSaved) {
+          if (appliedQuery !== "") {
+            setQuery(appliedQuery);
+            setDebouncedQuery(appliedQuery.trim());
+          }
+          if (appliedFolder !== null) setFolder(appliedFolder);
+          if (savedNormalized.sort !== "newest") setSort(savedNormalized.sort);
+          if (savedNormalized.sortOrder !== defaultSortOrderFor("newest")) setSortOrder(savedNormalized.sortOrder);
+          if (typeof preSaved.includeSubfolders === "boolean") setIncludeSubfolders(preSaved.includeSubfolders);
+          if (appliedShapes.length > 0) setShapes(appliedShapes);
+          if (appliedCustomW !== "") setCustomShapeWidth(appliedCustomW);
+          if (appliedCustomH !== "") setCustomShapeHeight(appliedCustomH);
+          if (appliedColorValue !== "") {
+            setColor(appliedColorValue);
+            setAppliedColor(appliedColorValue);
+          }
+          if (appliedColorAcc !== 20) {
+            setColorAccuracy(appliedColorAcc);
+            setAppliedColorAccuracy(appliedColorAcc);
+          }
+        }
+        const cacheParams = galleryPageParams({
+          creatorQuery: "",
+          creatorMode: false,
+          activeWork: null,
+          sort: savedNormalized.sort,
+          sortOrder: savedNormalized.sortOrder,
+          shuffleSeed: shuffleSeedRef.current,
+          folder: appliedFolder,
+          includeSubfolders: appliedIncludeSubfolders,
+          trashView: false,
+          debouncedQuery: appliedQuery.trim(),
+          shapes: appliedShapes,
+          customShapeWidth: appliedCustomW,
+          customShapeHeight: appliedCustomH,
+          appliedColor: appliedColorValue,
+          appliedColorAccuracy: appliedColorAcc,
+          cursor: null,
+        }, true);
+        cacheFirstPage(cacheParams.toString(), response.page);
+      } else {
+        skipNextInitialLoad.current = false;
+      }
+      libraryTreeRequested.current = false;
+      libraryTreeLoaded.current = !skipFolders || (response.library.folders?.length ?? 0) > 0;
       setLibrary(response.library);
       loadedContentRevision.current = response.library.contentRevision;
       setItems(response.page.items);
       setCursor(response.page.nextCursor);
       setHasMore(Boolean(response.page.nextCursor));
       updateMediaAccess(response.page.mediaAccess ?? response.library.mediaAccess);
-      const cacheParams = new URLSearchParams({ limit: String(pageLimit), sort: "newest" });
-      if (tier === "compact") cacheParams.set("tier", "compact");
-      cacheFirstPage(cacheParams.toString(), response.page);
       setBootstrapError("");
       setAuthenticated(true);
     } catch (error) {
@@ -1103,7 +1148,7 @@ export default function App() {
   useEffect(() => {
     if (!authenticated || !indexSyncRunning) return;
     const timer = window.setInterval(() => {
-      if (!document.hidden) void refreshStatus();
+      if (!document.hidden && navigator.onLine !== false) void refreshStatus();
     }, 2500);
     return () => window.clearInterval(timer);
   }, [authenticated, indexSyncRunning, refreshStatus]);
@@ -1113,20 +1158,25 @@ export default function App() {
     const pollIntervalMs = detectClientMediaTier() === "compact" ? 30_000 : 10_000;
     let lastHealthCheckAt = Date.now();
     const runStatusCheck = (): void => {
-      if (document.hidden) return;
+      if (document.hidden || navigator.onLine === false) return;
       lastHealthCheckAt = Date.now();
       void refreshStatus();
     };
     const timer = window.setInterval(runStatusCheck, pollIntervalMs);
     const onVisibilityChange = (): void => {
-      if (!document.hidden && Date.now() - lastHealthCheckAt >= 5_000) {
+      if (!document.hidden && navigator.onLine !== false && Date.now() - lastHealthCheckAt >= 5_000) {
         runStatusCheck();
       }
     };
+    const onOnline = (): void => {
+      if (!document.hidden) runStatusCheck();
+    };
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", onOnline);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", onOnline);
       pageAbort.current?.abort();
     };
   }, [loadBootstrap, refreshStatus]);
@@ -1247,6 +1297,7 @@ export default function App() {
     const timer = window.setTimeout(() => {
       try {
         localStorage.setItem(searchStorageKey, JSON.stringify(state));
+        persistLastSearchKey(searchStorageKey);
       } catch { /* ignore */ }
     }, 250);
     return () => window.clearTimeout(timer);
@@ -1879,21 +1930,30 @@ export default function App() {
 
   const refreshTagsSummary = useCallback(() => {
     const request = ++tagRequest.current;
+    tagsLoadingRef.current = true;
     void fetchTagsOverview()
       .then((overview) => {
-        if (request === tagRequest.current) setAllTags(overview.tags);
+        if (request === tagRequest.current) {
+          tagsLoadingRef.current = false;
+          setAllTags(overview.tags);
+        }
       })
       .catch(() => {
-        if (request === tagRequest.current) setAllTags(null);
+        if (request === tagRequest.current) {
+          tagsLoadingRef.current = false;
+          setAllTags(null);
+        }
       });
   }, []);
 
   useEffect(() => {
-    if (authenticated && library?.profileId && library.engine !== "vault-v1") refreshTagsSummary();
-  }, [authenticated, library?.engine, library?.profileId, refreshTagsSummary]);
+    tagRequest.current++;
+    tagsLoadingRef.current = false;
+    setAllTags(null);
+  }, [library?.profileId]);
 
   const ensureTags = () => {
-    if (allTags === null) {
+    if (allTagsRef.current === null && !tagsLoadingRef.current) {
       setAllTags([]);
       refreshTagsSummary();
     }
@@ -1994,7 +2054,8 @@ export default function App() {
   }, [focusedItemId, inspectorIds, inspectorOpen, items, itemsById, selectedIds]);
 
   const handleSingleItemUpdated = useCallback(
-    (updated: ItemDetails): void => {
+    (updated: ItemDetails, meta?: { tagsChanged?: boolean }): void => {
+      itemsEditRevRef.current += 1;
       itemDetailsCache.set(updated.id, updated);
       setItems((current) =>
         current.map((item) =>
@@ -2004,13 +2065,14 @@ export default function App() {
         ),
       );
       firstPageCache.clear();
-      if (allTags !== null) refreshTagsSummary();
+      if ((meta?.tagsChanged ?? true) && allTagsRef.current !== null) refreshTagsSummary();
     },
-    [allTags, refreshTagsSummary],
+    [refreshTagsSummary],
   );
 
   const handleBatchItemsUpdated = useCallback(
-    (updatedList: BatchMetadataUpdateItem[]): void => {
+    (updatedList: BatchMetadataUpdateItem[], meta?: { tagsChanged?: boolean }): void => {
+      itemsEditRevRef.current += 1;
       const byId = new Map(updatedList.map((entry) => [entry.id, entry]));
       setItems((current) =>
         current.map((item) => {
@@ -2021,10 +2083,10 @@ export default function App() {
         }),
       );
       firstPageCache.clear();
-      clearItemDetailsCache(updatedList.map((entry) => entry.id));
-      if (allTags !== null) refreshTagsSummary();
+      patchItemDetailsCache(updatedList);
+      if ((meta?.tagsChanged ?? true) && allTagsRef.current !== null) refreshTagsSummary();
     },
-    [allTags, refreshTagsSummary],
+    [refreshTagsSummary],
   );
 
   const openClassify = useCallback((ids: string[]) => {
@@ -2064,8 +2126,9 @@ export default function App() {
     if (!entry || !library || library.role !== "admin" || moving.current || editing || ratingBusy.current) return;
     const epoch = sessionEpoch.current;
     const active = () => sessionEpoch.current === epoch && libraryRef.current?.profileId === library.profileId;
-    const restored: ItemDetails[] = [];
+    const restored: BatchMetadataUpdateItem[] = [];
     const folderIds = entry.changes.filter((c) => c.kind === "folders").map((c) => c.id);
+    const hadTagChanges = entry.changes.some((c) => c.kind === "tags");
     moving.current = true;
     setIsMoving(true);
     try {
@@ -2088,7 +2151,7 @@ export default function App() {
       if (active()) {
         if (folderIds.length) refreshMemberships(folderIds);
         if (restored.length) {
-          handleBatchItemsUpdated(restored);
+          handleBatchItemsUpdated(restored, { tagsChanged: hadTagChanges });
           setFolderRevision((value) => value + 1);
         }
       }
@@ -2103,10 +2166,10 @@ export default function App() {
     setIsMoving(true);
     setMoveError(null);
     try {
-      const before = await snapshots(ids);
+      const before = library.engine === "vault-v1" ? null : await snapshots(ids);
       if (epoch !== sessionEpoch.current) return [];
       const committed = new Map<string, Set<string>>();
-      if (ids.some((id) => !Array.isArray(before.get(id)?.folderIds)))
+      if (before && ids.some((id) => !Array.isArray(before.get(id)?.folderIds)))
         throw new Error("无法确认原有分类，请刷新后重试");
       try {
         for (const target of targets) {
@@ -2121,7 +2184,7 @@ export default function App() {
           record(
             ids.flatMap((id) => {
               const added = done.filter(
-                (target) => committed.get(target)?.has(id) ?? !before.get(id)!.folderIds.includes(target),
+                (target) => committed.get(target)?.has(id) ?? (before ? !before.get(id)!.folderIds.includes(target) : false),
               );
               return added.length ? [{ kind: "folders" as const, id, added }] : [];
             }),
@@ -2787,7 +2850,7 @@ export default function App() {
     try {
       const result = await editBatch({ itemIds: ids, profileId: library.profileId, rating }, record);
       if (epoch !== sessionEpoch.current) return;
-      handleBatchItemsUpdated(result.items);
+      handleBatchItemsUpdated(result.items, { tagsChanged: false });
       if (!result.ok || result.partial) throw new Error(result.error || "部分素材未能保存评分");
       notify("move", "success", rating ? `已为 ${ids.length} 项评 ${rating} 星` : "已清除评分");
     } catch (error) {
@@ -2826,8 +2889,9 @@ export default function App() {
         setTrashJob(next);
       }
 
-      const refreshGalleryAfterTrash = (): void => {
+      const refreshGalleryAfterTrash = (refreshTags = false): void => {
         firstPageCache.clear();
+        if (refreshTags && allTagsRef.current !== null) refreshTagsSummary();
         void (async () => {
           try {
             await loadLibrary(true, true);
@@ -2851,7 +2915,7 @@ export default function App() {
           afterTrash.current = null;
           notify("error", "error", "无法确认全部素材已移入回收站，已保留原分类或档案");
         }
-        refreshGalleryAfterTrash();
+        refreshGalleryAfterTrash(true);
       }
 
       // Live-update sidebar trash badge count while a job is actively mutating items.
@@ -2878,7 +2942,7 @@ export default function App() {
         const freshFinish = fromUserAction || (next.finishedAt !== null && Date.now() - next.finishedAt < 4_000);
         finalizedTrashJobIdRef.current = next.jobId;
         if (transitionedFromActive || freshFinish) {
-          refreshGalleryAfterTrash();
+          refreshGalleryAfterTrash(next.succeeded > 0);
           if (next.status === "completed") {
             if (next.kind === "trash") {
               notify("trash", "success", next.message || `已将 ${next.succeeded.toLocaleString()} 项素材移入回收站`);
@@ -2904,7 +2968,7 @@ export default function App() {
         }
       }
     },
-    [loadLibrary, notify, refreshStatus],
+    [loadLibrary, notify, refreshStatus, refreshTagsSummary],
   );
 
   useEffect(() => {
@@ -2915,18 +2979,19 @@ export default function App() {
       setTrashJob(null);
       return;
     }
-    let disposed = false;
+    const controller = new AbortController();
     const initialTimer = window.setTimeout(() => {
-      void fetchTrashJobStatus()
+      if (document.hidden || navigator.onLine === false) return;
+      void fetchTrashJobStatus(controller.signal)
         .then((res) => {
-          if (!disposed) applyTrashJobSnapshot(res.job, false);
+          if (!controller.signal.aborted) applyTrashJobSnapshot(res.job, false);
         })
         .catch(() => {
           // Initial trash status hydration is best-effort.
         });
     }, 800);
     return () => {
-      disposed = true;
+      controller.abort();
       window.clearTimeout(initialTimer);
     };
   }, [applyTrashJobSnapshot, library?.profileId, library?.role]);
@@ -2935,25 +3000,22 @@ export default function App() {
     if (library?.role !== "admin") return;
     const status = trashJob?.status;
     if (status !== "running" && status !== "paused") return;
-    let disposed = false;
-    let inFlight = false;
     const intervalMs = status === "running" ? 500 : 2_000;
-    const poll = async (): Promise<void> => {
-      if (inFlight || disposed) return;
-      inFlight = true;
-      try {
-        const res = await fetchTrashJobStatus();
-        if (!disposed) applyTrashJobSnapshot(res.job, false);
-      } catch {
-        // Keep current snapshot until the next poll succeeds.
-      } finally {
-        inFlight = false;
-      }
-    };
-    const timer = window.setInterval(() => void poll(), intervalMs);
+    const poller = createResilientPoller({
+      initialDelayMs: intervalMs,
+      baseBackoffMs: 1_000,
+      maxBackoffMs: 30_000,
+      async poll(signal) {
+        const res = await fetchTrashJobStatus(signal);
+        if (signal.aborted) return null;
+        applyTrashJobSnapshot(res.job, false);
+        if (res.job.status === "running") return 500;
+        if (res.job.status === "paused") return 2_000;
+        return null;
+      },
+    });
     return () => {
-      disposed = true;
-      window.clearInterval(timer);
+      poller.stop();
     };
   }, [applyTrashJobSnapshot, library?.role, trashJob?.status]);
 
@@ -3180,29 +3242,32 @@ export default function App() {
     selectRequest.current?.abort();
     const controller = new AbortController();
     selectRequest.current = controller;
-    const all = [...items];
-    let next = cursor;
     try {
-      while (next && !controller.signal.aborted) {
-        const params = galleryPageParams({
-          creatorQuery, creatorMode, activeWork, sort, sortOrder, shuffleSeed, includeSubfolders, trashView,
-          folder, debouncedQuery, shapes, customShapeWidth, customShapeHeight, appliedColor, appliedColorAccuracy,
-          cursor: next,
-        }, false);
-        params.set("limit", "200");
-        const page = await api<ItemPage>(`/api/items?${params}`, { signal: controller.signal });
-        if (page.nextCursor === next) throw new Error("列表已变化，请刷新后重试");
-        all.push(...page.items);
-        next = page.nextCursor;
-      }
-      if (controller.signal.aborted) return;
+      const result = await collectSelectAllItems({
+        initialItems: items,
+        initialCursor: cursor,
+        signal: controller.signal,
+        fetchPage: async (nextCursor, limit) => {
+          const params = galleryPageParams({
+            creatorQuery, creatorMode, activeWork, sort, sortOrder, shuffleSeed, includeSubfolders, trashView,
+            folder, debouncedQuery, shapes, customShapeWidth, customShapeHeight, appliedColor, appliedColorAccuracy,
+            cursor: nextCursor,
+          }, false);
+          params.set("limit", String(limit));
+          return api<ItemPage>(`/api/items?${params}`, { signal: controller.signal });
+        },
+      });
+      if (result.aborted) return;
       if (cursor) {
-        setItems([...new Map(all.map(item => [item.id, item])).values()]);
-        setCursor(null);
-        setHasMore(false);
+        setItems(result.items);
+        setCursor(result.nextCursor);
+        setHasMore(Boolean(result.nextCursor));
       }
       setSelectionMode(true);
-      setSelectedIds(new Set(all.map(item => item.id)));
+      setSelectedIds(new Set(result.selectedIds));
+      if (result.truncated) {
+        notify("move", "success", `已全选前 ${result.selectedIds.length.toLocaleString()} 项（达到单次全选上限，请缩小筛选范围后继续）`);
+      }
     } catch (error) {
       if (!controller.signal.aborted) menuError(error);
     } finally {
@@ -3263,7 +3328,9 @@ export default function App() {
     try {
       const result = await editBatch({ itemIds: menuIds, profileId: library.profileId, ...patch }, record);
       if (libraryRef.current?.profileId !== library.profileId) return;
-      handleBatchItemsUpdated(result.items);
+      handleBatchItemsUpdated(result.items, {
+        tagsChanged: Boolean(patch.addTags?.length || patch.removeTags?.length),
+      });
       if (!result.ok || result.partial) throw new Error(result.error || "部分素材保存失败");
     } catch (e) {
       menuError(e);

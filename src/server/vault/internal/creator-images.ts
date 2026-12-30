@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import sharp from "sharp";
+import { loadSharp } from "../../lib/lazy-sharp.js";
 import { createHash } from "node:crypto";
 import type { ReadStream } from "node:fs";
 
@@ -10,6 +10,7 @@ export type ImageVersion = {
 };
 
 export async function imageVersion(input: string | Buffer | ReadStream, size: number, withThumbnail = false) {
+  const sharp = await loadSharp();
   const options = {limitInputPixels:100_000_000};
   const isStream = typeof input !== "string" && !Buffer.isBuffer(input);
   const image = isStream ? sharp(options) : sharp(input, options);
@@ -62,6 +63,7 @@ export function sameImage(a: Buffer, b: Buffer) {
 // Verify a potential match at higher resolution before linking or replacing it.
 // A small changed signature, watermark or facial feature should remain separate.
 export async function verifyVersion(original: ReadStream, incoming: string) {
+  const sharp = await loadSharp();
   const options = {limitInputPixels:100_000_000};
   const current = sharp(options);
   original.on("error", error=>current.destroy(error)).pipe(current);

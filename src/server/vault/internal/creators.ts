@@ -299,33 +299,42 @@ CREATE INDEX IF NOT EXISTS creator_assets ON asset_creators(creator_id,asset_id)
 CREATE TABLE IF NOT EXISTS creator_usage (
   creator_id TEXT PRIMARY KEY REFERENCES creators(id) ON DELETE CASCADE,
   n INTEGER NOT NULL DEFAULT 0 CHECK(n >= 0),
-  updated INTEGER NOT NULL DEFAULT 0
+  updated INTEGER NOT NULL DEFAULT 0,
+  recent INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE TRIGGER IF NOT EXISTS creator_usage_new AFTER INSERT ON creators BEGIN
-  INSERT OR IGNORE INTO creator_usage(creator_id, n, updated) VALUES (NEW.id, 0, 0);
+  INSERT OR IGNORE INTO creator_usage(creator_id, n, updated, recent) VALUES (NEW.id, 0, 0, 0);
 END;
 CREATE TRIGGER IF NOT EXISTS creator_usage_link AFTER INSERT ON asset_creators
 WHEN (SELECT is_deleted FROM assets WHERE rowid_pk = NEW.asset_id) = 0 BEGIN
-  UPDATE creator_usage
-  SET n = n + 1,
-      updated = MAX(updated, (SELECT modification_time FROM assets WHERE rowid_pk = NEW.asset_id))
-  WHERE creator_id = NEW.creator_id;
+  INSERT INTO creator_usage(creator_id, n, updated, recent)
+  SELECT NEW.creator_id, 1, a.modification_time, a.created_at FROM assets a WHERE a.rowid_pk = NEW.asset_id
+  ON CONFLICT(creator_id) DO UPDATE SET
+    n = creator_usage.n + 1,
+    updated = MAX(creator_usage.updated, excluded.updated),
+    recent = MAX(creator_usage.recent, excluded.recent);
 END;
 CREATE TRIGGER IF NOT EXISTS creator_usage_unlink AFTER DELETE ON asset_creators
 WHEN (SELECT is_deleted FROM assets WHERE rowid_pk = OLD.asset_id) = 0 BEGIN
   UPDATE creator_usage
-  SET n = n - 1,
-      updated = CASE WHEN n <= 1 THEN 0 ELSE updated END
+  SET n = MAX(0, n - 1),
+      updated = CASE WHEN n <= 1 THEN 0 ELSE updated END,
+      recent = CASE WHEN n <= 1 THEN 0 ELSE recent END
   WHERE creator_id = OLD.creator_id;
 END;
 CREATE TRIGGER IF NOT EXISTS creator_usage_trash AFTER UPDATE OF is_deleted ON assets
 WHEN OLD.is_deleted <> NEW.is_deleted BEGIN
   UPDATE creator_usage
-  SET n = n + OLD.is_deleted - NEW.is_deleted,
+  SET n = MAX(0, n + OLD.is_deleted - NEW.is_deleted),
       updated = CASE
         WHEN n + OLD.is_deleted - NEW.is_deleted <= 0 THEN 0
         WHEN NEW.is_deleted = 0 THEN MAX(updated, NEW.modification_time)
         ELSE updated
+      END,
+      recent = CASE
+        WHEN n + OLD.is_deleted - NEW.is_deleted <= 0 THEN 0
+        WHEN NEW.is_deleted = 0 THEN MAX(recent, NEW.created_at)
+        ELSE recent
       END
   WHERE creator_id IN (SELECT creator_id FROM asset_creators WHERE asset_id = OLD.rowid_pk);
 END;
@@ -339,8 +348,9 @@ END;
 CREATE TRIGGER IF NOT EXISTS creator_usage_purge BEFORE DELETE ON assets
 WHEN OLD.is_deleted = 0 BEGIN
   UPDATE creator_usage
-  SET n = n - 1,
-      updated = CASE WHEN n <= 1 THEN 0 ELSE updated END
+  SET n = MAX(0, n - 1),
+      updated = CASE WHEN n <= 1 THEN 0 ELSE updated END,
+      recent = CASE WHEN n <= 1 THEN 0 ELSE recent END
   WHERE creator_id IN (SELECT creator_id FROM asset_creators WHERE asset_id = OLD.rowid_pk);
 END;
 CREATE TABLE IF NOT EXISTS creator_profile_images (
@@ -629,44 +639,122 @@ export function creatorPreviews(db: Db, creatorIds: readonly string[]): Record<s
   return result;
 }
 
+export type CreatorSortStats = { id: string; recent: number; unread: number; starred: number };
+
 const UNREAD_COUNT_SQL = `SELECT count(*) FROM creator_feed
   WHERE unread = 1 AND asset_id NOT IN (SELECT rowid_pk FROM assets WHERE is_deleted = 1)`;
 
-// Keep the extra aggregation off the default sidebar load path.
-export function creatorSortStats(db: Db) {
-  return db.prepare(`
-    SELECT ac.creator_id AS id, max(a.created_at) AS recent,
-      count(*) FILTER (WHERE f.unread = 1) AS unread,
-      count(*) FILTER (WHERE a.star > 0) AS starred
-    FROM asset_creators ac JOIN assets a ON a.rowid_pk = ac.asset_id
-    LEFT JOIN creator_feed f ON f.asset_id = ac.asset_id
-    WHERE a.is_deleted = 0 GROUP BY ac.creator_id
-  `).all() as { id: string; recent: number; unread: number; starred: number }[];
+function hasCreatorUsageRecentColumn(db: Db): boolean {
+  const cols = db.prepare("SELECT name FROM pragma_table_info('creator_usage')").pluck().all() as string[];
+  return cols.includes("recent");
 }
 
-export function computeCreatorUsage(db: Db): Array<{ id: string; count: number; updated: number }> {
+function queryIndexedStarredByCreator(db: Db): Array<{ id: string; starred: number }> {
   return db
     .prepare(
-      `SELECT c.id, coalesce(s.n, 0) AS count, coalesce(s.updated, 0) AS updated
+      `SELECT ac.creator_id AS id, COUNT(*) AS starred
+       FROM assets a INDEXED BY idx_assets_star
+       CROSS JOIN asset_creators ac ON ac.asset_id = a.rowid_pk
+       WHERE a.is_deleted = 0 AND a.star > 0
+       GROUP BY ac.creator_id`,
+    )
+    .all() as Array<{ id: string; starred: number }>;
+}
+
+function queryIndexedUnreadByCreator(db: Db): Array<{ id: string; unread: number }> {
+  return db
+    .prepare(
+      `SELECT ac.creator_id AS id, COUNT(*) AS unread
+       FROM creator_feed f INDEXED BY creator_feed_unread
+       CROSS JOIN assets a ON a.rowid_pk = f.asset_id
+       CROSS JOIN asset_creators ac ON ac.asset_id = f.asset_id
+       WHERE f.unread = 1 AND a.is_deleted = 0
+       GROUP BY ac.creator_id`,
+    )
+    .all() as Array<{ id: string; unread: number }>;
+}
+
+export function creatorSortStats(db: Db): CreatorSortStats[] {
+  const usageReady = db.prepare("SELECT value FROM meta WHERE key='creator_usage_ready'").pluck().get() === "1";
+  const merged = new Map<string, CreatorSortStats>();
+  const ensure = (id: string): CreatorSortStats => {
+    let entry = merged.get(id);
+    if (!entry) {
+      entry = { id, recent: 0, unread: 0, starred: 0 };
+      merged.set(id, entry);
+    }
+    return entry;
+  };
+
+  if (usageReady) {
+    const recentExpr = hasCreatorUsageRecentColumn(db)
+      ? "CASE WHEN recent > 0 THEN recent ELSE updated END"
+      : "updated";
+    const usageRows = db
+      .prepare(`SELECT creator_id AS id, ${recentExpr} AS recent FROM creator_usage WHERE n > 0`)
+      .all() as Array<{ id: string; recent: number }>;
+    for (const row of usageRows) {
+      ensure(row.id).recent = Number(row.recent ?? 0);
+    }
+    for (const row of queryIndexedUnreadByCreator(db)) {
+      ensure(row.id).unread = Number(row.unread ?? 0);
+    }
+    for (const row of queryIndexedStarredByCreator(db)) {
+      ensure(row.id).starred = Number(row.starred ?? 0);
+    }
+    return [...merged.values()];
+  }
+
+  return db
+    .prepare(
+      `SELECT ac.creator_id AS id, max(a.created_at) AS recent,
+         count(*) FILTER (WHERE f.unread = 1) AS unread,
+         count(*) FILTER (WHERE a.star > 0) AS starred
+       FROM asset_creators ac JOIN assets a ON a.rowid_pk = ac.asset_id
+       LEFT JOIN creator_feed f ON f.asset_id = ac.asset_id
+       WHERE a.is_deleted = 0 GROUP BY ac.creator_id`,
+    )
+    .all() as CreatorSortStats[];
+}
+
+export function computeCreatorUsage(db: Db): Array<{ id: string; count: number; updated: number; recent: number }> {
+  return db
+    .prepare(
+      `SELECT c.id, coalesce(s.n, 0) AS count, coalesce(s.updated, 0) AS updated, coalesce(s.recent, 0) AS recent
        FROM creators c
        LEFT JOIN (
-         SELECT ac.creator_id, count(*) AS n, max(a.modification_time) AS updated
+         SELECT ac.creator_id, count(*) AS n, max(a.modification_time) AS updated, max(a.created_at) AS recent
          FROM asset_creators ac JOIN assets a ON a.rowid_pk = ac.asset_id
          WHERE a.is_deleted = 0
          GROUP BY ac.creator_id
        ) s ON s.creator_id = c.id`,
     )
-    .all() as Array<{ id: string; count: number; updated: number }>;
+    .all() as Array<{ id: string; count: number; updated: number; recent: number }>;
 }
 
 export function listCreators(db: Db) {
   const usageReady = db.prepare("SELECT value FROM meta WHERE key='creator_usage_ready'").pluck().get() === "1";
-  const rows = db.prepare(`SELECT c.*,
+  const rows = db.prepare(`${
+    usageReady
+      ? ""
+      : `WITH counts AS (
+           SELECT ac.creator_id, count(*) n, max(a.modification_time) updated
+           FROM asset_creators ac JOIN assets a ON a.rowid_pk=ac.asset_id
+           WHERE a.is_deleted=0 GROUP BY ac.creator_id
+         ) `
+  }SELECT c.*,
       t.id IS NOT NULL topic,coalesce(p.rules,'{}') rules,
       CASE WHEN d.creator_id IS NOT NULL THEN -1 ELSE s.hours END hours,
       s.last_error sync_error,s.due,json_extract(sub.policy,'$.mode') strategy,
       json_extract(j.plan,'$.review') review,src.provider,src.tag source_tag,
-      coalesce(u.n,0) count,coalesce(u.updated,0) updated
+      coalesce(n.updated,0) updated,
+      (SELECT json_group_array(json_object('id',uid,'modificationTime',modification_time)) FROM (
+        SELECT art.uid,art.modification_time FROM asset_creators ac INDEXED BY creator_assets
+        CROSS JOIN assets art ON art.rowid_pk=ac.asset_id
+        WHERE ac.creator_id=c.id AND art.is_deleted=0 AND art.media_type IN ('image','animation')
+        ORDER BY ac.asset_id DESC LIMIT 3
+      )) previews,
+      coalesce(n.n,0) count
     FROM creators c
     LEFT JOIN creator_topics t ON t.id=c.id
     LEFT JOIN creator_preferences p ON p.creator_id=c.id
@@ -675,11 +763,10 @@ export function listCreators(db: Db) {
     LEFT JOIN creator_subscription sub ON sub.creator_id=c.id
     LEFT JOIN creator_sync_jobs j ON j.creator_id=c.id
     LEFT JOIN creator_sources src ON src.creator_id=c.id
-    LEFT JOIN creator_usage u ON u.creator_id=c.id
+    LEFT JOIN ${usageReady ? "creator_usage" : "counts"} n ON n.creator_id=c.id
     ORDER BY c.name COLLATE NOCASE,c.id`).all() as {
-      due:number|null; strategy:"priority"|"all"|null; review:number|null;
-      id:string; name:string; topic:number; rules:string; hours:number|null; sync_error:string|null; provider:Provider|null; source_tag:string|null; aliases:string; favorite:number; subscribed:number;
-      count:number; updated:number;
+      updated:number; previews:string; due:number|null; strategy:"priority"|"all"|null; review:number|null;
+      id:string; name:string; topic:number; rules:string; hours:number|null; sync_error:string|null; provider:Provider|null; source_tag:string|null; aliases:string; favorite:number; subscribed:number; count:number;
     }[];
   const accountsMap = new Map<string, { provider: Provider; tag: string }[]>();
   const extrasMap = new Map<string, Record<string, string>>();
@@ -728,11 +815,11 @@ export function listCreators(db: Db) {
       extras: extrasMap.get(row.id) ?? {},
       rules: (row.rules === "{}" ? {} : JSON.parse(row.rules)) as {ratings?:string[];includeTags?:string[];excludeTags?:string[];maxItems?:number;initialAfter?:string;convert?:string;includeVideos?:boolean},
       hours:row.hours, syncError:row.sync_error, provider:row.provider, sourceTag:row.source_tag,
-      count: row.count,
-      favorite: Boolean(row.favorite), subscribed: Boolean(row.subscribed),
+      count: row.count, favorite: Boolean(row.favorite), subscribed: Boolean(row.subscribed),
       aliases: (row.aliases === "[]" ? [] : JSON.parse(row.aliases)) as string[],
       folderIds: foldersMap.get(row.id) ?? [],
       updated: row.updated,
+      previews: JSON.parse(row.previews) as { id: string; modificationTime: number }[],
       groups: groupsMap.get(row.id) ?? [],
       avatar: avatars.get(row.id) ?? null,
     })),
@@ -743,13 +830,21 @@ export function listCreators(db: Db) {
 
 export function listCreatorsSummary(db: Db): ReturnType<typeof listCreators> {
   const usageReady = db.prepare("SELECT value FROM meta WHERE key='creator_usage_ready'").pluck().get() === "1";
-  const rows = db.prepare(`SELECT c.id, c.name, c.aliases, c.favorite, c.subscribed,
+  const rows = db.prepare(`${
+    usageReady
+      ? ""
+      : `WITH counts AS (
+           SELECT ac.creator_id, count(*) n, max(a.modification_time) updated
+           FROM asset_creators ac JOIN assets a ON a.rowid_pk=ac.asset_id
+           WHERE a.is_deleted=0 GROUP BY ac.creator_id
+         ) `
+  }SELECT c.id, c.name, c.aliases, c.favorite, c.subscribed,
       t.id IS NOT NULL AS topic,
       coalesce(u.n, 0) AS count,
       coalesce(u.updated, 0) AS updated
     FROM creators c
     LEFT JOIN creator_topics t ON t.id = c.id
-    LEFT JOIN creator_usage u ON u.creator_id = c.id
+    LEFT JOIN ${usageReady ? "creator_usage" : "counts"} u ON u.creator_id = c.id
     ORDER BY c.name COLLATE NOCASE, c.id`).all() as {
       id: string; name: string; aliases: string; favorite: number; subscribed: number;
       topic: number; count: number; updated: number;
@@ -789,6 +884,7 @@ export function listCreatorsSummary(db: Db): ReturnType<typeof listCreators> {
       aliases: (row.aliases === "[]" ? [] : JSON.parse(row.aliases)) as string[],
       folderIds: [] as string[],
       updated: row.updated,
+      previews: [] as { id: string; modificationTime: number }[],
       groups: groupsMap.get(row.id) ?? [],
       avatar: avatars.get(row.id) ?? null,
     })),

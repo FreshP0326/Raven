@@ -158,6 +158,23 @@ function flattenFolders(folders: Folder[], depth = 0): Array<{ folder: Folder; l
   ]);
 }
 
+const FolderOptions = memo(function FolderOptions({
+  folders,
+}: {
+  folders: ReadonlyArray<{ folder: Folder; label: string }>;
+}) {
+  return (
+    <>
+      <option value="">图库根目录</option>
+      {folders.map(({ folder, label }) => (
+        <option key={folder.id} value={folder.id}>
+          {label}
+        </option>
+      ))}
+    </>
+  );
+});
+
 export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, folders, onClose, onImported }: OnlineGalleryProps) {
   const zoom = useGalleryZoom();
   const [enabled] = useState(enabledSources);
@@ -217,6 +234,10 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
   const viewport = useRef<HTMLDivElement>(null);
   const allFolders = useMemo(() => flattenFolders(folders), [folders]);
   const available = (Object.keys(sources) as OnlineGallerySource[]).filter(id => enabled.includes(id) || accounts[id]);
+  const folderNameById = useMemo(
+    () => new Map(allFolders.map(({ folder }) => [folder.id, folder.name])),
+    [allFolders],
+  );
   const layout = useMemo(
     () => buildWaterfallLayout(items, viewportSize.width, {
       targetSize: ((viewportSize.width < 540 ? 142 : 226) * zoom) / 100,
@@ -541,9 +562,9 @@ export const OnlineGallery = memo(function OnlineGallery({ vault, profileId, fol
   const randomSearch = mode === "search" && random && (source !== "pixiv" || !query.trim());
   const dateSupported = mode === "search" && source !== "gelbooru";
   const accountLabel = (accounts[source] ? "管理 " : "登录 ") + sources[source];
+  const target = (targetFolder ? folderNameById.get(targetFolder) : undefined) || "图库根目录";
   const folderSelect = <select aria-label="目标文件夹" disabled={busy} value={targetFolder} onChange={e => setTargetFolder(e.target.value)}>
-    <option value="">图库根目录</option>
-    {allFolders.map(({folder, label}) => <option key={folder.id} value={folder.id}>{label}</option>)}
+    <FolderOptions folders={allFolders} />
   </select>;
   const archiveOption = <label className="online-artist-button"><input type="checkbox" disabled={busy} checked={creatorFolder}
     onChange={e => setCreatorFolder(e.target.checked)} />按画师归档</label>;

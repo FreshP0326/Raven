@@ -473,19 +473,119 @@ export function registerImportRoutes(
     if (!await requireAdmin(request, reply)) return;
     const body = request.body && typeof request.body === "object" ? request.body : {};
     const profileId = Reflect.get(body, "profileId");
-    const itemIds = Reflect.get(body, "itemIds");
+    const includePrevious = Reflect.get(body, "includePrevious") !== false;
     if (typeof profileId !== "string" || profileId !== activeProfileId()) {
       return reply.code(409).send({ error: "活动库已切换，请刷新后重试" });
     }
-    if (!Array.isArray(itemIds) || itemIds.length === 0 || itemIds.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id))) {
-      return reply.code(400).send({ error: "素材选择无效" });
+    if (!db.getItemsByIds || !db.updateItemsMetadata) {
+      return reply.code(500).send({ error: "数据库不支持批量更新" });
     }
-    const uniqueIds = [...new Set(itemIds as string[])];
+
+    const isValidItemId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
+    const isRatingInt = (v: unknown): v is number =>
+      typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 5;
+    const sameTagList = (a: readonly string[], b: readonly string[]) =>
+      a.length === b.length && a.every((tag, index) => tag === b[index]);
+    const hasAllTagsNorm = (curTags: readonly string[], expected: readonly string[]) => {
+      if (expected.length === 0) return true;
+      const present = new Set(curTags.map((t) => normalizeTag(t)).filter(Boolean));
+      return expected.every((t) => present.has(normalizeTag(t)));
+    };
+    const hasNoneTagsNorm = (curTags: readonly string[], missing: readonly string[]) => {
+      if (missing.length === 0) return true;
+      const present = new Set(curTags.map((t) => normalizeTag(t)).filter(Boolean));
+      return missing.every((t) => !present.has(normalizeTag(t)));
+    };
+
+    const rawUpdates = Reflect.get(body, "updates");
+    type ParsedUpdate = {
+      id: string;
+      rating?: number;
+      setTags?: string[];
+      addTags?: string[];
+      removeTags?: string[];
+      expectedRating?: number;
+      expectedTags?: string[];
+    };
+    let parsedUpdates: Map<string, ParsedUpdate> | null = null;
+    if (rawUpdates !== undefined) {
+      if (!Array.isArray(rawUpdates) || rawUpdates.length === 0) {
+        return reply.code(400).send({ error: "批量更新条目无效" });
+      }
+      parsedUpdates = new Map<string, ParsedUpdate>();
+      for (const rawEntry of rawUpdates) {
+        if (!rawEntry || typeof rawEntry !== "object") {
+          return reply.code(400).send({ error: "批量更新条目格式无效" });
+        }
+        const entry = rawEntry as Record<string, unknown>;
+        if (!isValidItemId(entry.id)) {
+          return reply.code(400).send({ error: "素材选择无效" });
+        }
+        const u: ParsedUpdate = { id: entry.id };
+        if (entry.rating !== undefined) {
+          if (!isRatingInt(entry.rating)) return reply.code(400).send({ error: "星级必须是 0 到 5 的整数" });
+          u.rating = entry.rating;
+        }
+        if (entry.expectedRating !== undefined) {
+          if (!isRatingInt(entry.expectedRating)) return reply.code(400).send({ error: "预期星级必须是 0 到 5 的整数" });
+          u.expectedRating = entry.expectedRating;
+        }
+        if (entry.addTags !== undefined) {
+          const sanitized = sanitizeTagList(entry.addTags);
+          if (sanitized === null) return reply.code(400).send({ error: "标签格式无效" });
+          u.addTags = sanitized;
+        }
+        if (entry.removeTags !== undefined) {
+          const sanitized = sanitizeTagList(entry.removeTags);
+          if (sanitized === null) return reply.code(400).send({ error: "标签格式无效" });
+          u.removeTags = sanitized;
+        }
+        if (entry.setTags !== undefined) {
+          const sanitized = sanitizeTagList(entry.setTags);
+          if (sanitized === null) return reply.code(400).send({ error: "标签格式无效" });
+          u.setTags = sanitized;
+        }
+        if (entry.expectedTags !== undefined) {
+          if (!Array.isArray(entry.expectedTags) || entry.expectedTags.some((t) => typeof t !== "string")) {
+            return reply.code(400).send({ error: "预期标签格式无效" });
+          }
+          u.expectedTags = entry.expectedTags as string[];
+        }
+        parsedUpdates.set(u.id, u);
+      }
+    }
+
+    const rawItemIds = Reflect.get(body, "itemIds");
+    let uniqueIds: string[];
+    if (parsedUpdates) {
+      uniqueIds = [...parsedUpdates.keys()];
+    } else {
+      if (!Array.isArray(rawItemIds) || rawItemIds.length === 0 || rawItemIds.some((id) => !isValidItemId(id))) {
+        return reply.code(400).send({ error: "素材选择无效" });
+      }
+      uniqueIds = [...new Set(rawItemIds as string[])];
+    }
     if (uniqueIds.length > 500) {
       return reply.code(400).send({ error: "每次最多批量编辑 500 项素材" });
     }
-    if (!db.getItemsByIds || !db.updateItemsMetadata) {
-      return reply.code(500).send({ error: "数据库不支持批量更新" });
+
+    const expectedRating = "expectedRating" in body && Reflect.get(body, "expectedRating") !== undefined
+      ? Reflect.get(body, "expectedRating")
+      : undefined;
+    if (expectedRating !== undefined && !isRatingInt(expectedRating)) {
+      return reply.code(400).send({ error: "预期星级必须是 0 到 5 的整数" });
+    }
+    const readExpectedTagList = (key: string): string[] | undefined | null => {
+      if (!(key in body) || Reflect.get(body, key) === undefined) return undefined;
+      const raw = Reflect.get(body, key);
+      if (!Array.isArray(raw) || raw.some((t) => typeof t !== "string")) return null;
+      return raw as string[];
+    };
+    const expectedTags = readExpectedTagList("expectedTags");
+    const expectedHasTags = readExpectedTagList("expectedHasTags");
+    const expectedMissingTags = readExpectedTagList("expectedMissingTags");
+    if (expectedTags === null || expectedHasTags === null || expectedMissingTags === null) {
+      return reply.code(400).send({ error: "预期标签格式无效" });
     }
 
     const addTags = "addTags" in body ? sanitizeTagList(Reflect.get(body, "addTags")) : [];
@@ -498,7 +598,7 @@ export function registerImportRoutes(
     let rating: number | undefined;
     if ("rating" in body && Reflect.get(body, "rating") !== undefined) {
       const rawRating = Reflect.get(body, "rating");
-      if (typeof rawRating !== "number" || !Number.isInteger(rawRating) || rawRating < 0 || rawRating > 5) {
+      if (!isRatingInt(rawRating)) {
         return reply.code(400).send({ error: "星级必须是 0 到 5 的整数" });
       }
       rating = rawRating;
@@ -534,8 +634,68 @@ export function registerImportRoutes(
       provenance: item.provenance,
       rating: item.rating,
     }]));
-    const patches: OfflineItemMetadataPatch[] = existingItems.map((item) => {
+
+    const eligibleItems = existingItems.filter((item) => {
+      const u = parsedUpdates?.get(item.id);
+      if (u) {
+        if (u.expectedRating !== undefined && item.rating !== u.expectedRating) return false;
+        if (u.expectedTags !== undefined && !sameTagList(item.tags, u.expectedTags)) return false;
+        return true;
+      }
+      if (expectedRating !== undefined && item.rating !== expectedRating) return false;
+      if (expectedTags !== undefined && !sameTagList(item.tags, expectedTags)) return false;
+      if (expectedHasTags !== undefined && !hasAllTagsNorm(item.tags, expectedHasTags)) return false;
+      if (expectedMissingTags !== undefined && !hasNoneTagsNorm(item.tags, expectedMissingTags)) return false;
+      return true;
+    });
+
+    const formatBatchItems = (list: Awaited<ReturnType<ImportService["updateItemsMetadata"]>>) => list.map((entry) => {
+      const prev = includePrevious ? fallbacks.get(entry.id) : undefined;
+      return {
+        id: entry.id,
+        tags: entry.tags,
+        annotation: entry.annotation,
+        sourceUrl: entry.sourceUrl,
+        provenance: entry.provenance,
+        rating: entry.rating,
+        star: entry.rating > 0,
+        modificationTime: entry.modificationTime,
+        ...(prev
+          ? {
+              previous: {
+                rating: prev.rating,
+                star: prev.rating > 0,
+                tags: [...prev.tags],
+                ...(annotation !== undefined ? { annotation: prev.annotation } : {}),
+                ...(sourceUrl !== undefined || body.provenance !== undefined ? { sourceUrl: prev.sourceUrl } : {}),
+              },
+            }
+          : {}),
+      };
+    });
+
+    if (eligibleItems.length === 0) {
+      return {
+        ok: true,
+        updated: 0,
+        skipped: existingItems.length,
+        failed: uniqueIds.length - existingItems.length,
+        items: [],
+      };
+    }
+
+    const patches: OfflineItemMetadataPatch[] = eligibleItems.map((item) => {
+      const u = parsedUpdates?.get(item.id);
       const entry: OfflineItemMetadataPatch = { id: item.id };
+      if (u) {
+        if (u.setTags !== undefined) entry.tags = [...u.setTags];
+        else {
+          if (u.addTags && u.addTags.length > 0) entry.addTags = u.addTags;
+          if (u.removeTags && u.removeTags.length > 0) entry.removeTags = u.removeTags;
+        }
+        if (u.rating !== undefined) entry.rating = u.rating;
+        return entry;
+      }
       if (setTags !== undefined) entry.tags = [...setTags];
       else {
         if (addTags.length > 0) entry.addTags = addTags;
@@ -553,17 +713,6 @@ export function registerImportRoutes(
       if (rating !== undefined) entry.rating = rating;
       return entry;
     });
-
-    const formatBatchItems = (list: Awaited<ReturnType<ImportService["updateItemsMetadata"]>>) => list.map((entry) => ({
-      id: entry.id,
-      tags: entry.tags,
-      annotation: entry.annotation,
-      sourceUrl: entry.sourceUrl,
-      provenance: entry.provenance,
-      rating: entry.rating,
-      star: entry.rating > 0,
-      modificationTime: entry.modificationTime,
-    }));
 
     let persisted: Awaited<ReturnType<ImportService["updateItemsMetadata"]>>;
     try {

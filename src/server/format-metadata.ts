@@ -1,6 +1,6 @@
 import { open } from "node:fs/promises";
 import { extname } from "node:path";
-import sharp from "sharp";
+import { loadSharp } from "./lib/lazy-sharp.js";
 import { formatFor, normalizeExtension, type FormatPlugin } from "./media-types.js";
 
 type Dimensions = { width: number; height: number };
@@ -22,6 +22,7 @@ export function bitmapDimensions(header: Buffer, size: number): Dimensions | nul
 
 const readers = {
   async sharp(path: string) {
+    const sharp = await loadSharp();
     const { width, height } = await sharp(path).metadata();
     return width && height ? { width, height } : null;
   },

@@ -2,8 +2,7 @@ import { lookup } from "node:dns/promises";
 import { Agent as HttpAgent, get as httpGet, type IncomingMessage } from "node:http";
 import { Agent as HttpsAgent, get as httpsGet } from "node:https";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import ipaddr from "ipaddr.js";
-import sharp from "sharp";
+import { loadSharp } from "./lib/lazy-sharp.js";
 
 const keepAliveHttpAgent = new HttpAgent({ keepAlive: true, maxSockets: 32, maxFreeSockets: 16, keepAliveMsecs: 15_000 });
 const keepAliveHttpsAgent = new HttpsAgent({ keepAlive: true, maxSockets: 32, maxFreeSockets: 16, keepAliveMsecs: 15_000 });
@@ -31,6 +30,7 @@ export async function remoteResponse(
   if (url.port || redirects > 4) throw new Error("端口或重定向无效");
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const addresses = await lookup(host, { all: true });
+  const { default: ipaddr } = await import("ipaddr.js");
   const address = addresses.find(({ address }) => {
     const ip = ipaddr.parse(address);
     return ip.range() === "unicast" && (ip.kind() === "ipv4" || ip.match(ipaddr.parse("2000::"), 3));
@@ -91,6 +91,7 @@ export function registerCollectRoutes(
     if (!(await requireAdmin(request, reply))) return;
     try {
       const bytes = await download(webUrl(request.body?.url), AbortSignal.timeout(20_000));
+      const sharp = await loadSharp();
       const { format } = await sharp(bytes).metadata();
       if (!format || !["jpeg", "png", "gif", "webp", "tiff"].includes(format)) throw new Error("不支持的图片格式");
       return reply

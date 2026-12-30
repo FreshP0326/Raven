@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { type VaultApplicationService, conversionOptions, type CreatorTask, CreatorInputError } from "./vault/index.js";
-import sharp from "sharp";
+import { loadSharp } from "./lib/lazy-sharp.js";
 import { buffer } from "node:stream/consumers";
 import { bitmapDimensions } from "./format-metadata.js";
 
@@ -14,6 +14,7 @@ async function decodeBitmap(bytes: Buffer) {
   if (bitmap.width !== width || bitmap.height !== height) throw new CreatorInputError("BMP 尺寸校验失败");
   const canvas = createCanvas(width, height);
   canvas.getContext("2d").drawImage(bitmap, 0, 0);
+  const sharp = await loadSharp();
   return sharp(canvas.data(), { raw: { width, height, channels: 4 } });
 }
 
@@ -34,6 +35,7 @@ export async function convertAsset(vault:VaultApplicationService, task:CreatorTa
   try {
     if (source.contentHash !== task.options.hash) throw new CreatorInputError("原件已变化，需重新入队");
     if (source.size>256*1024**2) throw new CreatorInputError("原件超过 256 MiB 转换上限");
+    const sharp = await loadSharp();
     const image = asset.ext === "bmp" ? await decodeBitmap(await buffer(source.stream)) : sharp({limitInputPixels:100_000_000});
     if (asset.ext !== "bmp") source.stream.on("error",e=>image.destroy(e)).pipe(image);
     const meta = await image.metadata().catch((error: unknown) => {

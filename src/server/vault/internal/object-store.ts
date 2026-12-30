@@ -18,7 +18,7 @@ import {
   durableUnlink,
   getAvailableDiskBytes,
 } from "./portability-fs.js";
-import { normalizeSearchText, truncateCodePoints } from "./schema.js";
+import { bumpMetaRevision, normalizeSearchText, truncateCodePoints } from "./schema.js";
 import { VaultWriterGateway } from "./writer-gateway.js";
 
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
@@ -178,6 +178,8 @@ export interface GcRunReport {
   skippedBusy: number;
   abortedFailClosed: boolean;
 }
+
+export const STAGING_PUBLISH_RE = /^publish-([0-9a-f]{64})-.+\.tmp$/;
 
 export interface StagingReplayReport {
   replayed: number;
@@ -657,6 +659,7 @@ export class ObjectStore {
 
           upsertFtsDocument(db, assetRowid, nameNorm, annotationNorm, this.opts?.getFtsRebuildCursor?.() ?? null);
 
+          let foldersChanged = false;
           if (input.folderUids && input.folderUids.length > 0) {
             const getFolder = db.prepare("SELECT id FROM folders WHERE uid = ?");
             const linkFolder = db.prepare("INSERT OR IGNORE INTO asset_folders (asset_id, folder_id) VALUES (?, ?)");
@@ -668,11 +671,13 @@ export class ObjectStore {
                 const linked = linkFolder.run(assetRowid, fRow.id);
                 if (linked.changes > 0) {
                   incCount.run(now, fRow.id);
+                  foldersChanged = true;
                 }
               }
             }
           }
 
+          let tagsChanged = false;
           if (input.tags && input.tags.length > 0) {
             const getTag = db.prepare("SELECT id FROM tags WHERE name_norm = ?");
             const insTag = db.prepare("INSERT INTO tags (name, name_norm, created_at) VALUES (?, ?, ?)");
@@ -688,7 +693,9 @@ export class ObjectStore {
                 const created = insTag.run(tagName, normTag, now);
                 tagRow = { id: Number(created.lastInsertRowid) };
               }
-              linkTag.run(assetRowid, tagRow.id);
+              if (linkTag.run(assetRowid, tagRow.id).changes > 0) {
+                tagsChanged = true;
+              }
             }
           }
 
@@ -698,12 +705,9 @@ export class ObjectStore {
             ).run(input.requestKey, assetRowid, assetUid, now);
           }
 
-          const contentRevRow = db.prepare("SELECT value FROM meta WHERE key = 'content_revision'").get() as {
-            value: string;
-          };
-          db.prepare("UPDATE meta SET value = ? WHERE key = 'content_revision'").run(
-            String(Number(contentRevRow.value) + 1),
-          );
+          bumpMetaRevision(db, "content_revision");
+          if (foldersChanged) bumpMetaRevision(db, "folder_revision");
+          if (tagsChanged) bumpMetaRevision(db, "tags_revision");
 
           return {
             assetUid,
@@ -773,20 +777,31 @@ export class ObjectStore {
    * Startup Step ④: Replay surviving `staging/publish-<sha256>-*` files after library.db & protection.db are ready.
    * Runs BEFORE HTTP & GC open.
    */
-  async replayStagingPublishes(db: Database.Database): Promise<StagingReplayReport> {
+  async replayStagingPublishes(db?: Database.Database, preReadEntries?: readonly string[]): Promise<StagingReplayReport> {
     const stagingDir = join(this.canonicalVaultRoot, "staging");
     const report: StagingReplayReport = { replayed: 0, removedRedundant: 0, quarantinedCorrupt: 0 };
-    if (!existsSync(stagingDir)) return report;
+    const entries = preReadEntries
+      ? preReadEntries
+      : existsSync(stagingDir)
+        ? await readdir(stagingDir)
+        : [];
+    const matchedEntries: Array<{ entry: string; expectedHash: string }> = [];
+    for (const entry of entries) {
+      const match = STAGING_PUBLISH_RE.exec(entry);
+      if (match) matchedEntries.push({ entry, expectedHash: match[1] });
+    }
+    if (matchedEntries.length === 0) return report;
 
-    const entries = await readdir(stagingDir);
-    const publishRe = /^publish-([0-9a-f]{64})-.+\.tmp$/;
-    const findBlob = db.prepare("SELECT id, size FROM blobs WHERE content_hash = ?");
+    const findBlob = db ? db.prepare("SELECT id, size FROM blobs WHERE content_hash = ?") : null;
+    const lookupBlob = (hash: string): { id: number; size: number } | undefined => {
+      if (findBlob) return findBlob.get(hash) as { id: number; size: number } | undefined;
+      return this.writer.query(
+        (wdb) => wdb.prepare("SELECT id, size FROM blobs WHERE content_hash = ?").get(hash) as { id: number; size: number } | undefined,
+      );
+    };
     const quarantineDir = join(stagingDir, "quarantine");
 
-    for (const entry of entries) {
-      const match = publishRe.exec(entry);
-      if (!match) continue;
-      const expectedHash = match[1];
+    for (const { entry, expectedHash } of matchedEntries) {
       const filePath = join(stagingDir, entry);
       const actual = await sha256File(filePath);
       if (actual.sha256 !== expectedHash) {
@@ -796,7 +811,7 @@ export class ObjectStore {
         continue;
       }
 
-      const blobRow = findBlob.get(expectedHash) as { id: number; size: number } | undefined;
+      const blobRow = lookupBlob(expectedHash);
       if (!blobRow) {
         // Uncommitted staging artifact -> remove cleanly
         await durableUnlink(filePath, { ignoreMissing: true });
@@ -1181,6 +1196,7 @@ export class ObjectStore {
           }
         }
         const folderDelta = new Map<number, number>();
+        let tagsDirty = false;
         const tagCache = new Map<string, number>();
         const blobIdCache = new Map<string, number>();
 
@@ -1342,7 +1358,7 @@ export class ObjectStore {
                 }
                 tagCache.set(normTag, tagId);
               }
-              stmtLinkTag.run(assetRowid, tagId);
+              if (stmtLinkTag.run(assetRowid, tagId).changes > 0) tagsDirty = true;
             }
           }
 
@@ -1359,6 +1375,10 @@ export class ObjectStore {
           for (const [fId, delta] of folderDelta) {
             stmtIncFolder.run(delta, now, fId);
           }
+          bumpMetaRevision(db, "folder_revision");
+        }
+        if (tagsDirty) {
+          bumpMetaRevision(db, "tags_revision");
         }
 
         if (imported > 0) {
@@ -1366,8 +1386,7 @@ export class ObjectStore {
           if (colorRevDirty) {
             db.prepare("UPDATE meta SET value = ? WHERE key = 'color_revision'").run(String(colorRev));
           }
-          const revRow = db.prepare("SELECT value FROM meta WHERE key = 'content_revision'").get() as { value: string };
-          db.prepare("UPDATE meta SET value = ? WHERE key = 'content_revision'").run(String(Number(revRow.value) + 1));
+          bumpMetaRevision(db, "content_revision");
         }
 
         return { imported, deduplicated, replayed };
@@ -1603,6 +1622,7 @@ export class ObjectStore {
           let colorRev = Number(colorRevRow.value);
           let colorRevDirty = false;
           let contentDirty = false;
+          let tagsDirty = false;
 
           const policy = syncPolicy(db);
           const convDefaults = conversionDefaults(db);
@@ -1957,7 +1977,7 @@ export class ObjectStore {
                   : Number(stmtInsertTag.run(truncateCodePoints(trimmed, 100), normTag, now).lastInsertRowid);
                 tagCache.set(normTag, tagId);
               }
-              stmtLinkTag.run(assetRowid, tagId);
+              if (stmtLinkTag.run(assetRowid, tagId).changes > 0) tagsDirty = true;
             }
             stmtInsertReq.run(requestKey, assetRowid, assetUid, now);
 
@@ -1971,14 +1991,17 @@ export class ObjectStore {
           if (targetFolderId !== null && folderDelta > 0) {
             db.prepare("UPDATE folders SET direct_count = direct_count + ?, updated_at = ? WHERE id = ?")
               .run(folderDelta, now, targetFolderId);
+            bumpMetaRevision(db, "folder_revision");
+          }
+          if (tagsDirty) {
+            bumpMetaRevision(db, "tags_revision");
           }
           if (contentDirty) {
             db.prepare("UPDATE meta SET value = ? WHERE key = 'mutation_seq'").run(String(nextSeq));
             if (colorRevDirty) {
               db.prepare("UPDATE meta SET value = ? WHERE key = 'color_revision'").run(String(colorRev));
             }
-            const revRow = db.prepare("SELECT value FROM meta WHERE key = 'content_revision'").get() as { value: string };
-            db.prepare("UPDATE meta SET value = ? WHERE key = 'content_revision'").run(String(Number(revRow.value) + 1));
+            bumpMetaRevision(db, "content_revision");
           }
 
           workingPlan.next = cursor;

@@ -6,12 +6,15 @@ import type Database from "better-sqlite3";
 import { classifyMediaType } from "../../media-types.js";
 import { PHASH_ALGO_VERSION } from "../../types.js";
 
+export const VAULT_DB_USER_VERSION = 1;
 export const VAULT_SCHEMA_VERSION = 1;
 export const VAULT_MIN_READER_VERSION = 1;
 export const VAULT_FTS_VERSION = 1;
 export const VAULT_PALETTE_ALGO_VERSION = 1;
 export const VAULT_PHASH_ALGO_VERSION = PHASH_ALGO_VERSION;
 export const VAULT_SEARCH_NORM_VERSION = "nfkc-lower-v1";
+
+export { SHAPE_CONDITIONS } from "./query-index.js";
 
 export function normalizeSearchText(input: string): string {
   return input.normalize("NFKC").toLowerCase();
@@ -38,6 +41,17 @@ export function escapeLike(raw: string): string {
  */
 export function buildFts5TrigramPhrase(normalizedTerm: string): string {
   return `"${normalizedTerm.replace(/"/g, '""')}"`;
+}
+
+export function bumpMetaRevision(db: Database.Database, key: string): number {
+  const row = db
+    .prepare(
+      `INSERT INTO meta (key, value) VALUES (?, '1')
+       ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+       RETURNING value`,
+    )
+    .get(key) as { value: string };
+  return Number(row.value);
 }
 
 export const LIBRARY_DDL_SQL = `
@@ -132,11 +146,14 @@ CREATE INDEX IF NOT EXISTS idx_assets_live_name ON assets(is_deleted, name_norm,
 CREATE INDEX IF NOT EXISTS idx_assets_random ON assets(is_deleted, random_key, rowid_pk);
 CREATE INDEX IF NOT EXISTS idx_assets_blob ON assets(blob_id);
 CREATE INDEX IF NOT EXISTS idx_assets_ext ON assets(is_deleted, ext, rowid_pk);
+CREATE INDEX IF NOT EXISTS idx_assets_ext_mod ON assets(is_deleted, ext, modification_time DESC, rowid_pk DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_media_type ON assets(is_deleted, media_type, modification_time DESC);
+CREATE INDEX IF NOT EXISTS idx_assets_media_type_mod ON assets(is_deleted, media_type, modification_time DESC, rowid_pk DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_star ON assets(is_deleted, star, modification_time DESC);
+CREATE INDEX IF NOT EXISTS idx_assets_star_pk ON assets(is_deleted, star DESC, rowid_pk DESC);
 CREATE INDEX IF NOT EXISTS idx_assets_size ON assets(is_deleted, size);
 CREATE INDEX IF NOT EXISTS idx_assets_dims ON assets(is_deleted, width, height);
-CREATE INDEX IF NOT EXISTS idx_assets_published ON assets(is_deleted, published_at);
+CREATE INDEX IF NOT EXISTS idx_assets_published ON assets(is_deleted, published_at, rowid_pk);
 CREATE INDEX IF NOT EXISTS idx_assets_btime ON assets(is_deleted, btime);
 CREATE INDEX IF NOT EXISTS idx_assets_mtime ON assets(is_deleted, mtime);
 CREATE INDEX IF NOT EXISTS idx_assets_domain ON assets(is_deleted, source_domain) WHERE source_domain <> '';
@@ -241,6 +258,7 @@ CREATE TABLE IF NOT EXISTS tag_usage (
   tag_id INTEGER PRIMARY KEY REFERENCES tags(id) ON DELETE CASCADE,
   n INTEGER NOT NULL CHECK(n>=0)
 );
+CREATE INDEX IF NOT EXISTS idx_tag_usage_n ON tag_usage(n DESC, tag_id);
 CREATE TRIGGER IF NOT EXISTS usage_new_tag AFTER INSERT ON tags BEGIN
   INSERT INTO tag_usage VALUES(NEW.id,0);
 END;
@@ -403,12 +421,117 @@ CREATE TABLE IF NOT EXISTS verified_objects (
 ) WITHOUT ROWID;
 `;
 
+const REQUIRED_SCHEMA_OBJECTS: readonly string[] = (() => {
+  const names = new Set<string>(["share_targets"]);
+  const re = /CREATE\s+(?:VIRTUAL\s+)?(?:TABLE|INDEX|TRIGGER|VIEW)\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)/gi;
+  for (const ddl of [LIBRARY_DDL_SQL, CREATOR_DDL]) {
+    for (const match of ddl.matchAll(re)) {
+      names.add(match[1]);
+    }
+  }
+  return [...names];
+})();
+
+const REQUIRED_META_KEYS: readonly string[] = [
+  "schema_version",
+  "min_reader_version",
+  "vault_id",
+  "incarnation_id",
+  "vault_epoch",
+  "hash_algorithm",
+  "mutation_seq",
+  "content_revision",
+  "folder_revision",
+  "tags_revision",
+  "color_revision",
+  "creator_usage_ready",
+  "fts_version",
+  "search_norm_version",
+  "palette_algo_version",
+  "phash_algo_version",
+  "thumbs_audit_pending",
+];
+
+function tryFastPathLibrarySchema(db: Database.Database): {
+  vaultId: string;
+  incarnationId: string;
+  vaultEpoch: number;
+} | null {
+  try {
+    if (Number(db.pragma("user_version", { simple: true })) !== VAULT_DB_USER_VERSION) {
+      return null;
+    }
+    const masterRows = db
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type IN ('table', 'index', 'view', 'trigger')")
+      .all() as Array<{ name: string; sql: string | null }>;
+    const objectsByName = new Map<string, string>();
+    for (const row of masterRows) {
+      objectsByName.set(row.name, row.sql ?? "");
+    }
+    for (const required of REQUIRED_SCHEMA_OBJECTS) {
+      if (!objectsByName.has(required)) return null;
+    }
+    const assetsSql = objectsByName.get("assets") ?? "";
+    if (!assetsSql.includes("provenance_json") || !assetsSql.includes("published_at")) return null;
+    if (!objectsByName.get("shares")?.includes("target_kind")) return null;
+    if (!objectsByName.get("creator_sources")?.includes("'bilibili'")) return null;
+    const creatorUsageSql = objectsByName.get("creator_usage") ?? "";
+    if (!/\brecent\b/i.test(creatorUsageSql)) return null;
+    const extraSql = objectsByName.get("creator_extra_sources") ?? "";
+    if (!/PRIMARY\s+KEY\s*\(\s*creator_id\s*,\s*provider\s*,\s*tag\s*\)/i.test(extraSql)) return null;
+    const healthSql = objectsByName.get("creator_source_health") ?? "";
+    if (!/PRIMARY\s+KEY\s*\(\s*creator_id\s*,\s*provider\s*,\s*tag\s*\)/i.test(healthSql)) return null;
+    for (const col of ["state", "reason", "checked", "elapsed", "success", "site"]) {
+      if (!new RegExp(`\\b${col}\\b`, "i").test(healthSql)) return null;
+    }
+
+    const metaRows = db
+      .prepare(
+        `SELECT key, value FROM meta WHERE key IN (${[
+          ...REQUIRED_META_KEYS,
+          "extended_formats_v1",
+          "native_creator_sources_v1",
+          "creator_social_providers_v1",
+        ]
+          .map((k) => `'${k}'`)
+          .join(",")})`,
+      )
+      .all() as Array<{ key: string; value: string }>;
+    const meta = new Map<string, string>();
+    for (const row of metaRows) {
+      meta.set(row.key, row.value);
+    }
+    for (const key of REQUIRED_META_KEYS) {
+      if (!meta.has(key)) return null;
+    }
+    if (meta.get("schema_version") !== String(VAULT_SCHEMA_VERSION)) return null;
+    if (meta.get("min_reader_version") !== String(VAULT_MIN_READER_VERSION)) return null;
+    if (meta.get("phash_algo_version") !== String(VAULT_PHASH_ALGO_VERSION)) return null;
+    if (meta.get("extended_formats_v1") !== "1") return null;
+    if (meta.get("creator_social_providers_v1") !== "1") return null;
+    // migrateCreatorBindings returns false when pixie_bindings is absent, so native_creator_sources_v1 is only set if legacy bindings existed.
+    if (objectsByName.has("pixie_bindings") && meta.get("native_creator_sources_v1") !== "1") return null;
+
+    const vaultId = meta.get("vault_id") ?? "";
+    const incarnationId = meta.get("incarnation_id") ?? "";
+    const vaultEpoch = Number(meta.get("vault_epoch"));
+    if (!vaultId || !incarnationId || !Number.isSafeInteger(vaultEpoch) || vaultEpoch < 1) {
+      return null;
+    }
+    return { vaultId, incarnationId, vaultEpoch };
+  } catch {
+    return null;
+  }
+}
+
 export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: string }): {
   vaultId: string;
   incarnationId: string;
   vaultEpoch: number;
 } {
-  db.pragma("journal_mode = WAL");
+  if (String(db.pragma("journal_mode", { simple: true })).toLowerCase() !== "wal") {
+    db.pragma("journal_mode = WAL");
+  }
   const syncMode = process.env.RAVEN_VAULT_SYNCHRONOUS?.toUpperCase() === "FULL" ? "FULL" : "NORMAL";
   db.pragma(`synchronous = ${syncMode}`);
   db.pragma("foreign_keys = ON");
@@ -417,11 +540,16 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
   db.pragma("temp_store = FILE");
   db.pragma("mmap_size = 268435456");
 
+  const fastPath = tryFastPathLibrarySchema(db);
+  if (fastPath) {
+    return fastPath;
+  }
+
   db.transaction(() => {
     const assetColumns = db.prepare("PRAGMA table_info(assets)").all() as Array<{ name: string }>;
     if (assetColumns.length && !assetColumns.some((column) => column.name === "provenance_json"))
       db.exec("ALTER TABLE assets ADD COLUMN provenance_json TEXT NOT NULL DEFAULT '{}'");
-    if (assetColumns.length && !assetColumns.some(column => column.name === "published_at"))
+    if (assetColumns.length && !assetColumns.some((column) => column.name === "published_at"))
       db.exec("ALTER TABLE assets ADD COLUMN published_at INTEGER");
     const legacy = ["creator_extra_sources","creator_source_health"].filter(table =>
       db.prepare("SELECT count(*) FROM pragma_table_info(?) WHERE pk>0").pluck().get(table) === 2);
@@ -454,6 +582,22 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
     for (const column of ["state TEXT", "reason TEXT", "checked INTEGER", "elapsed INTEGER", "success INTEGER", "site TEXT"]) {
       if (!columns.includes(column.split(" ")[0])) db.exec("ALTER TABLE creator_source_health ADD COLUMN " + column);
     }
+    const usageColumns = db.prepare("SELECT name FROM pragma_table_info('creator_usage')").pluck().all() as string[];
+    if (usageColumns.length > 0 && !usageColumns.includes("recent")) {
+      db.exec("ALTER TABLE creator_usage ADD COLUMN recent INTEGER NOT NULL DEFAULT 0");
+      db.exec("UPDATE creator_usage SET recent = updated WHERE recent = 0 AND updated > 0");
+      for (const trigger of [
+        "creator_usage_new",
+        "creator_usage_link",
+        "creator_usage_unlink",
+        "creator_usage_trash",
+        "creator_usage_mod",
+        "creator_usage_purge",
+      ]) {
+        db.exec(`DROP TRIGGER IF EXISTS ${trigger}`);
+      }
+      db.exec(CREATOR_DDL);
+    }
   })();
 
   const upsertMeta = db.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)");
@@ -473,6 +617,7 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
     ["mutation_seq", "0"],
     ["content_revision", "0"],
     ["folder_revision", "0"],
+    ["tags_revision", "0"],
     ["color_revision", "0"],
     ["fts_version", String(VAULT_FTS_VERSION)],
     ["search_norm_version", VAULT_SEARCH_NORM_VERSION],
@@ -602,6 +747,7 @@ export function initLibrarySchema(db: Database.Database, opts?: { vaultId?: stri
     updatePhashVersion.run({ version: String(VAULT_PHASH_ALGO_VERSION) });
   });
   tx();
+  db.pragma(`user_version = ${VAULT_DB_USER_VERSION}`);
 
   const epochRow = getMeta.get("vault_epoch") as { value: string };
   return {

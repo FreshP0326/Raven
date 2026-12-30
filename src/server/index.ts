@@ -1,50 +1,23 @@
 import "./libuv-bootstrap.js";
 import { existsSync } from "node:fs";
-import { createHash, randomUUID } from "node:crypto";
-import { networkInterfaces, cpus } from "node:os";
+import { networkInterfaces } from "node:os";
 import { extname, join } from "node:path";
-import { appendFile, stat } from "node:fs/promises";
+import { appendFile } from "node:fs/promises";
 import { constants as zlibConstants } from "node:zlib";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { activeLibraryProfile, config, enforceSecureConfig, libraryProfiles, validateConfig } from "./config.js";
-import { ViewerDatabase } from "./db.js";
-import type { StoredShare } from "./db.js";
-import type { ShapeFilterKey } from "./db.js";
-import { EagleIndexer } from "./indexer.js";
-import { AccessSettingsStore, type AccessFallbackEnv } from "./access-settings.js";
-import { registerAccessRoutes, type AccessFolderOption } from "./access-routes.js";
-import { registerRemoteAccessRoutes } from "./remote-access.js";
-import { registerSetupCenterRoutes } from "./setup-center.js";
-import { createShareToken, hashSharePassword, hashShareToken, verifySharePassword } from "./lib/auth.js";
+import type { StoredShare, ItemQuery, ShapeCounts, ShapeFilterKey } from "./db.js";
+import type { AccessFallbackEnv } from "./access-settings.js";
+import type { AccessFolderOption } from "./access-routes.js";
 import type { SessionRole } from "./lib/auth.js";
 import { AuthService, createSessionStorePath } from "./lib/auth-service.js";
 import { registerAuthSessionRoutes } from "./lib/auth-routes.js";
 import { SessionStore } from "./lib/session-store.js";
-import { normalizeTag } from "./media-types.js";
-import { MediaService, parseMediaTier } from "./media.js";
 import type { MediaTier } from "./media.js";
-import { applyPendingRestore, IndexBackupService } from "./maintenance.js";
-import { PerformanceConfig } from "./performance-config.js";
-import { LibrarySnapshotService } from "./library-snapshot.js";
-import { createMediaAccess, readMediaAccess } from "./lib/media-access.js";
 import type { EagleFolder } from "./types.js";
-import { compareLibraryIdentity } from "./library-profiles.js";
-import { parseSearchQuery, SearchSyntaxError, searchUsesMetadataBackfill } from "./search-query.js";
-import { buildSearchSuggestions } from "./search-suggestions.js";
 import type { PreviewStatus } from "./design-preview.js";
-import { ImportService } from "./import-service.js";
-import { registerNotes, readNote } from "./notes.js";
-import { eagleNotePath, saveEagleNote } from "./offline-import.js";
-import { registerImportRoutes } from "./import-routes.js";
-import { registerWorkspaceRoutes } from "./workspace-routes.js";
-import { registerSimilarityRoutes } from "./similarity-routes.js";
-import { registerOnlineGalleryRoutes } from "./online-gallery.js";
-import { readSimilarityThumbnailBuffer, SimilarityCleanupService } from "./similarity-cleanup.js";
-import { registerAutostartRoutes } from "./autostart.js";
+
 import { LibraryEngineManager } from "./library-engine-manager.js";
-import { registerVaultHttpServer } from "./vault-http-adapter.js";
-import { registerVaultRoutes } from "./vault-routes.js";
-import { PhashPrecomputeService } from "./phash-precompute.js";
 import { HttpActivityTracker, isBackgroundHttpRequest } from "./http-activity.js";
 
 enforceSecureConfig();
@@ -54,8 +27,15 @@ const startupStages: { stage: string; elapsedMs: number }[] = [];
 function markStartup(stage: string) {
   startupStages.push({ stage, elapsedMs: Date.now() - launchMs });
 }
-function recordListening() {
+function recordListening(url: string) {
   markStartup("listening");
+  if (typeof process.send === "function") {
+    try {
+      process.send({ type: "raven-ready", url });
+    } catch {
+      // Ignore if parent IPC channel already closed.
+    }
+  }
   const line = JSON.stringify({ launchMs, pid: process.pid, stages: startupStages });
   void appendFile(join(config.dataDir, "startup.jsonl"), line + "\n").catch(error => app.log.warn({ err: error }, "Startup log unavailable"));
 }
@@ -79,10 +59,11 @@ async function mountStartupVault() {
 const pendingMount = libraryEngine.isVaultMode() ? mountStartupVault() : null;
 // Failed mounts also need HTTP access for recovery. Never wait solely on a progress event.
 if (pendingMount) await Promise.race([readerLaunch, pendingMount]);
-const [{ default: Fastify }, { default: cookie }, { default: compress }, { default: rateLimit }, { default: fastifyStatic }] =
+const [{ default: Fastify }, { default: cookie }, { default: compress }, { default: rateLimit }, { default: fastifyStatic }, vaultHttpAdapterMod] =
   await Promise.all([
     import("fastify"), import("@fastify/cookie"), import("@fastify/compress"),
     import("@fastify/rate-limit"), import("@fastify/static"),
+    pendingMount ? import("./vault-http-adapter.js") : Promise.resolve(null),
   ]);
 markStartup("http-modules");
 const app = Fastify({
@@ -187,6 +168,7 @@ if (pendingMount) {
   if (!startupMount.ok) {
     app.log.error({ error: startupMount.error }, "Vault-V1 startup mount failed; running in degraded admin recovery mode");
   }
+  const { registerVaultHttpServer } = vaultHttpAdapterMod!;
   registerVaultHttpServer(app, libraryProfiles, libraryEngine, {
     adminPassword: config.adminPassword,
     guestPassword: config.guestPassword,
@@ -249,7 +231,7 @@ if (pendingMount) {
   }
 
   const vaultAddress = await app.listen({ host: config.host, port: config.port });
-  recordListening();
+  recordListening(vaultAddress);
   app.log.info(`Vault-V1 原生图库服务已启动：${vaultAddress}`);
   const vaultShutdown = async (): Promise<void> => {
     await app.close();
@@ -261,6 +243,70 @@ if (pendingMount) {
   process.once("SIGTERM", () => void vaultShutdown());
   return;
 }
+
+const [
+  { createHash, randomUUID },
+  { cpus },
+  { stat },
+  { ViewerDatabase },
+  { EagleIndexer },
+  { AccessSettingsStore },
+  { registerAccessRoutes },
+  { registerRemoteAccessRoutes },
+  { registerSetupCenterRoutes },
+  { createShareToken, hashSharePassword, hashShareToken, verifySharePassword },
+  { normalizeTag },
+  { MediaService, parseMediaTier },
+  { applyPendingRestore, IndexBackupService },
+  { PerformanceConfig },
+  { LibrarySnapshotService },
+  { createMediaAccess, readMediaAccess },
+  { compareLibraryIdentity },
+  { parseSearchQuery, SearchSyntaxError, searchUsesMetadataBackfill },
+  { buildSearchSuggestions },
+  { ImportService },
+  { registerNotes, readNote },
+  { eagleNotePath, saveEagleNote },
+  { registerImportRoutes },
+  { registerWorkspaceRoutes },
+  { registerSimilarityRoutes },
+  { registerOnlineGalleryRoutes },
+  { readSimilarityThumbnailBuffer, SimilarityCleanupService },
+  { getAutostartStatus, isLocalAutostartRequest, resolveProjectRoot, setAutostartEnabled },
+  { registerVaultRoutes },
+  { PhashPrecomputeService },
+] = await Promise.all([
+  import("node:crypto"),
+  import("node:os"),
+  import("node:fs/promises"),
+  import("./db.js"),
+  import("./indexer.js"),
+  import("./access-settings.js"),
+  import("./access-routes.js"),
+  import("./remote-access.js"),
+  import("./setup-center.js"),
+  import("./lib/auth.js"),
+  import("./media-types.js"),
+  import("./media.js"),
+  import("./maintenance.js"),
+  import("./performance-config.js"),
+  import("./library-snapshot.js"),
+  import("./lib/media-access.js"),
+  import("./library-profiles.js"),
+  import("./search-query.js"),
+  import("./search-suggestions.js"),
+  import("./import-service.js"),
+  import("./notes.js"),
+  import("./offline-import.js"),
+  import("./import-routes.js"),
+  import("./workspace-routes.js"),
+  import("./similarity-routes.js"),
+  import("./online-gallery.js"),
+  import("./similarity-cleanup.js"),
+  import("./autostart.js"),
+  import("./vault-routes.js"),
+  import("./phash-precompute.js"),
+]);
 
 const restoreOutcome = await applyPendingRestore(config.databasePath, config.backupDir, config.dataDir);
 if (restoreOutcome !== "none") app.log.info({ restoreOutcome }, "Applied pending index database restore");
@@ -798,6 +844,8 @@ async function libraryPayload(access: AccessContext, initial = false, waitForFre
   return {
     payload: {
       engine: "eagle" as const,
+      capabilities: { batchUpdatePrevious: true },
+      tagCount: access.kind === "admin" ? db.countTags(root?.id) : undefined,
       name: root?.name ?? (libraryPath ? libraryPath.replace(/[\\/]$/, "").split(/[\\/]/).at(-1)?.replace(/\.library$/i, "") ?? activeLibraryProfile.name : activeLibraryProfile.name),
       profileId: config.activeLibraryProfileId,
       contentRevision: db.getContentRevision(),
@@ -851,26 +899,83 @@ app.get("/api/library", async (request, reply) => {
   return library.payload;
 });
 
-app.get<{ Querystring: { limit?: string; tier?: string; skipFolders?: string } }>("/api/bootstrap", async (request, reply) => {
+app.get<{ Querystring: Record<string, string | undefined> }>("/api/bootstrap", async (request, reply) => {
   const access = accessContext(request);
   if (!access) return reply.code(401).send({ error: "需要登录" });
   if (access.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
-  const tier = parseMediaTier(request.query.tier);
-  const rawLimit = Number(request.query.limit);
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(60, Math.max(12, Math.trunc(rawLimit))) : 60;
-  const skipFolders = request.query.skipFolders === "1";
+  const q = request.query;
+  const tier = parseMediaTier(q.tier);
+  const rawLimit = Number(q.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(120, Math.max(12, Math.trunc(rawLimit))) : 60;
+  const skipFolders = q.skipFolders === "1";
   const library = await libraryPayload(access, true);
   if (!library) return reply.code(503).send({ error: "共享文件夹不存在" });
   if (access.rootFolderId) await indexer.ensureFolderScopeReady();
   const mediaAccess = library.payload.mediaAccess;
-  const page = db.queryItems({
+  const defaultQuery = {
     limit,
-    sort: "newest",
+    sort: "newest" as const,
     imagesOnly: !sharedItemId(access),
     sharedItemId: sharedItemId(access),
     folder: sharedItemId(access) ? undefined : access.rootFolderId ?? undefined,
     includeSubfolders: Boolean(access.rootFolderId),
-  });
+  };
+  let page: ReturnType<typeof db.queryItems>;
+  try {
+    const query = q.query ?? q.q ?? "";
+    const search = parseSearchQuery(query);
+    if (searchUsesMetadataBackfill(search) && indexer.getStatus().metadata.state !== "ready") {
+      throw new Error("METADATA_INDEXING");
+    }
+    let folder = q.folder || undefined;
+    let includeSubfolders = q.includeSubfolders === "true" || q.includeSubfolders === "1";
+    if (sharedItemId(access)) {
+      folder = undefined;
+      includeSubfolders = false;
+    } else if (access.rootFolderId) {
+      if (folder && !db.isFolderWithin(access.rootFolderId, folder)) {
+        folder = access.rootFolderId;
+        includeSubfolders = true;
+      } else if (!folder) {
+        folder = access.rootFolderId;
+        includeSubfolders = true;
+      }
+    }
+    const sortValue = q.sort;
+    const sort = sortValue === "oldest" || sortValue === "btime" || sortValue === "name" || sortValue === "size" || sortValue === "rating" || sortValue === "ext" || sortValue === "random"
+      ? sortValue
+      : "newest";
+    const order = q.order === "asc" || q.order === "desc" ? q.order : undefined;
+    const requestedRandomSeed = Number(q.randomSeed);
+    const noteRoot = indexer.getLibraryPath();
+    if (noteRoot && search.textTerms.length) await db.indexNotes(async id => (await readNote(await eagleNotePath(noteRoot, id))).text);
+    if (sort === "random") await indexer.ensureRandomKeysReady();
+    if (folder && includeSubfolders) await indexer.ensureFolderScopeReady();
+    if (folder) {
+      const scope = db.getFolderScope(folder, includeSubfolders);
+      if (scope.length <= 24) await Promise.all(scope.map((folderId) => indexer.ensureFolderIndexed(folderId)));
+    }
+    page = db.queryItems({
+      sharedItemId: sharedItemId(access),
+      limit,
+      query,
+      search,
+      folder,
+      includeSubfolders,
+      sort,
+      order,
+      imagesOnly: !sharedItemId(access) && q.type !== "all" && !search.requiresAllMedia,
+      randomSeed: Number.isFinite(requestedRandomSeed) ? requestedRandomSeed : undefined,
+      shapes: parseShapeFilters(q.shape),
+      customShapeWidth: parseShapeDimension(q.shapeWidth),
+      customShapeHeight: parseShapeDimension(q.shapeHeight),
+      color: parseHexColor(q.color),
+      colorAccuracy: parseColorAccuracy(q.colorAccuracy),
+      grayscale: q.color === "gray",
+    });
+  } catch {
+    page = db.queryItems(defaultQuery);
+  }
   scheduleThumbnailWarm(page.items.slice(0, tier === "compact" ? 12 : 16).map((item) => item.id), tier);
   reply.header("Cache-Control", "private, no-store");
   reply.header("Vary", "Cookie, Accept-Encoding");
@@ -1529,13 +1634,13 @@ for (const kind of ["thumbnail", "preview", "original"] as const) {
       if (!reply.sent) await reply.code(404).send({ error: "无法读取素材文件" });
     }
   };
-  app.get<{ Params: { id: string }; Querystring: { access?: string; tier?: string } }>(`/media/:id/${kind}`, serveMedia);
+  app.get<{ Params: { id: string }; Querystring: { access?: string; tier?: string } }>(`/media/:id/${kind}`, { compress: false }, serveMedia);
   if (kind === "thumbnail" || kind === "preview") {
-    app.get<{ Params: { id: string }; Querystring: { access?: string; tier?: string } }>(`/media/:id/${kind}.webp`, serveMedia);
+    app.get<{ Params: { id: string }; Querystring: { access?: string; tier?: string } }>(`/media/:id/${kind}.webp`, { compress: false }, serveMedia);
   }
 }
 
-app.get<{ Params: { id: string } }>("/media/:id/download", async (request, reply) => {
+app.get<{ Params: { id: string } }>("/media/:id/download", { compress: false }, async (request, reply) => {
   try {
     const access = accessContext(request);
     if (access?.guestUnauthorized) return reply.code(403).send({ error: "管理员尚未为当前图库配置访客授权文件夹" });
@@ -1756,7 +1861,7 @@ registerSetupCenterRoutes(app, {
 });
 
 const address = await app.listen({ host: config.host, port: config.port });
-recordListening();
+recordListening(address);
 app.log.info(`Raven 已启动：${address}`);
 for (const warning of validateConfig()) app.log.warn(warning);
 for (const [name, entries] of Object.entries(networkInterfaces())) {

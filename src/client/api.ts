@@ -169,10 +169,11 @@ export async function emptyTrash(
   });
 }
 
-export async function fetchTrashJobStatus(): Promise<{ job: TrashJobSnapshot }> {
+export async function fetchTrashJobStatus(signal?: AbortSignal): Promise<{ job: TrashJobSnapshot }> {
   return api<{ job: TrashJobSnapshot }>("/api/admin/trash/status", {
     headers: { "X-Raven-Admin": "1" },
     cache: "no-store",
+    signal,
   });
 }
 
@@ -290,6 +291,17 @@ export async function updateItemMetadata(
   });
 }
 
+export interface BatchMetadataPerItemUpdate {
+  id: string;
+  rating?: number;
+  setTags?: string[];
+  addTags?: string[];
+  removeTags?: string[];
+  expectedRating?: number;
+  expectedTags?: string[];
+}
+
+/** Batch-update tags, rating, annotation, or sourceUrl across multiple items. */
 export async function batchUpdateItemsMetadata(params: {
   itemIds: string[];
   profileId: string;
@@ -302,6 +314,12 @@ export async function batchUpdateItemsMetadata(params: {
   sourceUrl?: string;
   provenance?: import("../server/source-provenance").SourceProvenance;
   strategy?: "fill" | "overwrite";
+  includePrevious?: boolean;
+  expectedRating?: number;
+  expectedTags?: string[];
+  expectedHasTags?: string[];
+  expectedMissingTags?: string[];
+  updates?: BatchMetadataPerItemUpdate[];
 }): Promise<BatchMetadataUpdateResponse> {
   return api<BatchMetadataUpdateResponse>("/api/admin/items/batch-update", {
     method: "POST",

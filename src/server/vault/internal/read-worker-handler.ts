@@ -1,5 +1,19 @@
 import type Database from "better-sqlite3";
 
+// Keep zero static local runtime imports here because read-worker-process.ts loads
+// sibling worker modules dynamically under Node `--import tsx` in tests.
+const SHAPE_CONDITIONS = {
+  landscape: "a.width > a.height * 1.05",
+  portrait: "a.width < a.height * 0.95",
+  square: "a.width BETWEEN a.height * 0.95 AND a.height * 1.05",
+  "panoramic-landscape": "a.width >= 2 * a.height",
+  "panoramic-portrait": "a.height >= 2 * a.width",
+  "4:3": "abs(1.0*a.width/a.height-4.0/3)<=0.04",
+  "3:4": "abs(1.0*a.width/a.height-3.0/4)<=0.04",
+  "16:9": "abs(1.0*a.width/a.height-16.0/9)<=0.04",
+  "9:16": "abs(1.0*a.width/a.height-9.0/16)<=0.04",
+} as const;
+
 export interface ReadWorkerMessage {
   id: number;
   op: string;
@@ -46,6 +60,23 @@ function escapeLike(raw: string): string {
   return raw.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
 }
 
+const PHASH_BLOB_SCAN_BUDGET = 1024;
+const PHASH_BLOB_SUBCHUNK_MAX = 512;
+
+function encodePhashCursor(phashVersion: number, blobId: number): string {
+  return `blob:${phashVersion}:${blobId}`;
+}
+
+function decodePhashCursor(raw: string | null): { version: number; blobId: number } | null {
+  if (!raw) return null;
+  const match = /^blob:(\d+):(\d+)$/.exec(raw);
+  if (!match) return null;
+  const version = Number(match[1]);
+  const blobId = Number(match[2]);
+  if (!Number.isSafeInteger(version) || !Number.isSafeInteger(blobId)) return null;
+  return { version, blobId };
+}
+
 function buildFts5TrigramPhrase(normalizedTerm: string): string {
   return `"${normalizedTerm.replace(/"/g, '""')}"`;
 }
@@ -70,8 +101,9 @@ interface SearchPayload extends Pick<import("./read-pool.js").VaultSearchQuery, 
   limit?: number;
   colorFilter?: {
     expectedColorRevision: number;
-    matchedBlobIds: Int32Array;
+    matchedBlobIds: Int32Array | null;
     wideHit: boolean;
+    colorCacheKey?: string;
   } | null;
 }
 
@@ -129,51 +161,108 @@ function appendFolderScope(
   params.push(folderUid);
 }
 
-function buildTermMatchSubquery(rawTerm: string, isDeleted: number, params: unknown[]): string {
+interface DbCaps {
+  indexes: Set<string>;
+  tables: Set<string>;
+  hasPublishedAt: boolean;
+  hasTagUsage: boolean;
+  hasShapeCountsTable: boolean;
+  hasLibraryStats: boolean;
+}
+
+const dbCapsCache = new WeakMap<Database.Database, { schemaVersion: number; caps: DbCaps }>();
+
+function getDbCaps(db: Database.Database): DbCaps {
+  const schemaVersion = Number(db.pragma("schema_version", { simple: true }) ?? 0);
+  const cached = dbCapsCache.get(db);
+  if (cached && cached.schemaVersion === schemaVersion) return cached.caps;
+
+  const indexes = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").pluck().all() as string[],
+  );
+  const tables = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[],
+  );
+  const hasPublishedAt = Boolean(
+    db.prepare("SELECT 1 FROM pragma_table_info('assets') WHERE name = 'published_at'").get(),
+  );
+  const caps: DbCaps = {
+    indexes,
+    tables,
+    hasPublishedAt,
+    hasTagUsage: tables.has("tag_usage"),
+    hasShapeCountsTable: tables.has("shape_counts"),
+    hasLibraryStats: tables.has("library_stats"),
+  };
+  dbCapsCache.set(db, { schemaVersion, caps });
+  return caps;
+}
+
+const POPULAR_TAG_THRESHOLD = 20_000;
+const EXT_PROBE_LIMIT = 5_000;
+
+function isTagUsageReady(db: Database.Database, caps: DbCaps): boolean {
+  if (!caps.hasTagUsage) return false;
+  if (!caps.hasLibraryStats) return true;
+  return Number(db.prepare("SELECT tags_ready FROM library_stats WHERE id = 1").pluck().get() ?? 0) === 1;
+}
+
+function emptyShapeCounts(): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const key of Object.keys(SHAPE_CONDITIONS)) out[key] = 0;
+  return out;
+}
+
+function buildTermMatchSubquery(
+  rawTerm: string,
+  isDeleted: number,
+  params: unknown[],
+  idxAtTag: string,
+  idxLiveName: string,
+): string {
   const norm = normalizeSearchText(rawTerm.trim());
   const cpLen = countCodePoints(norm);
   const likePat = `%${escapeLike(norm)}%`;
 
   if (cpLen >= 3) {
     const ftsPhrase = buildFts5TrigramPhrase(norm);
-    params.push(ftsPhrase, isDeleted, likePat, norm);
+    params.push(ftsPhrase, likePat, norm);
     return `(
-      SELECT a_fts.rowid_pk FROM assets_fts
-      JOIN assets a_fts ON a_fts.rowid_pk = assets_fts.rowid
-      WHERE assets_fts MATCH ? AND a_fts.is_deleted = ?
+      SELECT assets_fts.rowid AS rowid_pk FROM assets_fts
+      WHERE assets_fts MATCH ?
       UNION
-      SELECT atg.asset_id FROM tags tg
-      JOIN asset_tags atg ON atg.tag_id = tg.id
+      SELECT atg.asset_id AS rowid_pk FROM tags tg
+      CROSS JOIN asset_tags atg ${idxAtTag} ON atg.tag_id = tg.id
       WHERE tg.name_norm LIKE ? ESCAPE '\\'
-      UNION SELECT asset_rowid FROM note_bodies WHERE instr(body, ?) > 0
+      UNION
+      SELECT asset_rowid AS rowid_pk FROM note_bodies WHERE instr(body, ?) > 0
     )`;
   }
 
-  // 1-2 codepoints: tags LIKE UNION covering index idx_assets_live_name instr() UNION sparse asset_annotations instr()
+  // 1-2 codepoints: tag-first LIKE UNION idx_assets_live_name instr() UNION asset_annotations UNION note_bodies
   params.push(likePat, isDeleted, norm, norm, norm);
   return `(
-    SELECT atg.asset_id FROM tags tg
-    JOIN asset_tags atg ON atg.tag_id = tg.id
+    SELECT atg.asset_id AS rowid_pk FROM tags tg
+    CROSS JOIN asset_tags atg ${idxAtTag} ON atg.tag_id = tg.id
     WHERE tg.name_norm LIKE ? ESCAPE '\\'
     UNION
-    SELECT a_nm.rowid_pk FROM assets a_nm
+    SELECT a_nm.rowid_pk AS rowid_pk FROM assets a_nm ${idxLiveName}
     WHERE a_nm.is_deleted = ? AND instr(a_nm.name_norm, ?) > 0
     UNION
-    SELECT aa.asset_rowid FROM asset_annotations aa
+    SELECT aa.asset_rowid AS rowid_pk FROM asset_annotations aa
     WHERE instr(aa.annotation_norm, ?) > 0
-    UNION SELECT asset_rowid FROM note_bodies WHERE instr(body, ?) > 0
+    UNION
+    SELECT asset_rowid AS rowid_pk FROM note_bodies WHERE instr(body, ?) > 0
   )`;
 }
 
-const shapeConditions = {
-  landscape: "a.width > a.height * 1.05", portrait: "a.width < a.height * 0.95",
-  square: "a.width BETWEEN a.height * 0.95 AND a.height * 1.05",
-  "panoramic-landscape": "a.width >= 2 * a.height", "panoramic-portrait": "a.height >= 2 * a.width",
-  "4:3": "abs(1.0*a.width/a.height-4.0/3)<=0.04", "3:4": "abs(1.0*a.width/a.height-3.0/4)<=0.04",
-  "16:9": "abs(1.0*a.width/a.height-16.0/9)<=0.04", "9:16": "abs(1.0*a.width/a.height-9.0/16)<=0.04",
-};
-
-function appendAssetScope(whereClauses: string[], params: unknown[], payload: SearchPayload, skipFeedFilter = false) {
+function appendAssetScope(
+  whereClauses: string[],
+  params: unknown[],
+  payload: SearchPayload,
+  skipFeedFilter = false,
+  skipSingleCreator = false,
+) {
   // Check ancestry in the same snapshot as the page or shape counts, including after folder moves.
   if (payload.folderRootUid) {
     whereClauses.push(`EXISTS (
@@ -193,7 +282,7 @@ function appendAssetScope(whereClauses: string[], params: unknown[], payload: Se
   }
   if (payload.creatorScope === "unassigned") {
     whereClauses.push("NOT EXISTS (SELECT 1 FROM asset_creators ac WHERE ac.asset_id=a.rowid_pk AND ac.creator_id NOT IN (SELECT id FROM creator_topics))");
-  } else if (payload.creatorIds?.length || payload.creatorScope === "favorites" || payload.creatorScope === "subscriptions" || payload.creatorGroup) {
+  } else if (!skipSingleCreator && (payload.creatorIds?.length || payload.creatorScope === "favorites" || payload.creatorScope === "subscriptions" || payload.creatorGroup)) {
     const filters = [];
     if (payload.creatorIds?.length) {
       filters.push("c.id IN (SELECT value FROM json_each(?))");
@@ -210,17 +299,62 @@ function appendAssetScope(whereClauses: string[], params: unknown[], payload: Se
   }
 }
 
-// One synchronous query runs at a time in a process. Never retain the IPC payload between requests.
-let wideHitSet: Set<number> | undefined;
-function colorHit(id: number) { return Number(wideHitSet?.has(id)); }
+interface HandlerColorCacheState {
+  wideHitCache: { key: string; set: Set<number> } | null;
+}
 
-function handleSearch(db: Database.Database, payload: SearchPayload): Record<string, unknown> {
+// One synchronous query runs at a time per worker process; cache keys are tracked per Database handle.
+const colorHitsCacheKey = new WeakMap<Database.Database, string>();
+const colorHitsCacheCount = new WeakMap<Database.Database, number>();
+const colorHitsTableReady = new WeakSet<Database.Database>();
+const registeredColorHitDbs = new WeakSet<Database.Database>();
+let activeWideHitSet: Set<number> | undefined;
+function colorHit(id: number) { return Number(activeWideHitSet?.has(id)); }
+
+const COLOR_HIT_BATCH_SIZE = 128;
+const COLOR_HIT_BATCH_SQL = `INSERT OR IGNORE INTO _color_hits (blob_id) VALUES ${Array.from({ length: COLOR_HIT_BATCH_SIZE }, () => "(?)").join(",")}`;
+
+function populateColorHits(db: Database.Database, matchedBlobIds: Int32Array): void {
+  const len = matchedBlobIds.length;
+  if (len === 0) return;
+  let offset = 0;
+  if (len >= COLOR_HIT_BATCH_SIZE) {
+    const batchStmt = db.prepare(COLOR_HIT_BATCH_SQL);
+    const chunk = new Array<number>(COLOR_HIT_BATCH_SIZE);
+    while (offset + COLOR_HIT_BATCH_SIZE <= len) {
+      for (let j = 0; j < COLOR_HIT_BATCH_SIZE; j++) {
+        chunk[j] = matchedBlobIds[offset + j];
+      }
+      batchStmt.run(chunk);
+      offset += COLOR_HIT_BATCH_SIZE;
+    }
+  }
+  if (offset < len) {
+    const ins = db.prepare("INSERT OR IGNORE INTO _color_hits (blob_id) VALUES (?)");
+    for (; offset < len; offset++) {
+      ins.run(matchedBlobIds[offset]);
+    }
+  }
+}
+
+function handleSearch(
+  db: Database.Database,
+  payload: SearchPayload,
+  colorCacheState: HandlerColorCacheState,
+): Record<string, unknown> {
   const isDeleted = payload.isDeleted ? 1 : 0;
   const limit = Math.max(1, Math.min(200, Math.trunc(payload.limit ?? 50)));
   const sort = payload.sort ?? "updated";
   const randomSeed = Math.trunc(payload.randomSeed ?? 0);
+  const colorCacheKey = payload.colorFilter?.colorCacheKey;
+  const caps = getDbCaps(db);
+  const idxAtTag = caps.indexes.has("idx_at_tag") ? "INDEXED BY idx_at_tag" : "";
+  const idxLiveName = caps.indexes.has("idx_assets_live_name") ? "INDEXED BY idx_assets_live_name" : "";
+  const idxBlob = caps.indexes.has("idx_assets_blob") ? "INDEXED BY idx_assets_blob" : "";
 
   let usedTempTable = false;
+  let populatedColorKey: string | undefined;
+  let populatedColorCount = 0;
   const tx = db.transaction(() => {
     const revRow = db.prepare("SELECT value FROM meta WHERE key = 'color_revision'").get() as { value: string };
     const snapshotColorRev = Number(revRow.value);
@@ -232,191 +366,489 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
       };
     }
 
+    const cteClauses: string[] = [];
+    const cteParams: unknown[] = [];
+    const drivingCtes: string[] = [];
     const whereClauses: string[] = ["a.is_deleted = ?"];
-    const params: unknown[] = [isDeleted];
+    const whereParams: unknown[] = [isDeleted];
+
     const feedOrder = !payload.workId && sort === "updated" && (payload.creatorScope === "feed" || payload.creatorScope === "unread");
+    const hasCreatorFilter = Boolean(
+      payload.creatorIds?.length ||
+      payload.creatorGroup ||
+      payload.creatorScope === "favorites" ||
+      payload.creatorScope === "subscriptions" ||
+      payload.creatorScope === "feed" ||
+      payload.creatorScope === "unread",
+    );
+    const singleCreator =
+      payload.creatorIds?.length === 1 &&
+      !payload.creatorScope &&
+      !payload.creatorGroup &&
+      caps.indexes.has("creator_assets");
+    const canUseSortIndex = !payload.workId && !payload.assetUid && (!hasCreatorFilter || feedOrder);
 
-    appendAssetScope(whereClauses, params, payload, feedOrder);
-    if (payload.shapes?.length) {
-      const shapes: string[] = [];
-      for (const key of new Set(payload.shapes)) {
-        if (Object.hasOwn(shapeConditions, key)) shapes.push(shapeConditions[key as keyof typeof shapeConditions]);
-        if (key === "custom" && payload.customRatio) {
-          shapes.push("a.width * ? = a.height * ?");
-          params.push(payload.customRatio[1], payload.customRatio[0]);
-        }
+    const tagUsageReady = isTagUsageReady(db, caps);
+
+    // Pre-resolve tag filter so rare tags can drive before 1-2 char terms are planned.
+    let pendingTagFilter: { id: number; n: number | null; popular: boolean } | null = null;
+    if (payload.tag) {
+      const normTag = normalizeSearchText(payload.tag.trim());
+      const tagRow = (
+        caps.hasTagUsage
+          ? db.prepare("SELECT tg.id, u.n FROM tags tg LEFT JOIN tag_usage u ON u.tag_id = tg.id WHERE tg.name_norm = ?").get(normTag)
+          : db.prepare("SELECT tg.id, NULL AS n FROM tags tg WHERE tg.name_norm = ?").get(normTag)
+      ) as { id: number; n: number | null } | undefined;
+      if (!tagRow || (isDeleted === 0 && tagUsageReady && (tagRow.n ?? 0) === 0)) {
+        return { revisionMismatch: false, snapshotColorRev, items: [], nextCursor: null };
       }
-      if (shapes.length) whereClauses.push(`a.width>0 AND a.height>0 AND (${shapes.join(" OR ")})`);
+      const n = tagRow.n === null || tagRow.n === undefined ? null : Number(tagRow.n);
+      const popular = isDeleted === 0 && tagUsageReady && n !== null && n > POPULAR_TAG_THRESHOLD;
+      pendingTagFilter = { id: tagRow.id, n, popular };
     }
 
-    if (payload.colorFilter && (!payload.colorFilter.wideHit || payload.grouped)) {
-      db.exec("DELETE FROM _color_hits");
-      const ins = db.prepare("INSERT OR IGNORE INTO _color_hits (blob_id) VALUES (?)");
-      for (const bid of payload.colorFilter.matchedBlobIds) {
-        ins.run(bid);
-      }
-      usedTempTable = true;
-      whereClauses.push("a.blob_id IN (SELECT blob_id FROM _color_hits)");
-    }
-
-    // For broad folders probe membership in sort order. Small folders are cheaper to enumerate directly.
+    // For broad folders probe membership in sort order. Small folders materialize a driving CTE.
     let broadFolder = false;
     if (payload.folderUid) {
       const size = db.prepare(`WITH RECURSIVE sub(id, n) AS (
         SELECT id, direct_count FROM folders WHERE uid = ?
         UNION ALL SELECT f.id, f.direct_count FROM folders f JOIN sub ON f.parent_id = sub.id WHERE ?
       ) SELECT SUM(n) AS n FROM sub`).get(payload.folderUid, Number(Boolean(payload.includeSubfolders))) as { n: number | null };
-      broadFolder = (size.n ?? 0) > 20000;
-    }
-    if (broadFolder && !payload.includeSubfolders) {
-      whereClauses.push("EXISTS (SELECT 1 FROM asset_folders af WHERE af.asset_id = a.rowid_pk AND af.folder_id = (SELECT id FROM folders WHERE uid = ?))");
-      params.push(payload.folderUid);
-    } else if (broadFolder && payload.includeSubfolders) {
-      // Unary + keeps the lookup on asset_id instead of probing every folder for each asset.
-      whereClauses.push(`EXISTS (
-        WITH RECURSIVE sub(id) AS MATERIALIZED (
-          SELECT id FROM folders WHERE uid = ?
-          UNION ALL SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id
-        )
-        SELECT 1 FROM asset_folders af WHERE af.asset_id = a.rowid_pk AND +af.folder_id IN sub
-      )`);
-      params.push(payload.folderUid);
-    } else {
-      appendFolderScope(whereClauses, params, "a", payload.folderUid, payload.includeSubfolders);
+      broadFolder = (size.n ?? 0) > POPULAR_TAG_THRESHOLD;
     }
 
-    if (payload.tag) {
-      const normTag = normalizeSearchText(payload.tag.trim());
-      whereClauses.push(
-        "a.rowid_pk IN (SELECT atg.asset_id FROM asset_tags atg JOIN tags tg ON tg.id = atg.tag_id WHERE tg.name_norm = ?)",
+    // Process 3+ char positive terms first so they can drive any accompanying 1-2 char terms.
+    const posTerms = (payload.terms ?? []).map((t) => t.trim()).filter(Boolean);
+    const longTerms: string[] = [];
+    const shortTerms: string[] = [];
+    for (const term of posTerms) {
+      if (countCodePoints(normalizeSearchText(term)) >= 3) longTerms.push(term);
+      else shortTerms.push(term);
+    }
+
+    let termIdx = 0;
+    for (const term of longTerms) {
+      const name = `_t${termIdx++}`;
+      const sub = buildTermMatchSubquery(term, isDeleted, cteParams, idxAtTag, idxLiveName);
+      cteClauses.push(`${name}(rowid_pk) AS MATERIALIZED ${sub}`);
+      drivingCtes.push(name);
+    }
+
+    if (pendingTagFilter) {
+      if (!pendingTagFilter.popular && (drivingCtes.length === 0 || (pendingTagFilter.n !== null && pendingTagFilter.n <= POPULAR_TAG_THRESHOLD))) {
+        cteClauses.push(
+          `_tag_hits(rowid_pk) AS MATERIALIZED (SELECT atg.asset_id AS rowid_pk FROM asset_tags atg ${idxAtTag} WHERE atg.tag_id = ?)`,
+        );
+        cteParams.push(pendingTagFilter.id);
+        drivingCtes.push("_tag_hits");
+      } else {
+        whereClauses.push("EXISTS (SELECT 1 FROM asset_tags atg WHERE atg.asset_id = a.rowid_pk AND atg.tag_id = ?)");
+        whereParams.push(pendingTagFilter.id);
+      }
+    }
+
+    if (payload.folderUid) {
+      if (broadFolder && !payload.includeSubfolders) {
+        whereClauses.push("EXISTS (SELECT 1 FROM asset_folders af WHERE af.asset_id = a.rowid_pk AND af.folder_id = (SELECT id FROM folders WHERE uid = ?))");
+        whereParams.push(payload.folderUid);
+      } else if (broadFolder && payload.includeSubfolders) {
+        // Unary + keeps the lookup on asset_id instead of probing every folder for each asset.
+        whereClauses.push(`EXISTS (
+          WITH RECURSIVE sub(id) AS MATERIALIZED (
+            SELECT id FROM folders WHERE uid = ?
+            UNION ALL SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id
+          )
+          SELECT 1 FROM asset_folders af WHERE af.asset_id = a.rowid_pk AND +af.folder_id IN sub
+        )`);
+        whereParams.push(payload.folderUid);
+      } else if (drivingCtes.length === 0) {
+        if (payload.includeSubfolders) {
+          cteClauses.push(`_folder_hits(rowid_pk) AS MATERIALIZED (
+            WITH RECURSIVE sub(id) AS MATERIALIZED (
+              SELECT id FROM folders WHERE uid = ?
+              UNION ALL SELECT f.id FROM folders f JOIN sub s ON f.parent_id = s.id
+            )
+            SELECT DISTINCT af.asset_id AS rowid_pk FROM sub CROSS JOIN asset_folders af WHERE af.folder_id = sub.id
+          )`);
+        } else {
+          cteClauses.push(`_folder_hits(rowid_pk) AS MATERIALIZED (
+            SELECT af.asset_id AS rowid_pk FROM asset_folders af WHERE af.folder_id = (SELECT id FROM folders WHERE uid = ?)
+          )`);
+        }
+        cteParams.push(payload.folderUid);
+        drivingCtes.push("_folder_hits");
+      } else {
+        appendFolderScope(whereClauses, whereParams, "a", payload.folderUid, payload.includeSubfolders);
+      }
+    }
+
+    // Plan 1-2 char positive terms: Strategy S1 (sort-order EXISTS with +atg.tag_id) vs Strategy S2 (CTE UNION).
+    for (const term of shortTerms) {
+      const idx = termIdx++;
+      const norm = normalizeSearchText(term);
+      const likePat = `%${escapeLike(norm)}%`;
+      let hasMatchingTags = false;
+      let tagLinkSum = 0;
+      if (tagUsageReady) {
+        const probe = db.prepare(`
+          SELECT count(*) AS tag_cnt, COALESCE(SUM(u.n), 0) AS link_sum
+          FROM tags tg LEFT JOIN tag_usage u ON u.tag_id = tg.id
+          WHERE tg.name_norm LIKE ? ESCAPE '\\'
+        `).get(likePat) as { tag_cnt: number; link_sum: number };
+        hasMatchingTags = probe.tag_cnt > 0;
+        tagLinkSum = Number(probe.link_sum ?? 0);
+      } else {
+        hasMatchingTags = Boolean(
+          db.prepare("SELECT 1 FROM tags WHERE name_norm LIKE ? ESCAPE '\\' LIMIT 1").get(likePat),
+        );
+      }
+
+      const hasExistingDriver = drivingCtes.length > 0 || singleCreator || feedOrder || Boolean(payload.workId) || Boolean(payload.assetUid);
+      let useExists = hasExistingDriver || isDeleted === 1;
+      if (!useExists && canUseSortIndex) {
+        if (tagLinkSum > POPULAR_TAG_THRESHOLD) {
+          useExists = true;
+        } else {
+          const tailHits = Number(
+            db.prepare(
+              "SELECT count(*) FROM (SELECT name_norm FROM assets WHERE is_deleted = ? ORDER BY rowid_pk DESC LIMIT 200) WHERE instr(name_norm, ?) > 0",
+            ).pluck().get(isDeleted, norm) ?? 0,
+          );
+          if (tailHits >= 4) useExists = true;
+        }
+      }
+
+      if (useExists) {
+        const checks = ["instr(a.name_norm, ?) > 0"];
+        whereParams.push(norm);
+        if (hasMatchingTags) {
+          const ttName = `_tt${idx}`;
+          cteClauses.push(`${ttName}(tag_id) AS MATERIALIZED (SELECT id FROM tags WHERE name_norm LIKE ? ESCAPE '\\')`);
+          cteParams.push(likePat);
+          // Unary + keeps the lookup on asset_tags PK (asset_id) instead of probing idx_at_tag per matched tag.
+          checks.push(`EXISTS (SELECT 1 FROM asset_tags atg WHERE atg.asset_id = a.rowid_pk AND +atg.tag_id IN (SELECT tag_id FROM ${ttName}))`);
+        }
+        checks.push("EXISTS (SELECT 1 FROM asset_annotations aa WHERE aa.asset_rowid = a.rowid_pk AND instr(aa.annotation_norm, ?) > 0)");
+        whereParams.push(norm);
+        checks.push("EXISTS (SELECT 1 FROM note_bodies nb WHERE nb.asset_rowid = a.rowid_pk AND instr(nb.body, ?) > 0)");
+        whereParams.push(norm);
+        whereClauses.push(`(${checks.join(" OR ")})`);
+      } else {
+        const name = `_t${idx}`;
+        const sub = buildTermMatchSubquery(term, isDeleted, cteParams, idxAtTag, idxLiveName);
+        cteClauses.push(`${name}(rowid_pk) AS MATERIALIZED ${sub}`);
+        drivingCtes.push(name);
+      }
+    }
+
+    // Excluded terms: 1-2 char uses negated Strategy S1 EXISTS; 3+ char uses materialized CTE NOT IN.
+    let negIdx = 0;
+    for (const rawNeg of payload.excludedTerms ?? []) {
+      const neg = rawNeg.trim();
+      if (!neg) continue;
+      const idx = negIdx++;
+      const norm = normalizeSearchText(neg);
+      if (countCodePoints(norm) >= 3) {
+        const ntName = `_nt${idx}`;
+        const sub = buildTermMatchSubquery(neg, isDeleted, cteParams, idxAtTag, idxLiveName);
+        cteClauses.push(`${ntName}(rowid_pk) AS MATERIALIZED ${sub}`);
+        whereClauses.push(`a.rowid_pk NOT IN (SELECT rowid_pk FROM ${ntName})`);
+      } else {
+        const likePat = `%${escapeLike(norm)}%`;
+        const hasMatchingTags = Boolean(
+          db.prepare("SELECT 1 FROM tags WHERE name_norm LIKE ? ESCAPE '\\' LIMIT 1").get(likePat),
+        );
+        const checks = ["instr(a.name_norm, ?) > 0"];
+        whereParams.push(norm);
+        if (hasMatchingTags) {
+          const nttName = `_ntt${idx}`;
+          cteClauses.push(`${nttName}(tag_id) AS MATERIALIZED (SELECT id FROM tags WHERE name_norm LIKE ? ESCAPE '\\')`);
+          cteParams.push(likePat);
+          checks.push(`EXISTS (SELECT 1 FROM asset_tags atg WHERE atg.asset_id = a.rowid_pk AND +atg.tag_id IN (SELECT tag_id FROM ${nttName}))`);
+        }
+        checks.push("EXISTS (SELECT 1 FROM asset_annotations aa WHERE aa.asset_rowid = a.rowid_pk AND instr(aa.annotation_norm, ?) > 0)");
+        whereParams.push(norm);
+        checks.push("EXISTS (SELECT 1 FROM note_bodies nb WHERE nb.asset_rowid = a.rowid_pk AND instr(nb.body, ?) > 0)");
+        whereParams.push(norm);
+        whereClauses.push(`NOT (${checks.join(" OR ")})`);
+      }
+    }
+
+    let drivingCteName: string | undefined;
+    if (drivingCtes.length === 1) {
+      drivingCteName = drivingCtes[0];
+    } else if (drivingCtes.length > 1) {
+      cteClauses.push(
+        `_driven(rowid_pk) AS MATERIALIZED (${drivingCtes.map((c) => `SELECT rowid_pk FROM ${c}`).join(" INTERSECT ")})`,
       );
-      params.push(normTag);
+      drivingCteName = "_driven";
+    }
+
+    const useSingleCreatorDrive =
+      singleCreator && !feedOrder && !payload.workId && !payload.assetUid && !drivingCteName && !payload.grouped;
+
+    appendAssetScope(whereClauses, whereParams, payload, feedOrder, useSingleCreatorDrive);
+    if (payload.shapes?.length) {
+      const shapes: string[] = [];
+      for (const key of new Set(payload.shapes)) {
+        if (Object.hasOwn(SHAPE_CONDITIONS, key)) shapes.push(SHAPE_CONDITIONS[key as keyof typeof SHAPE_CONDITIONS]);
+        if (key === "custom" && payload.customRatio) {
+          shapes.push("a.width * ? = a.height * ?");
+          whereParams.push(payload.customRatio[1], payload.customRatio[0]);
+        }
+      }
+      if (shapes.length) whereClauses.push(`a.width>0 AND a.height>0 AND (${shapes.join(" OR ")})`);
+    }
+
+    let useColorDrive = false;
+    if (payload.colorFilter && (!payload.colorFilter.wideHit || payload.grouped)) {
+      if (!colorHitsTableReady.has(db)) {
+        db.exec("CREATE TEMP TABLE IF NOT EXISTS _color_hits (blob_id INTEGER PRIMARY KEY)");
+        colorHitsTableReady.add(db);
+      }
+      let colorHitCount: number;
+      if (colorCacheKey && colorHitsCacheKey.get(db) === colorCacheKey) {
+        usedTempTable = true;
+        colorHitCount = colorHitsCacheCount.get(db) ?? POPULAR_TAG_THRESHOLD + 1;
+      } else if (!payload.colorFilter.matchedBlobIds) {
+        return {
+          revisionMismatch: false,
+          colorCacheMiss: true,
+          snapshotColorRev,
+        };
+      } else {
+        colorHitsCacheKey.delete(db);
+        colorHitsCacheCount.delete(db);
+        db.exec("DELETE FROM _color_hits");
+        populateColorHits(db, payload.colorFilter.matchedBlobIds);
+        populatedColorKey = colorCacheKey;
+        populatedColorCount = payload.colorFilter.matchedBlobIds.length;
+        colorHitCount = populatedColorCount;
+        usedTempTable = true;
+      }
+      if (
+        !drivingCteName &&
+        !feedOrder &&
+        !payload.workId &&
+        !payload.assetUid &&
+        !useSingleCreatorDrive &&
+        colorHitCount <= POPULAR_TAG_THRESHOLD
+      ) {
+        useColorDrive = true;
+      } else {
+        whereClauses.push("a.blob_id IN (SELECT blob_id FROM _color_hits)");
+      }
     }
 
     if (payload.ext) {
       whereClauses.push("a.ext = ?");
-      params.push(payload.ext.replace(/^\./, "").toLowerCase());
+      whereParams.push(payload.ext.replace(/^\./, "").toLowerCase());
     }
 
     if (payload.mediaType) {
       whereClauses.push("a.media_type = ?");
-      params.push(payload.mediaType);
+      whereParams.push(payload.mediaType);
     }
 
     if (payload.minStar !== undefined) {
       whereClauses.push("a.star >= ?");
-      params.push(payload.minStar);
+      whereParams.push(payload.minStar);
     }
     if (payload.maxStar !== undefined) {
       whereClauses.push("a.star <= ?");
-      params.push(payload.maxStar);
+      whereParams.push(payload.maxStar);
     }
     if (payload.updatedAfter !== undefined) {
       whereClauses.push("a.modification_time >= ?");
-      params.push(payload.updatedAfter);
+      whereParams.push(payload.updatedAfter);
     }
     if (payload.updatedBefore !== undefined) {
       whereClauses.push("a.modification_time <= ?");
-      params.push(payload.updatedBefore);
+      whereParams.push(payload.updatedBefore);
     }
 
-    for (const term of payload.terms ?? []) {
-      if (!term.trim()) continue;
-      whereClauses.push(`a.rowid_pk IN ${buildTermMatchSubquery(term, isDeleted, params)}`);
-    }
-
-    for (const neg of payload.excludedTerms ?? []) {
-      if (!neg.trim()) continue;
-      whereClauses.push(`a.rowid_pk NOT IN ${buildTermMatchSubquery(neg, isDeleted, params)}`);
+    if (useSingleCreatorDrive) {
+      whereClauses.push("ac.creator_id = ?");
+      whereParams.push(payload.creatorIds![0]);
     }
 
     // Choose a matching page before applying the outer sort cursor. Ungrouped assets pass through.
     if (payload.grouped) {
-      const feedMatch = feedOrder
-        ? ` AND a.rowid_pk IN (SELECT asset_id FROM creator_feed${payload.creatorScope === "unread" ? " WHERE unread=1" : ""})`
-        : "";
-      const matching = whereClauses.join(" AND ") + feedMatch;
+      const extraMatch: string[] = [];
+      if (drivingCteName) extraMatch.push(`a.rowid_pk IN (SELECT rowid_pk FROM ${drivingCteName})`);
+      if (useColorDrive) extraMatch.push("a.blob_id IN (SELECT blob_id FROM _color_hits)");
+      if (feedOrder) extraMatch.push(`a.rowid_pk IN (SELECT asset_id FROM creator_feed${payload.creatorScope === "unread" ? " WHERE unread=1" : ""})`);
+      const matching = whereClauses.join(" AND ") + (extraMatch.length ? ` AND ${extraMatch.join(" AND ")}` : "");
       whereClauses.push(`NOT EXISTS (
         SELECT 1 FROM work_pages prev JOIN assets a ON a.rowid_pk=prev.asset_id
         WHERE prev.work_id=wp.work_id AND prev.page<wp.page AND ${matching}
       )`);
-      params.push(...params);
+      whereParams.push(...whereParams);
     }
     if (feedOrder && payload.creatorScope === "unread") {
       whereClauses.push("feed.unread = 1");
     }
     if (payload.workId) {
       whereClauses.push("wp.work_id=?");
-      params.push(payload.workId);
+      whereParams.push(payload.workId);
     }
-    const timestamp=feedOrder?"feed.received":"a.modification_time";
+
+    const timestamp = feedOrder ? "feed.received" : "a.modification_time";
     const defaultDirection = sort === "name" || sort === "ext" ? "ASC" : "DESC";
     const direction = payload.sortOrder === "asc" ? "ASC" : payload.sortOrder === "desc" ? "DESC" : defaultDirection;
     const comparator = direction === "DESC" ? "<" : ">";
     let sortColumn = timestamp;
-    if (sort === "published") sortColumn = "a.published_at";
+    if (sort === "published") sortColumn = caps.hasPublishedAt ? "a.published_at" : "a.rowid_pk";
     else if (sort === "btime") sortColumn = "a.btime";
     else if (sort === "name") sortColumn = "a.name COLLATE NOCASE";
     else if (sort === "size") sortColumn = "a.size";
     else if (sort === "rating") sortColumn = "a.star";
-    else if (sort === "ext") sortColumn = "a.ext COLLATE NOCASE";
+    else if (sort === "ext") sortColumn = "a.ext";
 
     const rowidColumn = feedOrder ? "feed.asset_id" : "a.rowid_pk";
-    const nulls = sort === "published" ? " NULLS LAST" : "";
-    let orderBySql = `${sortColumn} ${direction}${nulls}, ${rowidColumn} ${direction}`;
+    const nulls = sort === "published" && caps.hasPublishedAt ? " NULLS LAST" : "";
+    let orderBySql =
+      sort === "published" && !caps.hasPublishedAt
+        ? `a.rowid_pk ${direction}`
+        : `${sortColumn} ${direction}${nulls}, ${rowidColumn} ${direction}`;
     // SQLite advances its sorted cursor until LIMIT matching rows, including across random wrap.
     if (payload.colorFilter?.wideHit && !payload.grouped) {
-      wideHitSet = new Set(payload.colorFilter.matchedBlobIds);
-      db.function("color_hit", colorHit);
+      if (colorCacheKey && colorCacheState.wideHitCache?.key === colorCacheKey) {
+        activeWideHitSet = colorCacheState.wideHitCache.set;
+      } else if (!payload.colorFilter.matchedBlobIds) {
+        return {
+          revisionMismatch: false,
+          colorCacheMiss: true,
+          snapshotColorRev,
+        };
+      } else {
+        const set = new Set(payload.colorFilter.matchedBlobIds);
+        if (colorCacheKey) {
+          colorCacheState.wideHitCache = { key: colorCacheKey, set };
+        }
+        activeWideHitSet = set;
+      }
+      if (!registeredColorHitDbs.has(db)) {
+        db.function("color_hit", colorHit);
+        registeredColorHitDbs.add(db);
+      }
       whereClauses.push("color_hit(a.blob_id)");
     }
-    // With only is_deleted constrained, SQLite can otherwise sort the entire
-    // library before returning the first page. Leave filtered plans flexible.
-    const useModIndex = sort === "updated" && !feedOrder && whereClauses.length === 1;
+
     if (payload.workId) {
       orderBySql = "wp.page ASC";
       if (payload.cursor) {
         whereClauses.push("wp.page>?");
-        params.push(Number(payload.cursor.sortValue));
+        whereParams.push(Number(payload.cursor.sortValue));
       }
     } else if (sort === "published" && payload.cursor) {
-      // Undated rows follow all known dates in both directions.
-      if (payload.cursor.sortValue === "undated") {
+      if (!caps.hasPublishedAt) {
+        whereClauses.push(`a.rowid_pk ${comparator} ?`);
+        whereParams.push(payload.cursor.rowidPk);
+      } else if (payload.cursor.sortValue === "undated") {
+        // Undated rows follow all known dates in both directions.
         whereClauses.push(`a.published_at IS NULL AND a.rowid_pk ${comparator} ?`);
-        params.push(payload.cursor.rowidPk);
+        whereParams.push(payload.cursor.rowidPk);
       } else {
         whereClauses.push(`(a.published_at IS NULL OR (a.published_at, a.rowid_pk) ${comparator} (?, ?))`);
-        params.push(Number(payload.cursor.sortValue), payload.cursor.rowidPk);
+        whereParams.push(Number(payload.cursor.sortValue), payload.cursor.rowidPk);
       }
     } else if (sort !== "random" && payload.cursor) {
       whereClauses.push(`(${sortColumn} ${comparator} ? OR (${sortColumn} = ? AND ${rowidColumn} ${comparator} ?))`);
       const cursorVal = sort === "name" || sort === "ext"
         ? String(payload.cursor.sortValue)
         : Number(payload.cursor.sortValue);
-      params.push(cursorVal, cursorVal, payload.cursor.rowidPk);
+      whereParams.push(cursorVal, cursorVal, payload.cursor.rowidPk);
     }
 
-    // For one creator, probe the rowids from creator_assets. Walking a global sort
-    // index can read the entire library when the creator has fewer than LIMIT works.
-    const singleCreator = payload.creatorIds?.length === 1 && payload.creatorScope !== "unassigned";
-    const indexHint = singleCreator ? "NOT INDEXED"
-      : useModIndex ? "INDEXED BY idx_assets_mod"
-      : broadFolder && sort === "random" ? "INDEXED BY idx_assets_random" : "";
-    const fromClause = feedOrder
-      ? `FROM creator_feed feed CROSS JOIN assets a ON a.rowid_pk = feed.asset_id JOIN blobs b ON b.id = a.blob_id`
-      : `FROM assets a ${indexHint} JOIN blobs b ON b.id = a.blob_id`;
-    const columns = `
+    let indexHint = "";
+    const hasNonDrivingCreator = Boolean(
+      payload.creatorIds?.length ||
+      payload.creatorGroup ||
+      payload.creatorScope === "favorites" ||
+      payload.creatorScope === "subscriptions",
+    );
+    if (!drivingCteName && !feedOrder && !payload.workId && !payload.assetUid && !useSingleCreatorDrive && !useColorDrive && !hasNonDrivingCreator) {
+      if (payload.ext && sort === "updated") {
+        if (caps.indexes.has("idx_assets_ext_mod")) {
+          indexHint = "INDEXED BY idx_assets_ext_mod";
+        } else if (caps.indexes.has("idx_assets_ext") && caps.indexes.has("idx_assets_mod")) {
+          const normExt = payload.ext.replace(/^\./, "").toLowerCase();
+          const probeCount = Number(
+            db.prepare(
+              "SELECT count(*) FROM (SELECT 1 FROM assets INDEXED BY idx_assets_ext WHERE is_deleted = ? AND ext = ? LIMIT ?)",
+            ).pluck().get(isDeleted, normExt, EXT_PROBE_LIMIT + 1) ?? 0,
+          );
+          indexHint = probeCount <= EXT_PROBE_LIMIT ? "INDEXED BY idx_assets_ext" : "INDEXED BY idx_assets_mod";
+        } else if (caps.indexes.has("idx_assets_mod")) {
+          indexHint = "INDEXED BY idx_assets_mod";
+        }
+      } else if (payload.mediaType && !payload.ext && sort === "updated") {
+        if (caps.indexes.has("idx_assets_media_type_mod")) indexHint = "INDEXED BY idx_assets_media_type_mod";
+        else if (caps.indexes.has("idx_assets_media_type")) indexHint = "INDEXED BY idx_assets_media_type";
+      } else if (payload.minStar !== undefined && payload.minStar > 0 && sort !== "rating") {
+        indexHint = "";
+      } else {
+        const desired =
+          sort === "random" ? "idx_assets_random"
+          : sort === "ext" ? "idx_assets_ext"
+          : sort === "name" ? "idx_assets_name"
+          : sort === "rating" ? (caps.indexes.has("idx_assets_star_pk") ? "idx_assets_star_pk" : "idx_assets_star")
+          : sort === "size" ? "idx_assets_size"
+          : sort === "btime" ? "idx_assets_btime"
+          : sort === "published" ? (caps.hasPublishedAt ? "idx_assets_published" : "")
+          : "idx_assets_mod";
+        if (desired && caps.indexes.has(desired)) indexHint = `INDEXED BY ${desired}`;
+      }
+    }
+
+    const workJoin = payload.grouped || payload.workId ? "LEFT JOIN work_pages wp ON wp.asset_id = a.rowid_pk" : "";
+    let phase1FromClause: string;
+    if (feedOrder) {
+      phase1FromClause = `FROM creator_feed feed CROSS JOIN assets a ON a.rowid_pk = feed.asset_id ${workJoin}`;
+    } else if (payload.workId) {
+      phase1FromClause = "FROM work_pages wp CROSS JOIN assets a ON a.rowid_pk = wp.asset_id";
+    } else if (payload.assetUid) {
+      phase1FromClause = `FROM assets a ${workJoin}`;
+    } else if (drivingCteName) {
+      phase1FromClause = `FROM ${drivingCteName} drv CROSS JOIN assets a ON a.rowid_pk = drv.rowid_pk ${workJoin}`;
+    } else if (useSingleCreatorDrive) {
+      phase1FromClause = `FROM asset_creators ac INDEXED BY creator_assets CROSS JOIN assets a ON a.rowid_pk = ac.asset_id ${workJoin}`;
+    } else if (useColorDrive) {
+      phase1FromClause = `FROM _color_hits ch CROSS JOIN assets a ${idxBlob} ON a.blob_id = ch.blob_id ${workJoin}`;
+    } else {
+      phase1FromClause = `FROM assets a ${indexHint} ${workJoin}`;
+    }
+
+    const pickedCols = [
+      "a.rowid_pk",
+      ...(feedOrder ? ["feed.received AS _feed_received"] : []),
+      ...(payload.grouped ? ["wp.work_id AS _work_id"] : []),
+      ...(payload.workId ? ["wp.page AS _work_page"] : []),
+    ].join(", ");
+
+    const outerCols = `
       SELECT a.rowid_pk, a.uid, a.blob_id, b.content_hash, a.name, a.ext, a.media_type,
              a.size, a.width, a.height, a.has_thumbnail, a.star, a.modification_time,
              a.btime, a.mtime, a.random_key, a.is_deleted, b.palette_primary_css
-             ${sort === "published" ? ", a.published_at" : ""}
-             ${feedOrder ? ", feed.received" : ""}
-             ${payload.grouped ? ", wp.work_id" : ""}
-             ${payload.workId ? ", wp.page AS work_page" : ""}
+             ${sort === "published" ? (caps.hasPublishedAt ? ", a.published_at" : ", NULL AS published_at") : ""}
+             ${feedOrder ? ", picked._feed_received AS received" : ""}
+             ${payload.grouped ? ", picked._work_id AS work_id" : ""}
+             ${payload.workId ? ", picked._work_page AS work_page" : ""}
     `;
-    const baseSelect = `${columns} ${fromClause}
-      ${payload.grouped || payload.workId ? "LEFT JOIN work_pages wp ON wp.asset_id=a.rowid_pk" : ""}
-    `;
+
+    const outerOrderBySql =
+      sort === "random" ? "a.random_key ASC, a.rowid_pk ASC"
+      : payload.workId ? "picked._work_page ASC"
+      : feedOrder ? `picked._feed_received ${direction}, a.rowid_pk ${direction}`
+      : sort === "published"
+        ? (caps.hasPublishedAt ? `a.published_at ${direction} NULLS LAST, a.rowid_pk ${direction}` : `a.rowid_pk ${direction}`)
+        : `${sortColumn} ${direction}, a.rowid_pk ${direction}`;
+
+    const buildWithPrefix = (extraCtes: string[]) => {
+      const all = [...cteClauses, ...extraCtes];
+      return `WITH ${all.join(",\n")}`;
+    };
 
     let rows: Array<Record<string, unknown>> = [];
     let nextCursor: { sortValue: string | number; rowidPk: number; segment?: 0 | 1 } | null = null;
@@ -425,7 +857,7 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
       const seg = payload.cursor?.segment ?? 0;
       const runSeg = (segment: 0 | 1, need: number, cur?: { sortValue: number; rowidPk: number }) => {
         const segWhere = [...whereClauses];
-        const segParams = [...params];
+        const segParams = [...whereParams];
         if (segment === 0) {
           segWhere.push("a.random_key >= ?");
           segParams.push(randomSeed);
@@ -438,9 +870,21 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
           segParams.push(cur.sortValue, cur.rowidPk);
         }
         segParams.push(need);
-        return db
-          .prepare(`${baseSelect} WHERE ${segWhere.join(" AND ")} ORDER BY a.random_key ASC, a.rowid_pk ASC LIMIT ?`)
-          .all(...segParams) as Array<Record<string, unknown>>;
+        const sql = `${buildWithPrefix([
+          `picked AS MATERIALIZED (
+            SELECT ${pickedCols}
+            ${phase1FromClause}
+            WHERE ${segWhere.join(" AND ")}
+            ORDER BY a.random_key ASC, a.rowid_pk ASC
+            LIMIT ?
+          )`,
+        ])}
+        ${outerCols}
+        FROM picked
+        CROSS JOIN assets a ON a.rowid_pk = picked.rowid_pk
+        CROSS JOIN blobs b ON b.id = a.blob_id
+        ORDER BY ${outerOrderBySql}`;
+        return db.prepare(sql).all(...cteParams, ...segParams) as Array<Record<string, unknown>>;
       };
 
       const fetchTarget = limit + 1;
@@ -464,20 +908,21 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
       }
     } else {
       const fetchLimit = limit + 1;
-      const page = `WHERE ${whereClauses.join(" AND ")} ORDER BY ${orderBySql} LIMIT ?`;
-      // Rank the creator's assets first. Only read blob metadata for the returned page.
-      // The published index covers both the date and rowid. For large creators this
-      // avoids fetching hundreds of scattered asset records just to rank the first page.
-      const rankIndex = sort === "published" && !payload.cursor && whereClauses.length === 2 &&
-        singleCreator && (db.prepare("SELECT n FROM creator_usage WHERE creator_id=?").pluck()
-          .get(payload.creatorIds![0]) as number) >= 200
-        ? "INDEXED BY idx_assets_published" : "NOT INDEXED";
-      const sql = singleCreator && !feedOrder && !payload.grouped && !payload.workId
-        ? `${columns} FROM (SELECT a.rowid_pk FROM assets a ${rankIndex} ${page}) picked
-           CROSS JOIN assets a ON a.rowid_pk=picked.rowid_pk
-           CROSS JOIN blobs b ON b.id=a.blob_id ORDER BY ${orderBySql}`
-        : `${baseSelect} ${page}`;
-      const fetched = db.prepare(sql).all(...params, fetchLimit) as Array<Record<string, unknown>>;
+      const sql = `${buildWithPrefix([
+        `picked AS MATERIALIZED (
+          SELECT ${pickedCols}
+          ${phase1FromClause}
+          WHERE ${whereClauses.join(" AND ")}
+          ORDER BY ${orderBySql}
+          LIMIT ?
+        )`,
+      ])}
+      ${outerCols}
+      FROM picked
+      CROSS JOIN assets a ON a.rowid_pk = picked.rowid_pk
+      CROSS JOIN blobs b ON b.id = a.blob_id
+      ORDER BY ${outerOrderBySql}`;
+      const fetched = db.prepare(sql).all(...cteParams, ...whereParams, fetchLimit) as Array<Record<string, unknown>>;
       const hasMore = fetched.length > limit;
       rows = fetched.slice(0, limit);
       if (hasMore && rows.length > 0) {
@@ -521,10 +966,28 @@ function handleSearch(db: Database.Database, payload: SearchPayload): Record<str
   });
 
   try {
-    return tx();
-  } finally {
-    wideHitSet = undefined;
+    const result = tx();
+    if (populatedColorKey && !result.revisionMismatch && !result.colorCacheMiss) {
+      colorHitsCacheKey.set(db, populatedColorKey);
+      colorHitsCacheCount.set(db, populatedColorCount);
+    }
+    return result;
+  } catch (error) {
     if (usedTempTable) {
+      colorHitsCacheKey.delete(db);
+      colorHitsCacheCount.delete(db);
+      try {
+        db.exec("DELETE FROM _color_hits");
+      } catch {
+        // ignore cleanup errors while unwinding query failure
+      }
+    }
+    throw error;
+  } finally {
+    activeWideHitSet = undefined;
+    if (usedTempTable && !colorCacheKey) {
+      colorHitsCacheKey.delete(db);
+      colorHitsCacheCount.delete(db);
       db.exec("DELETE FROM _color_hits");
     }
   }
@@ -555,11 +1018,20 @@ export function createReadWorkerHandler(
     classifyMediaType,
   } = deps;
   const allowTestSql = Boolean(options?.allowTestSql || process.env.VAULT_ALLOW_TEST_SQL === "1");
+  const colorCacheState: HandlerColorCacheState = { wideHitCache: null };
 
   return (msg: ReadWorkerMessage): unknown => {
     const indexPath = msg.skipIndex ? undefined : configuredIndex;
     if (msg.op === "releaseQueryIndex") {
       releaseQueryIndex();
+      colorCacheState.wideHitCache = null;
+      colorHitsCacheKey.delete(db);
+      colorHitsCacheCount.delete(db);
+      try {
+        db.exec("DELETE FROM _color_hits");
+      } catch {
+        // _color_hits may not exist yet on a fresh handle
+      }
       return { released: true };
     }
 
@@ -637,7 +1109,7 @@ export function createReadWorkerHandler(
       const creatorFilter = payload.grouped || payload.workId || payload.creatorScope || payload.creatorGroup || payload.creatorIds?.length;
       const result = indexedRead(db, creatorFilter ? undefined : indexPath, (reader, indexed) => {
         if (indexed && payload.colorFilter) reader.exec("CREATE TEMP TABLE IF NOT EXISTS _color_hits (blob_id INTEGER PRIMARY KEY)");
-        return handleSearch(reader, payload);
+        return handleSearch(reader, payload, colorCacheState);
       });
       const items = Array.isArray(result.items) ? result.items as Array<Record<string, unknown>> : [];
       if (items.length > 0) {
@@ -652,9 +1124,13 @@ export function createReadWorkerHandler(
         for (const entry of annRows) annCounts.set(entry.asset_uid, Number(entry.total) || 0);
         // Search already returned the primary keys. Looking up every UID again causes
         // a random disk seek per tile on large libraries, even with no favorites.
-        const favoriteIds = new Set(db.prepare(`SELECT asset_id FROM asset_tags
-          WHERE tag_id=(SELECT id FROM tags WHERE name_norm='收藏')
-          AND asset_id IN (${placeholders})`).pluck().all(...items.map(row => row.rowid_pk)));
+        const favoriteIds = new Set(
+          db.prepare(
+            `SELECT asset_id FROM asset_tags
+             WHERE tag_id = (SELECT id FROM tags WHERE name_norm = '收藏')
+               AND asset_id IN (${placeholders})`,
+          ).pluck().all(...items.map((row) => row.rowid_pk)),
+        );
         for (const row of items) {
           row.annotation_count = annCounts.get(String(row.uid)) ?? 0;
           row.favorite = favoriteIds.has(row.rowid_pk);
@@ -665,42 +1141,128 @@ export function createReadWorkerHandler(
 
     if (msg.op === "listPendingPhashItems") {
       const payload = msg.payload as { afterId: string | null; limit: number; version: number; imageExtensions: string[] };
-      const limit = Math.max(1, Math.min(100, Math.trunc(payload.limit)));
-      const extensionPlaceholders = payload.imageExtensions.map(() => "?").join(",");
-      const after = payload.afterId ?? "";
-      // Probe the version index first, including in mixed libraries where non-images stay at version 0.
-      if (!after && !db.prepare(`
-        SELECT 1 FROM blobs b INDEXED BY idx_blobs_phash_ver
-        CROSS JOIN assets a INDEXED BY idx_assets_blob ON a.blob_id = b.id
-        WHERE (b.phash_version < ? OR b.phash_version > ?)
-          AND a.media_type = 'image' AND a.is_deleted = 0
-          AND lower(ltrim(trim(a.ext), '.')) IN (${extensionPlaceholders})
-        LIMIT 1
-      `).get(payload.version, payload.version, ...payload.imageExtensions)) {
+      if (payload.imageExtensions.length === 0) {
         return { items: [], nextCursor: null };
       }
-      // Unary + excludes the media-type index, which would sort the entire library for LIMIT 1.
-      const result = db.prepare(`
-        SELECT a.uid AS id, a.name, a.ext, a.size, a.width, a.height,
-          a.modification_time AS modificationTime, a.star AS rating, a.is_deleted AS isDeleted,
-          NULL AS thumbnailPath, b.content_hash AS contentHash
-        FROM assets a
-        JOIN blobs b ON b.id = a.blob_id
-        WHERE +a.media_type = 'image' AND +a.is_deleted = 0
-          AND b.phash_version <> ?
-          AND lower(ltrim(trim(a.ext), '.')) IN (${extensionPlaceholders})
-          AND a.uid > ?
-          AND NOT EXISTS (
-            SELECT 1 FROM assets prior
-            WHERE prior.blob_id = a.blob_id AND prior.media_type = 'image' AND prior.is_deleted = 0
-              AND lower(ltrim(trim(prior.ext), '.')) IN (${extensionPlaceholders})
-              AND prior.uid < a.uid
-          )
-        ORDER BY a.uid
-        LIMIT ?
-      `).all(payload.version, ...payload.imageExtensions, after, ...payload.imageExtensions, limit) as Array<{ id: string }>;
-      const nextCursor = result.length === limit ? result[limit - 1].id : null;
-      return { items: result, nextCursor };
+      const limit = Math.max(1, Math.min(100, Math.trunc(payload.limit)));
+      const extensionPlaceholders = payload.imageExtensions.map(() => "?").join(",");
+      const decoded = decodePhashCursor(payload.afterId);
+      let curVer = decoded ? decoded.version : -1;
+      let curId = decoded ? decoded.blobId : 0;
+
+      type PendingPhashBlobRow = { id: number; phash_version: number };
+      type PendingPhashAssetRow = {
+        blobId: number;
+        id: string;
+        name: string;
+        ext: string;
+        size: number;
+        width: number;
+        height: number;
+        modificationTime: number;
+        rating: number;
+        isDeleted: number;
+        thumbnailPath: null;
+        contentHash: string;
+      };
+
+      return db.transaction(() => {
+        const fetchLower = db.prepare(`
+          SELECT b.id, b.phash_version
+          FROM blobs b INDEXED BY idx_blobs_phash_ver
+          WHERE b.phash_version < ?
+            AND (b.phash_version, b.id) > (?, ?)
+          ORDER BY b.phash_version ASC, b.id ASC
+          LIMIT ?
+        `);
+        const fetchUpper = db.prepare(`
+          SELECT b.id, b.phash_version
+          FROM blobs b INDEXED BY idx_blobs_phash_ver
+          WHERE b.phash_version > ?
+            AND (b.phash_version, b.id) > (?, ?)
+          ORDER BY b.phash_version ASC, b.id ASC
+          LIMIT ?
+        `);
+
+        const fetchBlobChunk = (maxRows: number): PendingPhashBlobRow[] => {
+          const rows = curVer < payload.version
+            ? (fetchLower.all(payload.version, curVer, curId, maxRows) as PendingPhashBlobRow[])
+            : [];
+          if (rows.length < maxRows) {
+            const upperVer = curVer > payload.version ? curVer : payload.version;
+            const upperId = curVer > payload.version ? curId : 0;
+            const upperRows = fetchUpper.all(payload.version, upperVer, upperId, maxRows - rows.length) as PendingPhashBlobRow[];
+            if (upperRows.length > 0) rows.push(...upperRows);
+          }
+          return rows;
+        };
+
+        const items: Array<Omit<PendingPhashAssetRow, "blobId">> = [];
+        let scannedBlobs = 0;
+        let exhausted = false;
+        let lastCursor: { version: number; blobId: number } | null = null;
+
+        while (items.length < limit && scannedBlobs < PHASH_BLOB_SCAN_BUDGET) {
+          const subChunkLimit = scannedBlobs === 0
+            ? Math.min(PHASH_BLOB_SCAN_BUDGET, PHASH_BLOB_SUBCHUNK_MAX, Math.max(limit * 2, 128))
+            : Math.min(PHASH_BLOB_SCAN_BUDGET - scannedBlobs, PHASH_BLOB_SUBCHUNK_MAX);
+          const blobRows = fetchBlobChunk(subChunkLimit);
+          if (blobRows.length === 0) {
+            exhausted = true;
+            break;
+          }
+          scannedBlobs += blobRows.length;
+
+          const blobPlaceholders = blobRows.map(() => "?").join(",");
+          const assetRows = db.prepare(`
+            SELECT a.blob_id AS blobId, a.uid AS id, a.name, a.ext, a.size, a.width, a.height,
+              a.modification_time AS modificationTime, a.star AS rating, a.is_deleted AS isDeleted,
+              NULL AS thumbnailPath, b.content_hash AS contentHash
+            FROM assets a INDEXED BY idx_assets_blob
+            CROSS JOIN blobs b ON b.id = a.blob_id
+            WHERE a.blob_id IN (${blobPlaceholders})
+              AND a.is_deleted = 0 AND a.media_type = 'image'
+              AND lower(ltrim(trim(a.ext), '.')) IN (${extensionPlaceholders})
+          `).all(...blobRows.map((row) => row.id), ...payload.imageExtensions) as PendingPhashAssetRow[];
+
+          const canonicalByBlob = new Map<number, PendingPhashAssetRow>();
+          for (const row of assetRows) {
+            const existing = canonicalByBlob.get(row.blobId);
+            if (!existing || row.id < existing.id) {
+              canonicalByBlob.set(row.blobId, row);
+            }
+          }
+
+          let hitLimit = false;
+          for (let i = 0; i < blobRows.length; i += 1) {
+            const blob = blobRows[i];
+            curVer = blob.phash_version;
+            curId = blob.id;
+            lastCursor = { version: blob.phash_version, blobId: blob.id };
+            const candidate = canonicalByBlob.get(blob.id);
+            if (candidate) {
+              const { blobId: _blobId, ...item } = candidate;
+              void _blobId;
+              items.push(item);
+              if (items.length >= limit) {
+                if (i === blobRows.length - 1 && blobRows.length < subChunkLimit) {
+                  exhausted = true;
+                }
+                hitLimit = true;
+                break;
+              }
+            }
+          }
+          if (hitLimit) break;
+          if (blobRows.length < subChunkLimit) {
+            exhausted = true;
+            break;
+          }
+        }
+
+        const nextCursor = exhausted || !lastCursor ? null : encodePhashCursor(lastCursor.version, lastCursor.blobId);
+        return { items, nextCursor };
+      })();
     }
 
     if (msg.op === "scanAnchor") {
@@ -795,8 +1357,10 @@ export function createReadWorkerHandler(
 
     if (msg.op === "listTags") {
       const seeded = db.prepare("SELECT tags_ready FROM library_stats WHERE id=1").pluck().get();
+      const caps = getDbCaps(db);
+      const usageIdx = caps.indexes.has("idx_tag_usage_n") ? "INDEXED BY idx_tag_usage_n" : "";
       const rows = seeded ? db.prepare(
-        `SELECT t.id, t.name, u.n AS count FROM tag_usage u JOIN tags t ON t.id=u.tag_id
+        `SELECT t.id, t.name, u.n AS count FROM tag_usage u ${usageIdx} CROSS JOIN tags t ON t.id=u.tag_id
            WHERE u.n>0 ORDER BY u.n DESC, t.name COLLATE NOCASE ASC`).all()
         : indexedRead(db, indexPath, (reader, indexed) => reader.prepare(indexed
           ? "SELECT * FROM tag_counts ORDER BY count DESC, name COLLATE NOCASE ASC"
@@ -839,18 +1403,34 @@ export function createReadWorkerHandler(
     }
 
     if (msg.op === "getShapeCounts") {
-      const { folderUid, includeSubfolders, isDeleted } = (msg.payload ?? {}) as {
-        folderUid?: string;
-        includeSubfolders?: boolean;
-        isDeleted?: boolean;
-      };
-      const where: string[] = ["a.is_deleted = ?"];
-      const params: unknown[] = [isDeleted ? 1 : 0];
-      appendFolderScope(where, params, "a", folderUid, includeSubfolders);
-      appendAssetScope(where, params, msg.payload as SearchPayload);
-      const fields = Object.entries(shapeConditions).map(([key, sql]) => `count(*) FILTER (WHERE ${sql}) AS "${key}"`);
-      const counts = db.prepare(`SELECT ${fields.join(",")} FROM assets a WHERE ${where.join(" AND ")} AND a.width>0 AND a.height>0`).get(...params);
-      return counts;
+      const payload = (msg.payload ?? {}) as SearchPayload;
+      const { folderUid, includeSubfolders, isDeleted } = payload;
+      const deletedFlag = isDeleted ? 1 : 0;
+      const creatorFilter = Boolean(payload.creatorScope || payload.creatorGroup || payload.creatorIds?.length);
+      const isGlobal = !folderUid && !payload.folderRootUid && !payload.assetUid && !creatorFilter;
+      const shapeKeys = Object.keys(SHAPE_CONDITIONS).map((key) => `"${key}"`).join(",");
+      const fields = Object.entries(SHAPE_CONDITIONS).map(([key, sql]) => `count(*) FILTER (WHERE ${sql}) AS "${key}"`);
+      return indexedRead(db, creatorFilter ? undefined : indexPath, (reader, indexed) => {
+        const rCaps = getDbCaps(reader);
+        if (indexed && isGlobal && rCaps.hasShapeCountsTable) {
+          const row = reader.prepare(`SELECT ${shapeKeys} FROM shape_counts WHERE is_deleted = ?`).get(deletedFlag);
+          if (row) return row;
+        }
+        if (isGlobal && rCaps.hasLibraryStats) {
+          const stats = reader.prepare("SELECT ready, total, trash FROM library_stats WHERE id = 1").get() as
+            | { ready: number; total: number; trash: number }
+            | undefined;
+          if (stats?.ready === 1 && (deletedFlag === 0 ? stats.total === 0 : stats.trash === 0)) {
+            return emptyShapeCounts();
+          }
+        }
+        const where: string[] = ["a.is_deleted = ?"];
+        const params: unknown[] = [deletedFlag];
+        appendFolderScope(where, params, "a", folderUid, includeSubfolders);
+        appendAssetScope(where, params, payload);
+        const dimsHint = isGlobal && rCaps.indexes.has("idx_assets_dims") ? "INDEXED BY idx_assets_dims" : "";
+        return reader.prepare(`SELECT ${fields.join(",")} FROM assets a ${dimsHint} WHERE ${where.join(" AND ")} AND a.width>0 AND a.height>0`).get(...params);
+      });
     }
 
     if (msg.op === "listRegionAnnotations") {

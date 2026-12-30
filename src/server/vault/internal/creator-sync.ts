@@ -5,7 +5,7 @@ import type { Subscription } from "../../subscription.js";
 import { syncPolicy } from "./sync-settings.js";
 import { randomUUID } from "node:crypto";
 import { CreatorInputError, NoDownloadSite, isRecord } from "./creators.js";
-import { postKey, type Post, type Provider, type Source } from "../../creator-gallery.js";
+import { postKey, type Post, type Provider, type Source } from "../../creator-keys.js";
 
 export interface SyncPlan {
   id: string;
@@ -335,8 +335,10 @@ export function reuseSyncItem(db:Database.Database, plan:SyncPlan, md5:string, m
     if (plan.folder) {
       const folder = db.prepare("SELECT id FROM folders WHERE uid=?").pluck().get(plan.folder);
       if (folder === undefined) throw new CreatorInputError("目标文件夹已移除");
-      if (db.prepare("INSERT OR IGNORE INTO asset_folders(asset_id,folder_id) VALUES (?,?)").run(existing.asset_id,folder).changes)
+      if (db.prepare("INSERT OR IGNORE INTO asset_folders(asset_id,folder_id) VALUES (?,?)").run(existing.asset_id,folder).changes) {
         db.prepare("UPDATE folders SET direct_count=direct_count+1,updated_at=? WHERE id=?").run(Date.now(),folder);
+        db.prepare("INSERT INTO meta(key,value) VALUES('folder_revision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT)").run();
+      }
     }
     for (const source of [key,...(post.aliases ?? [])])
       db.prepare("INSERT OR IGNORE INTO creator_sync_items VALUES (?,?,?)").run(source,md5 || null,existing.asset_id);

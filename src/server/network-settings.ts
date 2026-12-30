@@ -7,8 +7,23 @@ import { pipeline } from "node:stream/promises";
 import { isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
-import { buildConnector, Agent, EnvHttpProxyAgent, ProxyAgent, fetch as proxyFetch, type RequestInit as UndiciRequestInit } from "undici";
-import { SocksClient } from "socks";
+import type { Agent, EnvHttpProxyAgent, ProxyAgent, RequestInit as UndiciRequestInit } from "undici";
+
+type UndiciModule = typeof import("undici");
+type SocksModule = typeof import("socks");
+
+let undiciPromise: Promise<UndiciModule> | null = null;
+let socksPromise: Promise<SocksModule> | null = null;
+
+function loadUndici(): Promise<UndiciModule> {
+  undiciPromise ??= import("undici");
+  return undiciPromise;
+}
+
+function loadSocks(): Promise<SocksModule> {
+  socksPromise ??= import("socks");
+  return socksPromise;
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -52,13 +67,16 @@ const requestQueue: Array<() => void> = [];
 let winProxyCache: { at: number; url: string | null } | null = null;
 let systemProxyCache: { at: number; value: SystemProxyInfo | null } | null = null;
 
-function getDirectDispatcher(): Agent {
-  directAgent ??= new Agent({
-    connections: DISPATCHER_CONNECTIONS,
-    keepAliveTimeout: 30_000,
-    keepAliveMaxTimeout: 60_000,
-    allowH2: true,
-  });
+async function getDirectDispatcher(): Promise<Agent> {
+  if (!directAgent) {
+    const { Agent: UndiciAgent } = await loadUndici();
+    directAgent ??= new UndiciAgent({
+      connections: DISPATCHER_CONNECTIONS,
+      keepAliveTimeout: 30_000,
+      keepAliveMaxTimeout: 60_000,
+      allowH2: true,
+    });
+  }
   return directAgent;
 }
 
@@ -305,14 +323,18 @@ function readEnvProxyCandidate(): EnvProxyCandidate | null {
   };
 }
 
-function getEnvHttpProxyAgent(envKey: string): EnvHttpProxyAgent {
+async function getEnvHttpProxyAgent(envKey: string): Promise<EnvHttpProxyAgent> {
   if (systemProxyAgent && systemProxyAgent.key === envKey) {
     return systemProxyAgent.agent;
   }
   if (systemProxyAgent) {
     void systemProxyAgent.agent.close();
   }
-  const agent = new EnvHttpProxyAgent({
+  const { EnvHttpProxyAgent: UndiciEnvHttpProxyAgent } = await loadUndici();
+  if (systemProxyAgent && systemProxyAgent.key === envKey) {
+    return systemProxyAgent.agent;
+  }
+  const agent = new UndiciEnvHttpProxyAgent({
     connections: DISPATCHER_CONNECTIONS,
     keepAliveTimeout: 30_000,
     keepAliveMaxTimeout: 60_000,
@@ -335,13 +357,14 @@ export async function resolveEffectiveProxy(dataDir: string, preloaded?: Network
   return { mode: "system", proxyUrl: null, source: "direct" };
 }
 
-function createDispatcher(url: string): ProxyAgent | Agent {
+async function createDispatcher(url: string): Promise<ProxyAgent | Agent> {
   const parsed = new URL(url);
   if (parsed.protocol === "socks5:" || parsed.protocol === "socks5h:") {
+    const [{ Agent: UndiciAgent, buildConnector }, { SocksClient }] = await Promise.all([loadUndici(), loadSocks()]);
     const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
     const secureConnect = buildConnector({});
     const port = Number(parsed.port || 1080);
-    return new Agent({
+    return new UndiciAgent({
       connections: DISPATCHER_CONNECTIONS,
       keepAliveTimeout: 30_000,
       keepAliveMaxTimeout: 60_000,
@@ -358,7 +381,8 @@ function createDispatcher(url: string): ProxyAgent | Agent {
       },
     });
   }
-  return new ProxyAgent({
+  const { ProxyAgent: UndiciProxyAgent } = await loadUndici();
+  return new UndiciProxyAgent({
     uri: url,
     connections: DISPATCHER_CONNECTIONS,
     keepAliveTimeout: 30_000,
@@ -367,13 +391,19 @@ function createDispatcher(url: string): ProxyAgent | Agent {
   });
 }
 
-function getPooledDispatcher(url: string): ProxyAgent | Agent {
+async function getPooledDispatcher(url: string): Promise<ProxyAgent | Agent> {
   const existing = dispatcherPool.get(url);
   if (existing) {
     // Refresh insertion order for simple LRU eviction.
     dispatcherPool.delete(url);
     dispatcherPool.set(url, existing);
     return existing;
+  }
+  const created = await createDispatcher(url);
+  const raced = dispatcherPool.get(url);
+  if (raced) {
+    void created.close();
+    return raced;
   }
   if (dispatcherPool.size >= MAX_DISPATCHER_POOL) {
     const oldest = dispatcherPool.entries().next();
@@ -382,7 +412,6 @@ function getPooledDispatcher(url: string): ProxyAgent | Agent {
       void oldest.value[1].close();
     }
   }
-  const created = createDispatcher(url);
   dispatcherPool.set(url, created);
   return created;
 }
@@ -452,7 +481,7 @@ export async function saveNetworkSettings(dataDir: string, value: unknown): Prom
   settingsCache.delete(dataDir);
   clearSystemProxyCache();
   if (settings.proxyMode === "manual" && settings.proxyUrl) {
-    getPooledDispatcher(settings.proxyUrl);
+    await getPooledDispatcher(settings.proxyUrl);
   }
   return settings;
 }
@@ -477,27 +506,28 @@ export async function rawProxiedFetch(
   if (globalThis.fetch !== originalGlobalFetch) {
     return fetch(input, init);
   }
+  const { fetch: proxyFetch } = await loadUndici();
   if (opts?.overrideProxy) {
-    return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(opts.overrideProxy) } as UndiciRequestInit) as unknown as Response;
+    return proxyFetch(input, { ...init, dispatcher: await getPooledDispatcher(opts.overrideProxy) } as UndiciRequestInit) as unknown as Response;
   }
   if (settings.proxyMode === "direct") {
-    return proxyFetch(input, { ...init, dispatcher: getDirectDispatcher() } as UndiciRequestInit) as unknown as Response;
+    return proxyFetch(input, { ...init, dispatcher: await getDirectDispatcher() } as UndiciRequestInit) as unknown as Response;
   }
   if (settings.proxyMode === "system") {
     const envCandidate = readEnvProxyCandidate();
     if (envCandidate?.isHttpOnlyEnv) {
-      return proxyFetch(input, { ...init, dispatcher: getEnvHttpProxyAgent(envCandidate.envKey) } as UndiciRequestInit) as unknown as Response;
+      return proxyFetch(input, { ...init, dispatcher: await getEnvHttpProxyAgent(envCandidate.envKey) } as UndiciRequestInit) as unknown as Response;
     }
     if (envCandidate?.normalized) {
-      return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(envCandidate.normalized) } as UndiciRequestInit) as unknown as Response;
+      return proxyFetch(input, { ...init, dispatcher: await getPooledDispatcher(envCandidate.normalized) } as UndiciRequestInit) as unknown as Response;
     }
     const systemProxy = await readSystemProxy();
     if (systemProxy) {
-      return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(systemProxy.url) } as UndiciRequestInit) as unknown as Response;
+      return proxyFetch(input, { ...init, dispatcher: await getPooledDispatcher(systemProxy.url) } as UndiciRequestInit) as unknown as Response;
     }
-    return proxyFetch(input, { ...init, dispatcher: getDirectDispatcher() } as UndiciRequestInit) as unknown as Response;
+    return proxyFetch(input, { ...init, dispatcher: await getDirectDispatcher() } as UndiciRequestInit) as unknown as Response;
   }
-  return proxyFetch(input, { ...init, dispatcher: getPooledDispatcher(settings.proxyUrl) } as UndiciRequestInit) as unknown as Response;
+  return proxyFetch(input, { ...init, dispatcher: await getPooledDispatcher(settings.proxyUrl) } as UndiciRequestInit) as unknown as Response;
 }
 
 export async function networkFetch(input: string | URL, init: RequestInit, dataDir: string, timeoutMs?: number): Promise<Response> {

@@ -4,7 +4,7 @@ import { mkdir, opendir, readFile, realpath, rename, writeFile } from "node:fs/p
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { LibraryMetadata } from "./types.js";
-import { createVaultDirectory, probeVaultMetadata, type EpochStorePort } from "./vault/index.js";
+import type { EpochStorePort } from "./vault/index.js";
 
 function indexPath(root: string) {
   const current = resolve(root, "raven.sqlite");
@@ -223,6 +223,7 @@ export class LibraryProfileStore implements EpochStorePort {
 
       // Vault-V1 native library detection (strictly read-only probe reading vaultId & vaultEpoch)
       if (hasVaultProbe || /\.vault$/i.test(canonical)) {
+        const { probeVaultMetadata } = await import("./vault/index.js");
         const probe = await probeVaultMetadata(canonical);
         if (!probe.valid || !probe.canonicalPath) {
           return {
@@ -348,6 +349,7 @@ export class LibraryProfileStore implements EpochStorePort {
     if (existingByPath) {
       throw new Error(`该 Vault-V1 图库已存在：「${existingByPath.name}」`);
     }
+    const { createVaultDirectory } = await import("./vault/index.js");
     const { canonicalVaultRoot, vaultId } = await createVaultDirectory(normalized);
     const existing = this.registry.profiles.find((p) => p.path === canonicalVaultRoot || (p.vaultId && p.vaultId === vaultId));
     if (existing) {

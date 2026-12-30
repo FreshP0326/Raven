@@ -1,6 +1,5 @@
 import {ContextMenu,Divider,QuickBar,Row,nativeMenu,type PointMenu} from "./ContextMenu";
 import {MediaRows} from "./MediaMenu";
-import * as Icons from "lucide-react";
 import { useTimelineBookmarks } from "../use-timeline-bookmarks";
 import { formatBytes, formatDate } from "../format";
 import { Range } from "./SettingControls";
@@ -8,7 +7,7 @@ import { ArtworkSources } from "./ArtworkSources";
 import { editSingle, type Decision, type RecordChanges } from "../organize";
 import { isRenderedPreview } from "../../server/media-types";
 import { artworkTitle } from "../artwork-title";
-import { BookOpen, Ellipsis, Globe, Heart, Star, Check, ChevronLeft, ChevronRight, Columns2, Download, Eye, EyeOff, ExternalLink, Film, FolderPlus, Info, LoaderCircle, MessageSquarePlus, Minus, Plus, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
+import { BookOpen, Ellipsis, FlipHorizontal, Globe, Heart, Image as ImageIcon, Maximize, Star, Tag, UserRound, Check, ChevronLeft, ChevronRight, Columns2, Download, Eye, EyeOff, ExternalLink, Film, FolderPlus, Info, LoaderCircle, MessageSquarePlus, Minus, Plus, RotateCcw, RotateCw, Trash2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { api, createRegionAnnotation, deleteRegionAnnotation, fetchRegionAnnotations, updateRegionAnnotation } from "../api";
 import { itemDetailsCache as detailsCache } from "../item-details-cache";
@@ -62,7 +61,7 @@ interface LightboxProps {
   profileId?: string;
   allTags?: TagSummary[];
   onNeedTags?: () => void;
-  onItemUpdated?: (updated: ItemDetails) => void;
+  onItemUpdated?: (updated: ItemDetails, meta?: { tagsChanged?: boolean }) => void;
   onAnnotationCountChange?: (itemId: string, count: number) => void;
   onOpenCompare?: (item: GalleryItem) => void;
   record: RecordChanges;
@@ -649,12 +648,18 @@ export function Lightbox({ originRect, item, currentIndex, itemCount, hasMoreIte
     setSaveError("");
   }, [item.id]);
 
+  const lastAnnotationItemIdRef = useRef<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setRegionAnnotations([]);
-    setAnnotating(false);
-    setHighlightedAnnotationId(null);
-    if (!imagePreview) return;
+    const itemChanged = lastAnnotationItemIdRef.current !== item.id;
+    lastAnnotationItemIdRef.current = item.id;
+    if (itemChanged || !imagePreview) {
+      setRegionAnnotations([]);
+      setAnnotating(false);
+      setHighlightedAnnotationId(null);
+    }
+    if (!imagePreview || item.annotationCount === 0) return () => controller.abort();
+    if (!itemChanged && regionAnnotationsRef.current.length > 0) return () => controller.abort();
     void fetchRegionAnnotations(item.id, controller.signal)
       .then((list) => {
         if (!controller.signal.aborted) setRegionAnnotations((current) => [
@@ -666,7 +671,7 @@ export function Lightbox({ originRect, item, currentIndex, itemCount, hasMoreIte
         if (!controller.signal.aborted) setNativePreviewMessage("区域批注加载失败，请重新打开预览");
       });
     return () => controller.abort();
-  }, [imagePreview, item.id]);
+  }, [imagePreview, item.annotationCount, item.id]);
 
   const { timelineBookmarks, handleCreateTimelineBookmark, handleUpdateTimelineBookmark, handleDeleteTimelineBookmark } = useTimelineBookmarks(item.id, supportsTimelineBookmarks, setNativePreviewMessage);
 
@@ -772,7 +777,7 @@ export function Lightbox({ originRect, item, currentIndex, itemCount, hasMoreIte
         setSavedAt(Date.now());
         if (patch.rating && (advance || review.active) && (hasNext || hasMoreItems) && lightboxRef.current && !document.querySelector("dialog[open]")) onNext();
       }
-      onItemUpdated?.(updated);
+      onItemUpdated?.(updated, { tagsChanged: patch.tags !== undefined });
     } catch (error) {
       if (activeItemIdRef.current === targetId) {
         setSaveError(error instanceof Error ? error.message : "保存失败");
@@ -1202,7 +1207,7 @@ export function Lightbox({ originRect, item, currentIndex, itemCount, hasMoreIte
     if (!editable || !artists?.length || !onProfileImage) return null;
     return (
       <Row
-        icon={slot === "avatar" ? Icons.UserRound : Icons.Image}
+        icon={slot === "avatar" ? UserRound : ImageIcon}
         run={() => onProfileImage(artists[0].id!, slot)}
         sub={
           artists.length > 1 ? (
@@ -1236,23 +1241,23 @@ export function Lightbox({ originRect, item, currentIndex, itemCount, hasMoreIte
           />
           <Divider />
           <Row
-            icon={Icons.Maximize}
+            icon={Maximize}
             hint={transform.scale === 1 ? "1" : "0"}
             run={transform.scale === 1 ? actualSize : resetZoom}
           >
             {transform.scale === 1 ? "实际大小 (100%)" : "适应窗口"}
           </Row>
           <Row
-            icon={Icons.RotateCw}
+            icon={RotateCw}
             sub={
               <>
-                <Row icon={Icons.RotateCw} hint="R" run={() => rotate(90)}>
+                <Row icon={RotateCw} hint="R" run={() => rotate(90)}>
                   顺时针旋转 90°
                 </Row>
-                <Row icon={Icons.RotateCcw} run={() => rotate(-90)}>
+                <Row icon={RotateCcw} run={() => rotate(-90)}>
                   逆时针旋转 90°
                 </Row>
-                <Row icon={Icons.FlipHorizontal} active={mirror} run={() => setMirror((v) => !v)}>
+                <Row icon={FlipHorizontal} active={mirror} run={() => setMirror((v) => !v)}>
                   水平翻转
                 </Row>
               </>
@@ -1262,7 +1267,7 @@ export function Lightbox({ originRect, item, currentIndex, itemCount, hasMoreIte
           </Row>
           {isAdmin && (
             <Row
-              icon={Icons.MessageSquarePlus}
+              icon={MessageSquarePlus}
               run={() => {
                 setAnnotating(true);
                 setAnnotationsVisible(true);
@@ -1272,16 +1277,16 @@ export function Lightbox({ originRect, item, currentIndex, itemCount, hasMoreIte
             </Row>
           )}
           {onOpenCompare && (
-            <Row icon={Icons.Columns2} run={() => closeTo(() => onOpenCompare(item))}>
+            <Row icon={Columns2} run={() => closeTo(() => onOpenCompare(item))}>
               进入并排对比…
             </Row>
           )}
           <Divider />
-          <Row icon={Icons.Info} hint="I" run={toggleDetails}>
+          <Row icon={Info} hint="I" run={toggleDetails}>
             {detailsOpen ? "隐藏作品详情" : "显示作品详情"}
           </Row>
           {onClassify && (
-            <Row icon={Icons.Tag} run={() => onClassify([item.id])}>
+            <Row icon={Tag} run={() => onClassify([item.id])}>
               快速分类 / 标签…
             </Row>
           )}
@@ -1292,7 +1297,7 @@ export function Lightbox({ originRect, item, currentIndex, itemCount, hasMoreIte
           {onTrash && (
             <>
               <Divider />
-              <Row icon={Icons.Trash2} danger hint="Del" run={onTrash}>
+              <Row icon={Trash2} danger hint="Del" run={onTrash}>
                 移入回收站…
               </Row>
             </>

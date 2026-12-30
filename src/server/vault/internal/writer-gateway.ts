@@ -184,9 +184,22 @@ export class VaultWriterGateway {
   }
 
   private folderRevision?: string;
+  private tagsRevision?: string;
+  private creatorUsageReady?: boolean;
+
+  isCreatorUsageReady(): boolean {
+    return (this.creatorUsageReady ??=
+      this.db?.prepare<[], string>("SELECT value FROM meta WHERE key = 'creator_usage_ready'").pluck().get() === "1");
+  }
 
   getFolderRevision() {
-    return this.folderRevision ??= this.db?.prepare<[], string>("SELECT value FROM meta WHERE key='folder_revision'").pluck().get();
+    return (this.folderRevision ??=
+      this.db?.prepare<[], string>("SELECT value FROM meta WHERE key='folder_revision'").pluck().get() ?? "0");
+  }
+
+  getTagsRevision() {
+    return (this.tagsRevision ??=
+      this.db?.prepare<[], string>("SELECT value FROM meta WHERE key='tags_revision'").pluck().get() ?? "0");
   }
 
   getCommittedContentRev(): string {
@@ -195,6 +208,16 @@ export class VaultWriterGateway {
       | { value: string }
       | undefined;
     return row ? String(row.value) : "0";
+  }
+
+  /**
+   * Run a synchronous read-only query against the writer connection without opening a transaction.
+   */
+  query<T>(fn: (db: Database.Database) => T): T {
+    if (this.closing || this.closed || !this.db) {
+      throw new WalBackpressureError("VaultWriterGateway is closing or closed");
+    }
+    return fn(this.db);
   }
 
   /**
@@ -268,6 +291,8 @@ export class VaultWriterGateway {
           const result = tx.immediate();
           this.writeSeq += 1;
           this.folderRevision = undefined;
+          this.tagsRevision = undefined;
+          this.creatorUsageReady = undefined;
           const newColorRev = this.getCommittedColorRev();
           if (newColorRev !== prevColorRev && this.onCommittedColorRev) {
             this.onCommittedColorRev(newColorRev);
