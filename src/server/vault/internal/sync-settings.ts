@@ -86,7 +86,28 @@ export function updateSyncSettings(db: Db, patch: unknown) {
   return syncSettings(db);
 }
 
-export function addHomepage(db: Db, input: Record<string, unknown>) {
+export type HomepageProfile = { id: string; tag: string; aliases: string[]; urls: string[] };
+
+export function applyHomepageProfile(db: Db, id: string, homepage: string, profile: HomepageProfile) {
+  const home = parseCreatorHomepageUrl(homepage);
+  const row = db.prepare(`SELECT c.name,c.aliases,r.urls FROM creators c JOIN creator_remote r ON r.creator_id=c.id
+    WHERE c.id=? AND NOT EXISTS (SELECT 1 FROM creator_identities WHERE creator_id=c.id AND provider='danbooru')`)
+    .get(id) as { name: string; aliases: string; urls: string } | undefined;
+  if (!home || !row || row.urls !== JSON.stringify([homepage])) return false;
+
+  // Keep hand-edited names. Prefer a native-script name over a romanized tag or handle.
+  const native = profile.aliases.find(n => /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(n));
+  const name = row.name === home.label ? native ?? profile.tag : row.name;
+  const aliases = new Set([...(JSON.parse(row.aliases) as string[]), profile.tag, ...profile.aliases, home.label]);
+  aliases.delete(name);
+  db.prepare("UPDATE creators SET name=?,aliases=? WHERE id=?").run(name, JSON.stringify([...aliases]), id);
+  db.prepare("INSERT OR IGNORE INTO creator_identities VALUES ('danbooru',?,?)").run(profile.id, id);
+  const urls = new Set([homepage, ...profile.urls]);
+  db.prepare("UPDATE creator_remote SET urls=? WHERE creator_id=?").run(JSON.stringify([...urls]), id);
+  return true;
+}
+
+export function addHomepage(db: Db, input: Record<string, unknown>, profile?: HomepageProfile) {
   const { homepage, intent, provider, tag } = input;
   if (typeof homepage !== "string" || homepage.length > 1000) throw new CreatorInputError("主页链接无效");
   const home = parseCreatorHomepageUrl(homepage);
@@ -94,6 +115,7 @@ export function addHomepage(db: Db, input: Record<string, unknown>) {
   const id = mutateCreator(db, { action: "create", name: home.label });
   mutateCreator(db, { action: "update", id, note: homepage });
   db.prepare("INSERT INTO creator_remote(creator_id,urls) VALUES (?,?)").run(id, JSON.stringify([homepage]));
+  if (profile) applyHomepageProfile(db, id, homepage, profile);
   if (intent === "archive") return id;
 
   const site = intent === "direct" ? home.provider : provider;

@@ -9,6 +9,7 @@ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowLeft, Ellipsis, Info, Plus, RefreshCw, Search, X } from "lucide-react";
+import { CreatorImport } from "./CreatorImport";
 import { CreatorMaintenance } from "./CreatorMaintenance";
 import { useCreatorPreview } from "./CreatorPreview";
 import { api } from "../api";
@@ -122,8 +123,9 @@ export function CreatorCenter({
   const [ignored, setIgnored] = useState(false);
   const batchAbort = useRef<AbortController | null>(null);
   useEffect(() => () => batchAbort.current?.abort(), []);
+  const [failedLinks,setFailedLinks]=useState<string[]>([]);
   const [batchLinks, setBatchLinks] = useState("");
-  const [userId, setUserId] = useState("");
+  const importing = tab==="discovery" && section==="import";
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -386,8 +388,31 @@ export function CreatorCenter({
         }
         setMessage(action === "subscribeCreators" ? "已批量订阅，跟随默认同步周期" : "已启用默认周期");
         return;
+      } else if(action==="recommend") {
+        const abort=new AbortController();
+        batchAbort.current=abort;
+        let scanned=0, failed=0;
+        let cursor = "";
+        try {
+          while(!abort.signal.aborted) {
+            const data=await post<Discovery & {found:number;failed:number;scanned:number;total:number;cursor?:string}>(
+              action,{...payload,cursor},"creator-sync",abort.signal);
+            scanned+=data.scanned;
+            failed+=data.failed;
+            setDiscovery(data);
+            setIgnored(false);
+            setMessage(!data.total?"请先订阅有 Pixiv 或 X 来源的画师":
+              (scanned?"已检查 "+scanned+" 个来源":"暂无到期来源")+" · 推荐 "+data.found+" 位"+
+              (failed?" · "+failed+" 个来源读取失败，请检查站点登录":""));
+            if (!data.cursor || data.cursor <= cursor) break;
+            cursor = data.cursor;
+          }
+        } catch(error) {
+          if(!abort.signal.aborted)throw error;
+          setMessage("已停止扫描，保留已有推荐");
+        }
       } else if (action === "links") {
-        const names = [
+        const names = payload.retry ? failedLinks : [
           ...new Set(
             batchLinks
               .split(/\r?\n/)
@@ -398,20 +423,26 @@ export function CreatorCenter({
         if (names.length > 100) throw new Error("一次最多查询 100 个名称或链接");
         const abort = new AbortController();
         batchAbort.current = abort;
-        let failed = 0,
-          found = 0;
+        const failed:string[]=[];
+        let found=0;
+        setFailedLinks([]);
+        setIgnored(false);
         for (const name of names) {
           if (abort.signal.aborted) break;
           try {
-            const result = await post<{ found: number }>("lookup", { name }, "creator-sync", abort.signal);
-            found += result.found;
+            const result = await post<Discovery & {found:number}>("lookup", {name}, "creator-sync", abort.signal);
+            setDiscovery(result);
+            if(result.found)found+=result.found;
+            else failed.push(name);
           } catch {
             if (abort.signal.aborted) break;
-            failed++;
+            failed.push(name);
           }
-          setMessage("查询到 " + found + " 项，失败 " + failed + " 项");
+          setMessage("已匹配 " + found + " 项 · 失败 " + failed.length + " 项");
           if (name !== names.at(-1)) await new Promise((resolve) => window.setTimeout(resolve, 650));
         }
+        setFailedLinks(failed);
+        if(abort.signal.aborted)setMessage("已停止 · 保留已匹配的候选");
       } else if (action === "enqueue") {
         const ids = Array.isArray(payload.targets) ? payload.targets : [];
         const result = { added: 0, skipped: 0 };
@@ -522,7 +553,9 @@ export function CreatorCenter({
         setDiscovery(data);
         setIgnored(false);
         setMessage(
-          (action === "lookup" ? "查询到 " + data.found + " 项，" : "") + "待确认 " + data.candidates.length + " 项",
+          action==="following" ? "识别到 "+data.found+" 位 · 已过滤库内和已忽略账号" :
+          action==="scan" ? "待确认 "+data.candidates.filter(c=>c.provider==="folder").length+" 个文件夹" :
+          "查询到 "+data.found+" 项",
         );
       } else {
         await post(action, payload);
@@ -546,7 +579,7 @@ export function CreatorCenter({
   );
   const candidates = useMemo(
     () => (ignored ? discovery?.ignored : discovery?.candidates)?.filter((c) =>
-      matches(c.name + " " + c.alias + " " + c.id),
+      matches([c.name,c.alias,c.id,...(c.via??[])].join(" ")),
     ) ?? [],
     [discovery, ignored, matches],
   );
@@ -676,6 +709,7 @@ export function CreatorCenter({
     });
 
   function navigate(next: Tab, tool = section) {
+    if (importing && (next !== tab || tool !== section)) batchAbort.current?.abort();
     if (next === "discovery") {
       setAdding(false);
       setAdvanced(false);
@@ -750,6 +784,16 @@ export function CreatorCenter({
             <X size={16} />
           </button>
         </header>
+      ) : importing ? (
+        <header className="ci-header">
+          <button className="sc-link" onClick={()=>navigate("subscriptions")}><ArrowLeft size={15}/>我的订阅</button>
+          <strong>批量识别</strong>
+          <div className="sc-actions">
+            <button onClick={()=>{navigate("subscriptions");setAdding(true);}}><Plus size={15}/>添加画师</button>
+            <button className="sc-icon" aria-label="刷新" disabled={busy} onClick={()=>setRefresh(v=>v+1)}><RefreshCw size={16}/></button>
+            <button className="sc-icon" aria-label="关闭" onClick={onClose}><X size={18}/></button>
+          </div>
+        </header>
       ) : (
         <header>
           <nav>
@@ -814,12 +858,12 @@ export function CreatorCenter({
           </div>
         </header>
       )}
-      {(message || busy) && (
+      {!importing && (message || busy) && (
         <div role="status" className="center-line">
           {message || "处理中…"}
         </div>
       )}
-      <div ref={body} className="center-body">
+      <div ref={body} className={importing?"center-body ci-body":"center-body"}>
         {tab === "review" &&
           (reviews ? (
             <CreatorInbox showConfirmed={showConfirmed} openDiagnostics={()=>{setDiagnosing(true);navigate("tasks");}} profileId={profileId} mediaAccess={mediaAccess} reviews={reviews} creators={creators} busy={busy} select={select} run={run} decide={decide} />
@@ -1094,14 +1138,23 @@ export function CreatorCenter({
           ) : (
             <p>正在读取…</p>
           ))}
-        {tab === "discovery" && (
+        {importing ? <CreatorImport
+          profileId={profileId} busy={busy} run={run} message={message} clear={()=>setMessage("")}
+          links={batchLinks} failed={failedLinks} setLinks={value=>{setBatchLinks(value);setFailedLinks([]);}} stop={batchAbort.current}
+          filter={filter} setFilter={setFilter} candidates={candidates} ignored={ignored} setIgnored={setIgnored}
+          ignoredCount={discovery?.ignored.length??0}
+          binding={c=>{
+            const id=selected.length===1?selected[0]:creatorByNameOrAliasMap.get(c.name)?.id;
+            return id?creatorByIdMap.get(id):undefined;
+          }}
+        /> : tab === "discovery" && (
           <>
             <div className="sc-tools">
               <button className="sc-link" onClick={() => navigate("subscriptions")}>
                 <ArrowLeft size={15} />
                 返回我的订阅
               </button>
-              <strong>{section === "maintenance" ? "订阅维护" : "批量识别"}</strong>
+              <strong>订阅维护</strong>
               <input
                 type="search"
                 placeholder="搜索名称或状态"
@@ -1109,34 +1162,6 @@ export function CreatorCenter({
                 onChange={(e) => setFilter(e.target.value)}
               />
             </div>
-            {section === "import" && (
-              <>
-                <div className="center-line">
-                  <button disabled={busy} onClick={() => void run("scan")}>
-                    扫描未绑定文件夹
-                  </button>
-                  <input placeholder="Pixiv 用户 ID" value={userId} onChange={(e) => setUserId(e.target.value)} />
-                  <button disabled={busy || !/^\d+$/.test(userId)} onClick={() => void run("following", { userId })}>
-                    读取关注
-                  </button>
-                </div>
-                <details>
-                  <summary className="center-line">批量识别名称和主页</summary>
-                  <div className="center-line">
-                    <textarea
-                      rows={4}
-                      value={batchLinks}
-                      placeholder="每行一个公开名称或主页，最多 100 行"
-                      onChange={(e) => setBatchLinks(e.target.value)}
-                    />
-                    <button disabled={busy || !batchLinks.trim()} onClick={() => void run("links")}>
-                      批量查询 Danbooru
-                    </button>
-                    {batchAbort.current && <button onClick={() => batchAbort.current?.abort()}>停止查询</button>}
-                  </div>
-                </details>
-              </>
-            )}
             {section === "maintenance" && (
               <>
                 <CreatorMaintenance
@@ -1275,7 +1300,7 @@ export function CreatorCenter({
             </div>
           </form>
         )}
-        {tab === "discovery" && Math.max(candidates.length, discovery?.issues.length ?? 0) > limit && (
+        {tab === "discovery" && !importing && Math.max(candidates.length, discovery?.issues.length ?? 0) > limit && (
           <button onClick={() => setLimit((v) => v + 80)}>显示更多</button>
         )}
       </div>

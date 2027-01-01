@@ -251,7 +251,7 @@ export function CreatorRows({
             run={async () => {
               const results = await Promise.allSettled([
                 creatorAction(profileId, "fetchAvatars", { id, force: true }),
-                creatorAction(profileId, "probe", { ids: [id] }),
+                creatorAction(profileId, "probe", { ids: [id], completeHomepage: true }),
               ]);
               refresh();
               for (const result of results) if (result.status === "rejected") report(result.reason);

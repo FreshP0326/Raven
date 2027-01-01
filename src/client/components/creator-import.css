@@ -1,0 +1,63 @@
+.creator-center.subscription-center header.ci-header { min-height:48px; justify-content:flex-start; gap:16px }
+.ci-header .sc-actions { margin-left:auto }
+.subscription-center .center-body.ci-body { padding:0; display:flex; flex-direction:column; overflow:hidden; --ci-pad:clamp(10px,2vw,18px) }
+.subscription-center .ci-body nav { flex:none; padding-inline:var(--ci-pad); gap:24px; border-bottom:1px solid var(--line) }
+.ci-body nav button { min-height:40px; position:relative; white-space:nowrap }
+.ci-body nav button[aria-pressed=true]::after { height:2px }
+.ci-body .ci-source,.ci-line { display:flex; align-items:center; gap:12px }
+.ci-source { flex-wrap:wrap; padding:12px var(--ci-pad); border-bottom:1px solid var(--line) }
+.ci-source textarea { flex:1; min-width:0; height:98px; resize:none; line-height:1.4 }
+.ci-source input { max-width:245px }
+.ci-query { display:grid; gap:6px; min-width:29% }
+.ci-query small { min-height:16px; overflow-wrap:anywhere }
+.ci-body .ci-work { flex:1; min-height:0; display:grid; grid-template-columns: minmax(0,2fr) minmax(0,1fr); position:relative }
+.ci-results { display:flex; flex-direction:column; min-height:0; grid-column:1 }
+.ci-results:only-child { grid-column:1/-1 }
+.ci-filter,.ci-row { padding-inline:var(--ci-pad); border-bottom:1px solid var(--line); font-size:13px }
+.ci-filter { min-height:44px; flex:none }
+.ci-filter label { display:flex; align-items:center; gap:9px; white-space:nowrap }
+.ci-filter input[type=search] { margin-left:auto; max-width:170px }
+.ci-body input[type=checkbox] { flex:none }
+.ci-list,.ci-preview { overflow:auto; min-height:0; overscroll-behavior:contain }
+.ci-row { min-height:56px; padding-block:4px }
+.ci-row.current { box-shadow:inset 3px 0 var(--accent); background:var(--sc-tint) }
+.ci-row:hover { background:var(--surface-hover) }
+.ci-body .ci-row .ci-name { min-width:0; flex:1; display:grid; grid-template-columns:minmax(0,1fr); text-align:left; border:none; padding:2px; background:transparent; color:var(--text-primary); font-weight:550; gap:3px }
+.ci-name>* { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.ci-row .sc-link { font-size:12px; max-width:25%; overflow-wrap:anywhere }
+.ci-preview { border-left:1px solid var(--line); padding:12px 15px; overflow-wrap:anywhere }
+.ci-preview a { margin-left:auto; white-space:nowrap; font-size:13px }
+.ci-preview small { display:block; margin-block:6px }
+.ci-art { display:grid; grid-template-columns:1fr 1fr; gap:6px }
+.ci-art img { width:100%; aspect-ratio:1.7; object-fit:cover; border-radius:var(--radius-sm) }
+.ci-body button.ci-close { display:none }
+.subscription-center .ci-body footer { justify-content:flex-start; padding-inline:var(--ci-pad); min-height:52px; flex:none; gap:12px }
+.ci-body footer small { margin-left:auto }
+.ci-body :focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
+@media(max-width:700px) {
+  .creator-center.subscription-center:has(.ci-body) { width:100vw; max-width:100vw; height:100dvh; max-height:100dvh; border-radius:0 }
+  .subscription-center header.ci-header .sc-actions { width:auto; flex:0 0 auto; gap:3px }
+  .ci-header .sc-actions button:first-child { font-size:12px; padding:4px }
+  .ci-body .ci-work { display:flex; flex-direction:column; min-height:160px }
+  .ci-body .ci-results { flex:1 }
+  .ci-preview { display:none }
+  .ci-preview.open { display:block; position:absolute; inset:0; background:var(--surface); z-index:2 }
+  .ci-body button.ci-close { display:inline-flex; margin-bottom:8px }
+  .subscription-center .ci-body nav { justify-content:space-between; gap:10px; overflow:auto }
+  .ci-body .ci-source { gap:6px; padding-block:8px }
+  .ci-source textarea { flex-basis:100%; height:78px }
+  .ci-query { width:100%; grid-template-columns:1fr auto; align-items:center; gap:4px }
+  .ci-query small:last-child { grid-column:1/-1; min-height:0 }
+  .ci-filter,.ci-row,.ci-body footer,.creator-center.subscription-center header.ci-header { gap:8px }
+  .ci-filter input[type=search] { width:80px }
+  .subscription-center .ci-body footer { flex-wrap:wrap; justify-content:space-between }
+  .ci-body footer small { order:-1; width:100% }
+  .ci-body footer button { padding-inline:6px; min-height:44px; font-size:13px }
+  .ci-row { min-height:64px }
+}
+@media(max-height:530px) { .subscription-center .center-body.ci-body { overflow:auto } .ci-body .ci-work { flex:none; min-height:220px; max-height:320px } }
+
+.ci-thumb,.ci-letter { flex:none; width:36px; height:36px; object-fit:cover; border-radius:var(--radius-sm) }
+.ci-letter { display:grid; place-items:center; color:var(--text-secondary); background:var(--surface-hover); font-size:16px }
+.ci-query small .sc-link { font-size:12px; margin-left:6px; min-height:18px }
+@media(max-width:440px) { .ci-row:has(button:nth-of-type(3)) :is(.ci-thumb,.ci-letter) { display:none } }

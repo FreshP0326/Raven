@@ -409,20 +409,54 @@ export async function checkRemoteBatch(probes: Probe[], signal?: AbortSignal): P
 }
 
 // Preview only. Never populate the persistent discovery inbox while the user types.
-export async function matchHomepage(raw: unknown, order: Provider[]): Promise<HomepageMatches> {
+async function homepageArtists(raw: unknown) {
   const home = typeof raw === "string" && parseCreatorHomepageUrl(raw);
   if (!home) throw new CreatorInputError("请输入有效的公开主页链接");
-  if (home.provider === "gelbooru" || home.provider === "danbooru") {
-    return { candidates: [], preferred: null };
-  }
+  const byTag = home.provider === "gelbooru" || home.provider === "danbooru";
   const url = home.provider === "pixiv"
     ? "https://www.pixiv.net/users/" + home.tag.match(/\d+/)?.[0]
     : home.tag;
-  let artists = await findArtistCandidates(new Set([url]));
+  if (!byTag && /[?#]/.test(url)) throw new CreatorInputError("请使用不含查询参数的公开主页链接");
+  const search = async (value: string) => {
+    const rows = await query("/artists.json", {
+      [byTag ? "search[name]" : "search[url_matches]"]: value,
+      only: "id,name,other_names,urls,is_deleted", limit: "12",
+    });
+    return rows.flatMap(row => {
+      if (row.is_deleted || !Number.isSafeInteger(row.id) || typeof row.name !== "string" ||
+          !row.name || (byTag && row.name !== value)) return [];
+      const aliases = Array.isArray(row.other_names)
+        ? row.other_names.filter((n): n is string => typeof n === "string" && !!n.trim() && n.length <= 200).map(n => n.trim())
+        : [];
+      const urls = new Set<string>();
+      if (Array.isArray(row.urls)) for (const link of row.urls) {
+        if (!isRecord(link) || link.is_active === false || typeof link.url !== "string" || !URL.canParse(link.url)) continue;
+        const parsed = new URL(link.url);
+        if (parsed.protocol === "https:" && !parsed.username && !parsed.password) urls.add(link.url);
+      }
+      return [{ id: String(row.id), tag: row.name, aliases, urls: [...urls] }];
+    });
+  };
+  let artists = await search(url);
   if (!artists.length && home.provider === "x") {
-    artists = await findArtistCandidates(new Set([url.replace("https://x.com/", "https://twitter.com/")]));
+    artists = await search(url.replace("https://x.com/", "https://twitter.com/"));
   }
-  const tags = [...new Set(artists.map(a => a.name))];
+  return artists;
+}
+
+export async function lookupHomepageProfile(raw: unknown, selectedTag?: unknown) {
+  const artists = await homepageArtists(raw);
+  const matches = selectedTag === undefined ? artists : artists.filter(a => a.tag === selectedTag);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export async function matchHomepage(raw: unknown, order: Provider[]): Promise<HomepageMatches> {
+  const home = typeof raw === "string" && parseCreatorHomepageUrl(raw);
+  if (home && (home.provider === "gelbooru" || home.provider === "danbooru")) {
+    return { candidates: [], preferred: null };
+  }
+  const artists = await homepageArtists(raw);
+  const tags = [...new Set(artists.map(a => a.tag))];
   const candidates: ArtistMatch[] = tags.map(tag => ({ provider: "danbooru", tag }));
   let warning: string | undefined;
   if (tags.length) {
@@ -437,5 +471,6 @@ export async function matchHomepage(raw: unknown, order: Provider[]): Promise<Ho
   }
   const rank = (provider: Provider) => order.includes(provider) ? order.indexOf(provider) : order.length;
   candidates.sort((a,b) => rank(a.provider) - rank(b.provider));
-  return { candidates, preferred: candidates.find(c => order.includes(c.provider)) ?? null, warning };
+  const preferred = artists.length === 1 ? candidates.find(c => order.includes(c.provider)) ?? null : null;
+  return { candidates, preferred, warning };
 }

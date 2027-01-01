@@ -11,7 +11,7 @@ import {
 } from "./internal/creator-avatars.js";
 import type { AvatarSite, CreatorAvatarRef } from "../avatar-sites.js";
 import { decideReview, decideReviewBatch, reviewInbox } from "./internal/creator-review.js";
-import { addHomepage, saveCreatorSync, saveSubscription, syncPolicy, syncSettings, updateSyncSettings } from "./internal/sync-settings.js";
+import { addHomepage, applyHomepageProfile, type HomepageProfile, saveCreatorSync, saveSubscription, syncPolicy, syncSettings, updateSyncSettings } from "./internal/sync-settings.js";
 import {
   maintenanceView,
   maintain,
@@ -21,7 +21,7 @@ import {
   type Probe,
   type Finding,
 } from "./internal/creator-maintenance.js";
-import { decideCandidate, inspectCreators, saveCandidates, type Candidate } from "./internal/creator-discovery.js";
+import { decideCandidate, inspectCreators, saveCandidates, followSources, saveFollowScan, type FollowSource, type Candidate } from "./internal/creator-discovery.js";
 import { changeTask, effectiveSyncProvider, enqueue, finishTask, invalidateQueuedSyncProviders, takeTask, taskList, type CreatorTask, type LiveSync } from "./internal/creator-tasks.js";
 import {
   checkpointSync,
@@ -1424,13 +1424,24 @@ export class VaultApplicationService {
     });
   }
 
-  changeCreator(action: Record<string, unknown>) {
+  async completeHomepage(id: string, homepage: string, profile: HomepageProfile) {
+    this.assertRunning();
+    const changed = await this.writer!.execute(db => {
+      if (!applyHomepageProfile(db, id, homepage, profile)) return false;
+      this.bumpMetaCounter(db, "content_revision");
+      return true;
+    }, { priority: "P0", label: "complete-homepage" });
+    if (changed) this.invalidateCreatorsCache();
+    return changed;
+  }
+
+  changeCreator(action: Record<string, unknown>, profile?: HomepageProfile) {
     this.assertRunning();
     return this.writer!.execute(
       (db) => {
         const id = action.action === "reviewWorks" || action.action === "reviewSource" ? decideReview(db, action)
           : action.action === "selectAvatar" ? selectCreatorAvatar(db, String(action.id ?? ""), action)
-          : action.action === "addHomepage" ? addHomepage(db, action)
+          : action.action === "addHomepage" ? addHomepage(db, action, profile)
           : action.action === "saveSync" ? saveCreatorSync(db, action)
           : action.action === "subscription" ? saveSubscription(db, action.id, action.policy)
           : action.action === "candidate" ? decideCandidate(db, action) : mutateCreator(db, action);
@@ -1534,6 +1545,25 @@ export class VaultApplicationService {
       });
     }
     if (entries.length) this.invalidateCreatorsCache();
+  }
+
+  candidateForPreview(provider:Exclude<Candidate["provider"],"folder">,id:string) {
+    this.assertRunning();
+    return this.readMetadata(db=>{
+      const name=db.prepare("SELECT name FROM creator_candidates WHERE provider=? AND external_id=? AND dismissed=0").pluck().get(provider,id);
+      if (typeof name!=="string") throw new CreatorInputError("候选不存在");
+      return name;
+    });
+  }
+
+  creatorFollowSources() {
+    this.assertRunning();
+    return this.readMetadata(db=>followSources(db).filter(s=>s.subscribed).map(({creatorId,provider,tag,nextScan})=>({creatorId,provider,tag,nextScan})));
+  }
+
+  recordFollowScan(source:FollowSource, entries:Candidate[] | null) {
+    this.assertRunning();
+    return this.writer!.execute(db=>saveFollowScan(db,source,entries),{priority:"P2",label:"creator-follow-scan"});
   }
 
   creatorDiscovery(scan = false, entries: Candidate[] = []) {

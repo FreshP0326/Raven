@@ -257,6 +257,8 @@ function createHugeSyntheticVault(assetCount = 150_000): HugeVaultInfo {
         }
       }
 
+      db.exec(`INSERT INTO creator_feed(asset_id, received, unread)
+        SELECT rowid_pk, rowid_pk, rowid_pk IN (1,2,4,1000) FROM assets WHERE rowid_pk <= 10000`);
       db.prepare("DELETE FROM tag_usage").run();
       const insUsage = db.prepare("INSERT INTO tag_usage(tag_id, n) VALUES (?, ?)");
       insUsage.run(1, tagCounts.get(1) ?? 0);
@@ -612,6 +614,18 @@ describe("10WH PR2: search planner, deferred blob joins, query-index v2, and sha
         }
         return plans[0] ?? [];
       };
+
+      // Only u1 falls above the seed. Wrap to u2, then resume at u4, skipping read and deleted rows.
+      const unread = { creatorScope: "unread", sort: "random", randomSeed: 500_000_000, limit: 2 };
+      const unreadPlan = captureEqp(db, unread).join(" | ");
+      expect(unreadPlan).toContain("creator_feed_unread");
+      expect(unreadPlan).not.toContain("idx_assets_random");
+      const first = directHandler({ id: 14, op: "search", payload: unread }) as typeof randP1;
+      expect(first.items.map(row => row.uid)).toEqual(["u1", "u2"]);
+      expect(first.nextCursor?.segment).toBe(1);
+      const last = directHandler({ id: 15, op: "search", payload: { ...unread, cursor: first.nextCursor } }) as typeof randP1;
+      expect(last.items.map(row => row.uid)).toEqual(["u4"]);
+      expect(last.nextCursor).toBeNull();
 
       const qiPlan = new Database(info.indexPath, { readonly: true });
       try {

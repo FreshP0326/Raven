@@ -1,7 +1,7 @@
 import { registerAnnotationWrites } from "./workspace-routes.js";
 import { registerVaultWorkspaceRoutes } from "./vault-workspace-routes.js";
 import {
-  parseFollowing,
+  parseFollowing, parseXFollowing,
   isRecord,
   CreatorInputError,
   InsufficientStorageError,
@@ -12,8 +12,8 @@ import { CreatorAvatarService, type AvatarTransport } from "./creator-avatars.js
 import { isAvatarSite } from "./avatar-sites.js";
 import { PublicationBackfill } from "./publication-backfill.js";
 import { CreatorSync } from "./creator-sync.js";
-import { checkRemoteBatch, lookupArtists, matchHomepage } from "./creator-lookup.js";
-import { galleryDiagnostics, pixivFollowing, type GalleryTransport } from "./creator-gallery.js";
+import { checkRemoteBatch, lookupArtists, lookupHomepageProfile, matchHomepage } from "./creator-lookup.js";
+import { galleryDiagnostics, pixivFollowing, xFollowing, candidateImages, type GalleryTransport } from "./creator-gallery.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { rm, stat, writeFile } from "node:fs/promises";
@@ -2279,6 +2279,43 @@ export function registerVaultHttpServer(
       if (body.action === "recheckSource") return await creatorSync.recheckSource(vault,body);
       if (body.action === "activity")
         return await creatorSync.activity(vault, typeof body.since === "number" ? body.since : 0);
+      if (body.action === "preview") {
+        const {provider,externalId}=body;
+        if(typeof externalId!=="string" || (provider!=="pixiv" && provider!=="x" && provider!=="danbooru"))throw new CreatorInputError("无效候选");
+        const name=await vault.candidateForPreview(provider,externalId);
+        const controller=new AbortController();
+        reply.raw.once("close",()=>controller.abort());
+        return await candidateImages(provider,externalId,name,AbortSignal.any([controller.signal,AbortSignal.timeout(35000)]));
+      }
+      if (body.action === "recommend") {
+        const controller=new AbortController();
+        reply.raw.once("close",()=>controller.abort());
+        const sources=await vault.creatorFollowSources();
+        // A scan changes nextScan, so paginate by stable source identity.
+        const cursor = typeof body.cursor === "string" ? body.cursor : "";
+        const now = Date.now();
+        const pending = sources
+          .filter(s => body.force === true || !s.nextScan || now >= s.nextScan)
+          .map(source => ({ source, key: JSON.stringify([source.creatorId, source.provider, source.tag]) }))
+          .filter(item => item.key > cursor)
+          .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+        const batch = pending.slice(0, 4);
+        let failed=0;
+        for(const { source } of batch) {
+          controller.signal.throwIfAborted();
+          if(vault!==getStartupVault())throw new CreatorInputError("图库已切换");
+          const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(45000)]);
+          let entries;
+          try {
+            entries=source.provider==="x"?parseXFollowing(await xFollowing(source.tag,signal)):
+              parseFollowing(await pixivFollowing(source.tag,signal));
+          } catch {controller.signal.throwIfAborted();failed++;entries=null;}
+          if(vault!==getStartupVault())throw new CreatorInputError("图库已切换");
+          await vault.recordFollowScan(source,entries);
+        }
+        const result=await vault.creatorDiscovery();
+        return {...result,found:result.candidates.filter(c=>c.via?.length).length,failed,scanned:batch.length,total:sources.length,cursor:pending.length > batch.length ? batch.at(-1)?.key : undefined};
+      }
       if (
         body.action === "lookup" ||
         body.action === "discovery" ||
@@ -2289,7 +2326,9 @@ export function registerVaultHttpServer(
           body.action === "lookup"
             ? await lookupArtists(vault, body)
             : body.action === "following"
-              ? parseFollowing(await pixivFollowing(body.userId, AbortSignal.timeout(600_000)))
+              ? body.provider==="x"
+                ? parseXFollowing(await xFollowing(body.userId,AbortSignal.timeout(600_000)))
+                : parseFollowing(await pixivFollowing(body.userId, AbortSignal.timeout(600_000)))
               : [];
         if (vault !== getStartupVault()) throw new CreatorInputError("图库已切换");
         return { ...(await vault.creatorDiscovery(body.action === "scan", entries)), found: entries.length };
@@ -2393,6 +2432,16 @@ export function registerVaultHttpServer(
       }
       if (input.action === "probe") {
         const targets = await vault.creatorProbes(input.ids);
+        if (input.completeHomepage === true && !targets.length && Array.isArray(input.ids) && input.ids.length === 1) {
+          const id = input.ids[0];
+          const detail = await vault.creatorDetail(id);
+          if (detail.remoteUrls.length === 1 && !detail.identities.some(i => i.provider === "danbooru")) {
+            const homepage = detail.remoteUrls[0];
+            const profile = await lookupHomepageProfile(homepage);
+            if (getStartupVault() !== vault) throw new CreatorInputError("图库已切换");
+            if (profile && await vault.completeHomepage(id, homepage, profile)) return { changed: 1 };
+          }
+        }
         const batchResults = await checkRemoteBatch(targets);
         if (request.raw.destroyed && reply.raw.destroyed) return { changed: 0 };
         if (getStartupVault() !== vault) throw new CreatorInputError("图库已切换");
@@ -2437,7 +2486,12 @@ export function registerVaultHttpServer(
         }
         return result;
       }
-      const id = await vault.changeCreator(input);
+      // A lookup failure must not prevent a direct subscription or a local archive.
+      const profile = input.action === "addHomepage"
+        ? await lookupHomepageProfile(input.homepage, input.intent === "matched" ? input.tag : undefined).catch(() => undefined)
+        : undefined;
+      if (input.action === "addHomepage" && getStartupVault() !== vault) throw new CreatorInputError("图库已切换");
+      const id = await vault.changeCreator(input, profile);
       if (input.action === "reviewWorks") creatorSync.kick();
       if (
         (input.action === "addHomepage" && input.intent !== "archive") ||

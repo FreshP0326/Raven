@@ -200,6 +200,7 @@ function getDbCaps(db: Database.Database): DbCaps {
 
 const POPULAR_TAG_THRESHOLD = 20_000;
 const EXT_PROBE_LIMIT = 5_000;
+const RANDOM_UNREAD_PROBE_LIMIT = 1_024;
 
 function isTagUsageReady(db: Database.Database, caps: DbCaps): boolean {
   if (!caps.hasTagUsage) return false;
@@ -587,7 +588,13 @@ function handleSearch(
     const useSingleCreatorDrive =
       singleCreator && !feedOrder && !payload.workId && !payload.assetUid && !drivingCteName && !payload.grouped;
 
-    appendAssetScope(whereClauses, whereParams, payload, feedOrder, useSingleCreatorDrive);
+    // A sparse unread page can exhaust both halves of the library's random index.
+    // Bound the probe so a large inbox can still stop early in random-key order.
+    const sparseUnread = sort === "random" && payload.creatorScope === "unread" &&
+      !payload.assetUid && !payload.workId && !drivingCteName &&
+      !db.prepare("SELECT 1 FROM creator_feed WHERE unread=1 LIMIT 1 OFFSET ?").get(RANDOM_UNREAD_PROBE_LIMIT);
+    const driveFromFeed = feedOrder || sparseUnread;
+    appendAssetScope(whereClauses, whereParams, payload, driveFromFeed, useSingleCreatorDrive);
     if (payload.shapes?.length) {
       const shapes: string[] = [];
       for (const key of new Set(payload.shapes)) {
@@ -628,7 +635,7 @@ function handleSearch(
       }
       if (
         !drivingCteName &&
-        !feedOrder &&
+        !driveFromFeed &&
         !payload.workId &&
         !payload.assetUid &&
         !useSingleCreatorDrive &&
@@ -677,7 +684,7 @@ function handleSearch(
       const extraMatch: string[] = [];
       if (drivingCteName) extraMatch.push(`a.rowid_pk IN (SELECT rowid_pk FROM ${drivingCteName})`);
       if (useColorDrive) extraMatch.push("a.blob_id IN (SELECT blob_id FROM _color_hits)");
-      if (feedOrder) extraMatch.push(`a.rowid_pk IN (SELECT asset_id FROM creator_feed${payload.creatorScope === "unread" ? " WHERE unread=1" : ""})`);
+      if (driveFromFeed) extraMatch.push(`a.rowid_pk IN (SELECT asset_id FROM creator_feed${payload.creatorScope === "unread" ? " WHERE unread=1" : ""})`);
       const matching = whereClauses.join(" AND ") + (extraMatch.length ? ` AND ${extraMatch.join(" AND ")}` : "");
       whereClauses.push(`NOT EXISTS (
         SELECT 1 FROM work_pages prev JOIN assets a ON a.rowid_pk=prev.asset_id
@@ -685,7 +692,7 @@ function handleSearch(
       )`);
       whereParams.push(...whereParams);
     }
-    if (feedOrder && payload.creatorScope === "unread") {
+    if (driveFromFeed && payload.creatorScope === "unread") {
       whereClauses.push("feed.unread = 1");
     }
     if (payload.workId) {
@@ -768,7 +775,7 @@ function handleSearch(
       payload.creatorScope === "favorites" ||
       payload.creatorScope === "subscriptions",
     );
-    if (!drivingCteName && !feedOrder && !payload.workId && !payload.assetUid && !useSingleCreatorDrive && !useColorDrive && !hasNonDrivingCreator) {
+    if (!drivingCteName && !driveFromFeed && !payload.workId && !payload.assetUid && !useSingleCreatorDrive && !useColorDrive && !hasNonDrivingCreator) {
       if (payload.ext && sort === "updated") {
         if (caps.indexes.has("idx_assets_ext_mod")) {
           indexHint = "INDEXED BY idx_assets_ext_mod";
@@ -804,7 +811,7 @@ function handleSearch(
 
     const workJoin = payload.grouped || payload.workId ? "LEFT JOIN work_pages wp ON wp.asset_id = a.rowid_pk" : "";
     let phase1FromClause: string;
-    if (feedOrder) {
+    if (driveFromFeed) {
       phase1FromClause = `FROM creator_feed feed CROSS JOIN assets a ON a.rowid_pk = feed.asset_id ${workJoin}`;
     } else if (payload.workId) {
       phase1FromClause = "FROM work_pages wp CROSS JOIN assets a ON a.rowid_pk = wp.asset_id";

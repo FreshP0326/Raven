@@ -1,5 +1,5 @@
 import { rememberCreator } from "./creator-summary";
-import { sites } from "../../server/subscription";
+import { parseCreatorHomepageUrl, sites } from "../../server/subscription";
 import { CreatorSyncPanel } from "./CreatorSyncPanel";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Check, Ellipsis, Image, PencilLine, Rss, Search, SlidersHorizontal, Star, UserRound, X } from "lucide-react";
@@ -76,6 +76,18 @@ export function sourceLinks(person: Person, detail?: CreatorDetail) {
     if (!url.startsWith("https://") || !URL.canParse(url) || [...links.values()].includes(url)) continue;
     const parsed=new URL(url);
     if (!parsed.username && !parsed.password) links.set(provider==="pixiv" ? "Pixiv "+tag : (sites[provider] ?? parsed.hostname) + " " + (parsed.pathname.slice(1) || parsed.hostname),url);
+  }
+  const known = new Set([...links.values()].map(url => parseCreatorHomepageUrl(url)?.tag ?? url));
+  for (const url of detail?.remoteUrls ?? []) {
+    if (!URL.canParse(url)) continue;
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) continue;
+    const home = parseCreatorHomepageUrl(url);
+    const key = home?.tag ?? url;
+    if (known.has(key)) continue;
+    known.add(key);
+    const label = home && home.provider !== "gallery" ? sites[home.provider] : parsed.hostname.replace(/^www\./, "");
+    links.set(links.has(label) ? label + " " + (home?.label ?? parsed.pathname.slice(1)) : label, url);
   }
   return links;
 }

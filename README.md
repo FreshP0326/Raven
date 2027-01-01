@@ -251,7 +251,7 @@ pnpm verify:entries
 
 参见 [Windows 生产依赖许可清单](docs/windows-dependencies.json)。更新锁文件后在 Windows x64 上运行 `pnpm licenses list --prod --json`，仅保留包名、版本和许可证字段，避免提交本机路径。清单不含 Electron、Node.js 及其内嵌组件。
 
-打包脚本比对临时生产安装中的全部包名和版本。更新清单时还应核对 hoisted 安装引入的额外依赖（如 tslib），逐项复核原文。详见 [Windows 再分发复核](docs/redistribution.html)。默认构建仅供本地测试。RC4 使用 `python scripts/windows/native-sources.py` 从已审核的 `.audit/rc4-sources` 归档生成材料，依赖 Python 3.11+ 和 Rust 1.99.0。将按[构建说明](docs/native-build.html)重建的 `skia.win32-x64-msvc.node` 放入 `release/rc4-redistribution`，将环境变量 `RAVEN_NATIVE_BUNDLE` 指向此目录，再执行 `pnpm package:win`。核对 [SHA-256 清单](docs/native-manifest.json) 后才会替换暂存目录的 Canvas 并附上原生声明。独立重建若哈希变化，先复核来源再更新清单。
+打包脚本比对临时生产安装中的全部包名和版本。更新清单时还应核对 hoisted 安装引入的额外依赖（如 tslib），逐项复核原文。详见 [Windows 再分发复核](docs/redistribution.html)。默认构建仅供本地测试。RC5 使用 `python scripts/windows/native-sources.py` 从已审核的 `.audit/rc4-sources` 归档生成材料，依赖 Python 3.11+ 和 Rust 1.99.0。将按[构建说明](docs/native-build.html)重建的 `skia.win32-x64-msvc.node` 放入 `release/rc5-redistribution`，将环境变量 `RAVEN_NATIVE_BUNDLE` 指向此目录，再执行 `pnpm package:win`。核对 [SHA-256 清单](docs/native-manifest.json) 后才会替换暂存目录的 Canvas 并附上原生声明。独立重建若哈希变化，先复核来源再更新清单。
 
 项目原创部分适用 [非商业共享许可 1.0](LICENSE)。允许非商业使用、修改和再分发，须保留版权与许可，修改版须标明修改并沿用许可。商业用途需另行书面授权。第三方依赖按各自许可使用。五个本地字体的来源和 OFL 1.1 全文见 [字体声明](src/client/public/font-licenses.txt)。
 

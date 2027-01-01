@@ -460,6 +460,70 @@ export function parsePosts(provider: Provider, output: string) {
   return posts;
 }
 
+async function usesLocalX(dataDir:string) {
+  const localX = !disconnected(dataDir, "x") &&
+    await configuredGallerySites(dataDir).then(sites => sites.includes("x")).catch(() => false);
+  if (!localX) {
+    const { x } = await getGalleryDlCredentials(dataDir);
+    if (!x?.authToken || !x.ct0) throw new CreatorInputError("请在「站点与账号」中检测 X 的本机 gallery-dl 授权");
+  }
+  return localX;
+}
+
+export async function xFollowing(input:unknown, signal:AbortSignal) {
+  if(typeof input!=="string") throw new CreatorInputError("请填写 X 用户名或主页");
+  let home:string;
+  try {
+    const raw=input.trim();
+    home=normalizeProviderSource("x",/^[\w]{1,15}$/.test(raw)?"@"+raw:raw);
+  } catch { throw new CreatorInputError("请填写 X 用户名或主页"); }
+  const handle=new URL(home).pathname.slice(1).replace(/^i\/user\//,"id:");
+  const dataDir=resolve(process.env.DATA_DIR ?? "data");
+  const local=await usesLocalX(dataDir);
+  const output=await gallery(["--dump-json","--no-download","-o","output.jsonl=true","https://x.com/"+handle+"/following"],
+    signal,false,undefined,undefined,false,dataDir,local?"x":undefined);
+  if(!output.trim())throw new CreatorInputError("未读取到公开关注，请检查 X 用户名、账号权限或请求限制");
+  return output;
+}
+
+export async function candidateImages(provider:"pixiv"|"x"|"danbooru",id:string,name:string,signal:AbortSignal) {
+  if(!/^\d+$/.test(id)) throw new CreatorInputError("无效的画师 ID");
+  const dataDir=resolve(process.env.DATA_DIR ?? "data");
+  const url=provider==="pixiv"?"https://www.pixiv.net/users/"+id:provider==="x"?"https://x.com/i/user/"+id:"https://danbooru.donmai.us/artists/"+id;
+  const target=provider==="x"?"https://x.com/id:"+id+"/media?filter=photo":provider==="danbooru"?
+    "https://danbooru.donmai.us/posts?tags="+encodeURIComponent(name):url+"/artworks";
+  const local=provider==="x" && await usesLocalX(dataDir);
+  const output=await gallery(["-g","--range","1-4","-o","extractor.twitter.retweets=false",target],
+    signal,provider==="danbooru",undefined,undefined,false,dataDir,local?"x":undefined);
+  const images:string[]=[];
+  const {default:sharp}=await import("sharp");
+  for(const line of output.trim().split(/\r?\n/).slice(0,4)){
+    const image=safeMediaUrl(provider,line);
+    if(!image)continue;
+    try {
+      const {response,release}=await syncHttpFetch(image,{signal,redirect:"error",headers:provider==="pixiv"?{Referer:"https://www.pixiv.net/"}:{}},
+        {dataDir,kind:"cdn",timeoutMs:10000,retriesLeft:0});
+      try {
+        if(!response.ok || !response.body)continue;
+        const parts:Uint8Array[]=[];
+        let size=0;
+        const reader=response.body.getReader();
+        for(;;){
+          const {done,value:chunk}=await reader.read();
+          if(done)break;
+          size+=chunk.length;
+          if(size>12*1024*1024){await reader.cancel();break;}
+          parts.push(chunk);
+        }
+        if(!size || size>12*1024*1024)continue;
+        const thumb=await sharp(Buffer.concat(parts),{limitInputPixels:50_000_000}).resize(360,240,{fit:"inside"}).webp().toBuffer();
+        images.push("data:image/webp;base64,"+thumb.toString("base64"));
+      } finally {release();}
+    } catch {signal.throwIfAborted();}
+  }
+  return {images,url};
+}
+
 export async function pixivFollowing(id: unknown, signal: AbortSignal) {
   if (typeof id !== "string" || !/^\d+$/.test(id)) throw new CreatorInputError("请填写 Pixiv 用户 ID");
   const dataDir = resolve(process.env.DATA_DIR ?? "data");
@@ -484,7 +548,7 @@ export async function pixivFollowing(id: unknown, signal: AbortSignal) {
             if (entry.user.id !== undefined && isRecord(entry.user.profile_image_urls)) {
               rememberPixivAvatarUrl(String(entry.user.id), entry.user.profile_image_urls.medium);
             }
-            lines.push(JSON.stringify([6, null, { user: entry.user }]));
+            if (!Array.isArray(entry.illusts) || entry.illusts.length) lines.push(JSON.stringify([6, null, { user: entry.user }]));
           }
         }
         if (!data.next_url) return lines.join("\n");
@@ -2784,12 +2848,7 @@ export async function enumerateX(
 ): Promise<Post[]> {
   const normalized = normalizeProviderSource("x", source.tag);
   const dataDir = resolve(process.env.DATA_DIR ?? "data");
-  const localX = !disconnected(dataDir, "x") &&
-    await configuredGallerySites(dataDir).then(sites => sites.includes("x")).catch(() => false);
-  if (!localX) {
-    const { x } = await getGalleryDlCredentials(dataDir);
-    if (!x?.authToken || !x.ct0) throw new CreatorInputError("请在「站点与账号」中检测 X 的本机 gallery-dl 授权");
-  }
+  const localX = await usesLocalX(dataDir);
   const url = new URL(normalized);
   const handle = url.pathname.replace(/^\//, "").replace(/\/$/, "");
   const galleryHandle = handle.startsWith("i/user/") ? "id:" + handle.slice("i/user/".length) : handle;

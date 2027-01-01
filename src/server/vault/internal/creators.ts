@@ -500,6 +500,15 @@ CREATE INDEX IF NOT EXISTS creator_task_state ON creator_tasks(state,id);
 CREATE INDEX IF NOT EXISTS creator_task_sync_queue ON creator_tasks(kind,state,id);
 CREATE UNIQUE INDEX IF NOT EXISTS creator_task_pending ON creator_tasks(kind,target)
   WHERE state IN ('queued','running','paused','failed');
+CREATE TABLE IF NOT EXISTS creator_suggestions (
+  provider TEXT NOT NULL, external_id TEXT NOT NULL,
+  PRIMARY KEY(provider,external_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS creator_follow_scans (
+  creator_id TEXT NOT NULL REFERENCES creators(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL, tag TEXT NOT NULL, next_scan INTEGER NOT NULL, ids TEXT NOT NULL,
+  PRIMARY KEY(creator_id,provider,tag)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS creator_candidates (
   provider TEXT NOT NULL, external_id TEXT NOT NULL, name TEXT NOT NULL, alias TEXT NOT NULL,
   dismissed INTEGER DEFAULT 0, PRIMARY KEY(provider,external_id)
@@ -609,7 +618,8 @@ export function creatorDetail(
   const subscription: Subscription | null = typeof override === "string" ? JSON.parse(override) : null;
   const inherited = db.prepare("SELECT json_extract(value,'$.subscription') FROM meta WHERE key='creator_sync_policy'").pluck().get();
   const globalSubscription: Subscription | null = typeof inherited === "string" ? JSON.parse(inherited) : null;
-  return { ...stats, subscription, globalSubscription, banner: banner ?? null, avatar, lastSync, identities, note: note ?? "",
+  const remoteUrls = parseUrlStrings(db.prepare("SELECT urls FROM creator_remote WHERE creator_id=?").pluck().get(id));
+  return { ...stats, subscription, globalSubscription, banner: banner ?? null, avatar, lastSync, identities, remoteUrls, note: note ?? "",
     bannerPosition: cover?.position ?? 35, customBanner: Boolean(cover), customAvatar: resolvedAvatar.customAvatar,
     ...avatarState };
 }

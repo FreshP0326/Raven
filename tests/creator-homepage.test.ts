@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { matchHomepage } from "../src/server/creator-lookup.js";
+import { lookupHomepageProfile, matchHomepage } from "../src/server/creator-lookup.js";
 import * as network from "../src/server/network-settings.js";
 import * as accounts from "../src/server/site-accounts.js";
 
@@ -26,6 +26,25 @@ function mockSites(gelResponse: "artist" | "other" | "offline") {
 }
 
 afterEach(() => { vi.restoreAllMocks(); });
+
+it("keeps full names and active public links only for an unambiguous homepage match", async () => {
+  const artist = {
+    id: 413756, name: "haidao_mao", other_names: ["Ya2607520948", "xinjinjumin9451525", "海盗猫", "海盗猫HDM", "A", "B"],
+    urls: [{ url: "https://space.bilibili.com/439963852" }, { url: "https://x.com/old", is_active: false },
+      { url: "https://user:pass@example.org" }, { url: "javascript:alert(1)" }],
+  };
+  const x = "https://x.com/ya2607520948";
+  mockSites("other").mockImplementation(async input => {
+    const params = new URL(input).searchParams;
+    expect(params.get("only")).toContain("urls");
+    expect(params.get("search[url_matches]")).toBe(x);
+    return Response.json([artist, { id: 2, name: "another_artist" }]);
+  });
+  expect(await lookupHomepageProfile(x)).toBeUndefined();
+  expect(await lookupHomepageProfile(x, artist.name)).toEqual({
+    id: "413756", tag: artist.name, aliases: artist.other_names, urls: ["https://space.bilibili.com/439963852"],
+  });
+});
 
 it("orders verified artist tags by the active download policy", async () => {
   mockSites("artist");

@@ -1,8 +1,8 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Raven RC4 原生组件构建说明</title>
 <style>body{background:#000;color:#fff;font:16px/1.7 system-ui;max-width:900px;margin:32px auto;padding:0 16px;overflow-wrap:anywhere}h2{font-size:20px;border-top:1px solid #444;padding-top:16px}code,pre{color:#a5ebce;white-space:pre-wrap}</style>
-<h1>Raven 1.0.0-rc.4 · Windows x64</h1>
-<p>从安装包同一下载位置取得 Raven-1.0.0-rc.4-native-sources.zip。用 Get-FileHash 比对随安装包提供的 native-manifest.json。以下路径相对于解压目录。checksums.json 列出源码输入的 SHA-256。构建需要另装工具链，首次配置可能联网。保留上游许可证及修改和调试第三方库的权利。</p>
+<h1>Raven 1.0.0-rc.5 · Windows x64</h1>
+<p>从安装包同一下载位置取得 Raven-1.0.0-rc.5-native-sources.zip。用 Get-FileHash 比对随安装包提供的 native-manifest.json。以下路径相对于解压目录。checksums.json 列出源码输入的 SHA-256。构建需要另装工具链，首次配置可能联网。保留上游许可证及修改和调试第三方库的权利。</p>
 <h2>libvips 8.17.3 和 sharp 0.34.5</h2>
 <p>在支持符号链接的 Linux 上解开 build-win64-mxe.tar.gz（libvips/build-win64-mxe 3c9ae8ebc1f0d72eba55b03af26c60177031d711）及 mxe.tar.gz（llvm-mingw-20251022，bfbc05093d081116e6cd22bb523d6c9bbb9394aa）。按上游 README 安装容器工具。保留 build 目录的覆盖配置和补丁，将 vips.json 所列原包按 file 字段复制到 build/pkg/。在 container/Dockerfile 中把 make gendef 前的缓存挂载命令改为以下两行，保留 make 后的原参数。在 container/base.Dockerfile 的 git clone 命令末尾加上 &amp;&amp; git -C mxe checkout bfbc05093d081116e6cd22bb523d6c9bbb9394aa。<pre>RUN --mount=type=cache,id=mxe-download,target=/usr/local/mxe/pkg &#92;
   cp /data/pkg/* pkg/ &amp;&amp; make gendef $PKGS &#92;</pre>在 build-win64-mxe 根目录运行</p>

@@ -7,7 +7,7 @@ from pathlib import Path
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 src = Path(".audit/rc4-sources")
-out = Path("release/rc4-redistribution")
+out = Path("release/rc5-redistribution")
 out.mkdir(parents=True, exist_ok=True)
 rust = Path.home() / ".rustup/toolchains/1.99.0-x86_64-pc-windows-msvc/share/doc/rust"
 
@@ -59,7 +59,8 @@ with notices.open("w", encoding="utf8", newline="\n") as f:
         for path in sorted((src / folder).glob("*.txt")):
             print("\n====", path.stem, "====\n", path.read_text("utf8"), file=f)
 
-archive = out / "Raven-1.0.0-rc.4-native-sources.zip"
+version = json.loads(Path("package.json").read_bytes())["version"]
+archive = out / f"Raven-{version}-native-sources.zip"
 for path in (rust / "COPYRIGHT-library.html", Path("docs/native-build.html")):
     shutil.copyfile(path, out / path.name)
 with ZipFile(archive, "w") as z:

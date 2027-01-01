@@ -110,6 +110,35 @@ describe("creator subscriptions",()=>{
     });
   });
 
+  it("enriches homepage imports and repairs legacy placeholders without changing the subscription", async () => {
+    await exercise({ async enumerate() { return []; }, async download() {} }, async vault => {
+      const homepage = "https://x.com/ya2607520948";
+      const add = { action: "addHomepage", homepage, intent: "direct" };
+      const profile = { id: "413756", tag: "haidao_mao", aliases: ["Ya2607520948", "xinjinjumin9451525", "海盗猫", "海盗猫HDM"],
+        urls: ["https://www.pixiv.net/users/60472252", "https://space.bilibili.com/439963852"] };
+      const legacy = await vault.changeCreator(add);
+      expect(await vault.completeHomepage(legacy, homepage, profile)).toBe(true);
+      expect(await vault.completeHomepage(legacy, homepage, profile)).toBe(false);
+      expect(await vault.creatorDetail(legacy)).toMatchObject({
+        identities: [{ provider: "danbooru", tag: profile.id }], remoteUrls: [homepage, ...profile.urls],
+        avatarAccounts: expect.arrayContaining([expect.objectContaining({ site: "pixiv", account: "60472252" })]),
+      });
+      const matched = await vault.changeCreator({ ...add, intent: "matched", provider: "gelbooru", tag: profile.tag }, profile);
+      const creators = (await vault.listCreators()).creators;
+      for (const id of [legacy, matched]) {
+        expect(creators.find(c => c.id === id)).toMatchObject({
+          name: "海盗猫", aliases: ["haidao_mao", "Ya2607520948", "xinjinjumin9451525", "海盗猫HDM", "@ya2607520948"],
+        });
+      }
+      expect((await vault.creatorSyncBinding(legacy, false)).sources).toMatchObject([{ provider: "x", tag: homepage }]);
+      expect((await vault.creatorSyncBinding(matched, false)).sources).toMatchObject([{ provider: "gelbooru", tag: profile.tag }]);
+      const edited = await vault.changeCreator(add);
+      await vault.changeCreator({ action: "update", id: edited, name: "自定义" });
+      await vault.completeHomepage(edited, homepage, profile);
+      expect((await vault.listCreators()).creators.find(c => c.id === edited)?.name).toBe("自定义");
+    });
+  });
+
   it("starts only newly imported subscriptions immediately and advances their schedules", async () => {
     const image = await sharp({ create: { width: 64, height: 48, channels: 3, background: "#7b8e39" } }).png().toBuffer();
     const downloads: string[] = [];
